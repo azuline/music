@@ -169,6 +169,7 @@ Descriptors
         Dissonant
             Dissonant::mood
             Skronky::mood
+        Droning::mood
         Eclectic::mood
         Four on the floor::mood
         Fuzzy::mood
@@ -217,6 +218,7 @@ Descriptors
                 Freestyle::mood
                 Jamming::mood
             Mixed meter::mood
+            Modal harmony::mood
             Polyrhythm::mood
             Swing rhythm::mood
             Through-composed::mood
@@ -317,7 +319,9 @@ Descriptors
         Fishing::mood
         Flirting::mood
         Folklore::mood
-        Food::mood
+        Food
+            Food::mood
+            Confectionery::mood
         Freedom::mood
         Friendship::mood
         Gender
@@ -513,6 +517,7 @@ Descriptors
         Vehicles
             Vehicles::mood
             Cars::mood
+            Motorcycles::mood
             Trains::mood
             Trucks::mood
         Vengeance::mood
@@ -535,6 +540,7 @@ Descriptors
             Mining::mood
     Vocals
         Androgynous vocals::mood
+        Animal vocalist::mood
         Belting::mood
         Crooning::mood
         Deadpan::mood
@@ -543,6 +549,7 @@ Descriptors
         Gang vocals::mood
         Harsh vocals
             Harsh vocals::mood
+            Fry screaming::mood
             Growling
                 Growling::mood
                 Gurgling vocals::mood
@@ -1139,6 +1146,7 @@ Genres
                 Weightless::genre
             Hard Dance
                 Hard Dance::genre
+                Deutscher Krach::genre
                 Hard Trance::genre
                 Hardstyle
                     Hardstyle::genre
@@ -1160,6 +1168,7 @@ Genres
                 Lento violento::genre
                 Neo Rave::genre
                 NRG::genre
+                Nu Style Gabber::genre
                 UK Hard House
                     UK Hard House::genre
                     Scouse House
@@ -1663,6 +1672,7 @@ Genres
                 Weightless::genre
             Hard Dance
                 Hard Dance::genre
+                Deutscher Krach::genre
                 Hard Trance::genre
                 Hardstyle
                     Hardstyle::genre
@@ -1684,6 +1694,7 @@ Genres
                 Lento violento::genre
                 Neo Rave::genre
                 NRG::genre
+                Nu Style Gabber::genre
                 UK Hard House
                     UK Hard House::genre
                     Scouse House
@@ -2475,6 +2486,7 @@ Genres
                 Polka
                     Polka::genre
                     Chicago Polka::genre
+                    Cleveland-Style Polka::genre
                     Eastern-Style Polka::genre
                     Polka peruana::genre
                 Portuguese Folk Music
@@ -3130,6 +3142,7 @@ Genres
             Operetta::genre
             Kalon'ny fahiny::genre
         Piosenka aktorska::genre
+        Polski kabaret::genre
         Revue::genre
         Rock Musical::genre
         Show Tunes::genre
@@ -3293,7 +3306,6 @@ Genres
             Beat
                 Beat::genre
                 Freakbeat::genre
-                Group Sounds::genre
                 Jovem Guarda::genre
                 Merseybeat::genre
             Beat Rock::genre
@@ -3570,11 +3582,11 @@ Genres
             Synth Funk
                 Synth Funk::genre
                 Minneapolis Sound::genre
-        New Orleans R&B::genre
         Rhythm & Blues
             Rhythm & Blues::genre
             British Rhythm & Blues::genre
             Doo-Wop::genre
+            New Orleans Rhythm & Blues::genre
             Swamp Pop::genre
             Twist::genre
             West Side Sound::genre
@@ -3875,6 +3887,7 @@ Genres
                     Zoblazo::genre
                 Balani Show::genre
                 Dagomba Music::genre
+                Edo Music::genre
                 Ewe Music
                     Ewe Music::genre
                     Agbadza::genre
@@ -4924,6 +4937,7 @@ Genres
         Central American Music
             Central American Music::genre
             Brukdown::genre
+            Chanchona::genre
             Cumbia salvadoreña::genre
             Garifuna Music
                 Garifuna Music::genre
@@ -5301,6 +5315,7 @@ Genres
                 Polka
                     Polka::genre
                     Chicago Polka::genre
+                    Cleveland-Style Polka::genre
                     Eastern-Style Polka::genre
                     Polka peruana::genre
                 Portuguese Folk Music
@@ -5614,6 +5629,7 @@ Genres
                     Oberek::genre
                     Polish Goral Music::genre
                 Polonaise::genre
+                Polski kabaret::genre
             Renaissance Music
                 Renaissance Music::genre
                 Contenance angloise::genre
@@ -5701,6 +5717,7 @@ Genres
                 Caporal::genre
                 Carnaval cruceño::genre
                 Champeta::genre
+                Chanchona::genre
                 Chilean Music
                     Chilean Music::genre
                     Canto a lo poeta::genre
@@ -6226,6 +6243,7 @@ Genres
                 Newfoundland Folk Music::genre
             Chanson québécoise::genre
             Chicago Polka::genre
+            Cleveland-Style Polka::genre
             Coon Song::genre
             Country
                 Country::genre
@@ -6318,7 +6336,7 @@ Genres
                     Cajun Music::genre
                     Traditional Cajun Music::genre
                 New Orleans Brass Band::genre
-                New Orleans R&B::genre
+                New Orleans Rhythm & Blues::genre
                 Swamp Blues::genre
                 Swamp Pop::genre
                 Zydeco
@@ -7126,6 +7144,7 @@ Genres
                 Polka
                     Polka::genre
                     Chicago Polka::genre
+                    Cleveland-Style Polka::genre
                     Eastern-Style Polka::genre
                     Polka peruana::genre
                 Portuguese Folk Music
@@ -7526,6 +7545,7 @@ Genres
             Garage Rock Revival::genre
         Glam Rock
             Glam Rock::genre
+            Bovver Rock::genre
             Glam Punk::genre
         Hard Rock
             Hard Rock::genre
@@ -7721,7 +7741,6 @@ Genres
             Beat
                 Beat::genre
                 Freakbeat::genre
-                Group Sounds::genre
                 Jovem Guarda::genre
                 Merseybeat::genre
             Beat Rock::genre
@@ -7948,6 +7967,7 @@ Genres
                     Chap Hop::genre
                 Comedy Rock::genre
                 Scrumpy and Western::genre
+            Polski kabaret::genre
             Prank Call::genre
             Sketch Comedy::genre
             Stand-Up Comedy::genre
@@ -8322,6 +8342,7 @@ Scenes & Movements
     Red Dirt::genre
     Riot Grrrl::genre
     Road Rap::genre
+    Rock & Roll Revival::genre
     Rock Against Racism::genre
     Rock barrial::genre
     Rock in Opposition::genre
@@ -8405,6 +8426,7 @@ Scenes & Movements
         Visual kei::genre
         Kote kei::genre
         Nagoya kei::genre
+        Osare kei::genre
         Soft Visual::genre
     Vixa::genre
     Vocaloid Scene
