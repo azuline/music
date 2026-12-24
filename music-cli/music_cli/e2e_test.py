@@ -115,9 +115,9 @@ def test_releases(music: Music, isolated_dir: Path) -> None:
 
     cover = isolated_dir / "art.jpg"
     cover.touch()
-    music("releases", "set-cover-release", rid, str(cover))
+    music("releases", "set-cover", rid, str(cover))
     assert _json(music("releases", "print", rid))["cover_image_path"] == str(Path(rpath) / "cover.jpg")
-    music("releases", "delete-cover-release", rid)
+    music("releases", "delete-cover", rid)
     assert _json(music("releases", "print", rid))["cover_image_path"] is None
 
     music("releases", "run-rule", "--dry-run", rid, "releasetitle/replace:Dry Run")
@@ -128,6 +128,16 @@ def test_releases(music: Music, isolated_dir: Path) -> None:
 
     music("releases", "create-single", release["tracks"][0]["source_path"])
     assert len(_json(music("releases", "print-all", "releasetype:single"))) == 1
+
+    # Renames happen only on an explicit reflush.
+    assert Path(rpath).name == TEST_RELEASE_1.name
+    # An empty release argument is an error, not a reflush of the whole library.
+    music("releases", "reflush", "--rename", "", exit_code=1)
+    assert Path(rpath).is_dir()
+    music("releases", "reflush", "--rename", rid)
+    rpath = _json(music("releases", "print", rid))["source_path"]
+    assert Path(rpath).name == "BLACKPINK - 1990. I Love Rose [FAVORITE]"
+    assert Path(rpath).is_dir()
 
     music("releases", "delete", rid)
     assert not Path(rpath).exists()

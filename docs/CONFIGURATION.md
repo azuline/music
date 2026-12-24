@@ -32,15 +32,27 @@ vfs.mount_dir = "~/music"
 # === Optional values ===
 # =======================
 
-# If true, the directory and files in the source directory will be renamed
-# based on their tags. The rename will occur automatically during Music's cache
-# update (aka as soon as Music becomes aware of a potential rename).
+# If true, the `music releases reflush` command renames the directories and
+# files in the source directory based on their tags. Music never renames source
+# files at any other time; the cache update does not move anything. This
+# option only sets the command's default: pass `--rename` or `--no-rename` to
+# override it for one run.
 #
 # The source files will be renamed per the # `path_templates.source.release`
 # and `path_templates.source.track` configuration options.
 #
 # This option false by default.
 rename_source_files = false
+
+# If true, Music appends the (transitive) parent genres of a release's genres to
+# the genre and secondary genre tags that it writes to audio files. This lets
+# other music software see the parent genres. The parent genres are written
+# after a `\\PARENTS:\\` marker, e.g. `Deep House\\PARENTS:\\Dance;Electronic;Electronic Dance Music;House`.
+# Music strips them back out when reading tags, so they never become genres of
+# the release. See TAGGING_CONVENTIONS.md for more details.
+#
+# This option is false by default.
+write_parent_genres = false
 
 # Artist aliases: Grouping multiple names for the same artist together.
 #
@@ -155,15 +167,15 @@ max_proc = 4
 # details.
 [path_templates]
 default.release = """
-{{ artists | artistsfmt }} -
-{% if releasedate %}{{ releasedate }}.{% endif %}
-{{ title }}
+{{ releaseartists | artistsfmt }} -
+{% if releasedate %}{{ releasedate.year }}.{% endif %}
+{{ releasetitle }}
 {% if releasetype == "single" %}- {{ releasetype | releasetypefmt }}{% endif %}
 """
 default.track = """
 {% if disctotal > 1 %}{{ discnumber.rjust(2, '0') }}-{% endif %}{{ tracknumber.rjust(2, '0') }}.
-{{ title }}
-{% if artists.guest %}(feat. {{ artists.guest | artistsarrayfmt }}){% endif %}
+{{ tracktitle }}
+{% if trackartists.guest %}(feat. {{ trackartists.guest | artistsarrayfmt }}){% endif %}
 """
 
 # Stored metadata rules to be repeatedly ran in the future. See
@@ -187,11 +199,11 @@ commands enable shell completion:
 ```bash
 # Bash
 $ music config generate-completion bash > ~/.config/rose/completion.bash
-$ echo ". ~/.config/rose/.completion.bash" >> ~/.bashrc
+$ echo ". ~/.config/rose/completion.bash" >> ~/.bashrc
 
 # Zsh
 $ music config generate-completion zsh > ~/.config/rose/completion.zsh
-$ echo ". ~/.config/rose/.completion.zsh" >> ~/.zshrc
+$ echo ". ~/.config/rose/completion.zsh" >> ~/.zshrc
 
 # Fish
 $ music config generate-completion fish > ~/.config/fish/completions/music.fish

@@ -21,18 +21,18 @@ import re
 import shlex
 import time
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
-import click
 import tomli_w
 
 from music.audiotags import AudioTags, MusicDate
 from music.cache import (
-    STORED_DATA_FILE_REGEX,
     Release,
     StoredDataFile,
     Track,
     connect,
+    find_release_datafile,
     list_tracks,
     lock,
     release_lock_name,
@@ -63,6 +63,10 @@ class TrackTagNotAllowedError(MusicExpectedError):
     pass
 
 
+class MissingConfirmerError(MusicError):
+    pass
+
+
 class InvalidReplacementValueError(MusicExpectedError):
     pass
 
@@ -72,10 +76,12 @@ def execute_stored_metadata_rules(
     *,
     dry_run: bool = False,
     confirm_yes: bool = False,
+    preview: "ChangesPreviewer | None" = None,
+    confirm: "ChangesConfirmer | None" = None,
 ) -> None:
     for rule in c.stored_metadata_rules:
-        click.secho(f"Executing stored metadata rule {rule}", dim=True)
-        execute_metadata_rule(c, rule, dry_run=dry_run, confirm_yes=confirm_yes)
+        logger.info(f"Executing stored metadata rule {rule}")
+        execute_metadata_rule(c, rule, dry_run=dry_run, confirm_yes=confirm_yes, preview=preview, confirm=confirm)
 
 
 def execute_metadata_rule(
@@ -84,7 +90,8 @@ def execute_metadata_rule(
     *,
     dry_run: bool = False,
     confirm_yes: bool = False,
-    enter_number_to_confirm_above_count: int = 25,
+    preview: "ChangesPreviewer | None" = None,
+    confirm: "ChangesConfirmer | None" = None,
 ) -> None:
     """
     This function executes a metadata update rule. It runs in five parts:
@@ -95,19 +102,17 @@ def execute_metadata_rule(
     2. Read the files returned from the search query and remove all false positives.
     3. We then run the actions on each valid matched file and store all the intended changes
        in-memory. No changes are written to disk.
-    4. We then prompt the user to confirm the changes, assuming confirm_yes is True.
+    4. We then prompt the user to confirm the changes, assuming confirm_yes is True. Presentation
+       and confirmation are delegated to the frontend via the `preview` and `confirm` callbacks.
     5. We then flush the intended changes to disk.
 
     Tags are either release tags or track tags. Release tags are matched and acted on once per
     release, and a change to a release tag is written to every track of the release. Track tags are
     matched and acted on once per track. See `RuleRelease`.
     """
-    # Newline for appearance.
-    click.echo()
     fast_search_results = fast_search_for_matching_tracks(c, rule.matcher)
     if not fast_search_results:
-        click.secho("No matching tracks found", dim=True, italic=True)
-        click.echo()
+        logger.info("No matching tracks found")
         return
     # If there are more than 400 tracks matched, first filter the matched tracks using the cache,
     # has a sublinear time complexity (but higher baseline). Only then run the tag filter, which has
@@ -120,8 +125,7 @@ def execute_metadata_rule(
         track_ids = {x.id for x in tracks}
         fast_search_results = [t for t in fast_search_results if t.id in track_ids]
     if not fast_search_results:
-        click.secho("No matching tracks found", dim=True, italic=True)
-        click.echo()
+        logger.info("No matching tracks found")
         return
 
     matcher_audiotags = filter_track_false_positives_using_tags(
@@ -131,8 +135,7 @@ def execute_metadata_rule(
         rule.ignore,
     )
     if not matcher_audiotags:
-        click.secho("No matching tracks found", dim=True, italic=True)
-        click.echo()
+        logger.info("No matching tracks found")
         return
 
     execute_metadata_actions(
@@ -141,7 +144,8 @@ def execute_metadata_rule(
         matcher_audiotags,
         dry_run=dry_run,
         confirm_yes=confirm_yes,
-        enter_number_to_confirm_above_count=enter_number_to_confirm_above_count,
+        preview=preview,
+        confirm=confirm,
     )
 
 
@@ -272,14 +276,11 @@ class RuleRelease:
     @property
     def datafile(self) -> StoredDataFile:
         if self._datafile is None:
-            for f in self.source_path.iterdir():
-                if not STORED_DATA_FILE_REGEX.match(f.name):
-                    continue
-                with f.open("rb") as fp:
-                    self._datafile = (f, StoredDataFile.parse(tomllib.load(fp)))
-                break
-            else:
+            f = find_release_datafile(self.source_path)
+            if f is None:
                 raise MusicError(f"Release data file not found in {self.source_path}. How is it in the library?")
+            with f.open("rb") as fp:
+                self._datafile = (f, StoredDataFile.parse(tomllib.load(fp)))
         return self._datafile[1]
 
     def write_datafile(self) -> None:
@@ -422,6 +423,50 @@ class PlannedReleaseChanges:
     write_datafile: bool
 
 
+@dataclasses.dataclass
+class MetadataMutationPlan:
+    """The set of computed-but-not-yet-written metadata changes produced by the rules engine."""
+
+    releases: list[PlannedReleaseChanges]
+
+    def __bool__(self) -> bool:
+        return bool(self.releases)
+
+    @property
+    def num_tracks(self) -> int:
+        return sum(len(plan.tracks_to_write) for plan in self.releases)
+
+    @property
+    def num_changes(self) -> int:
+        return self.num_tracks + sum(plan.write_datafile for plan in self.releases)
+
+    def describe(self, c: Config) -> list[tuple[str, list[Changes]]]:
+        """
+        Produce a per-path list of (display path, changes) tuples suitable for presentation: the
+        release changes under the release directory, followed by the track changes under each track.
+        """
+        todisplay: list[tuple[str, list[Changes]]] = []
+        for plan in self.releases:
+            if plan.release_changes:
+                todisplay.append((_pathtext(c, plan.release.source_path), plan.release_changes))
+            for tags, tag_changes in plan.track_changes:
+                todisplay.append((_pathtext(c, tags.path), tag_changes))
+        return todisplay
+
+
+def _pathtext(c: Config, path: Path) -> str:
+    text = str(path).removeprefix(str(c.music_source_dir) + "/")
+    if len(text) >= 120:
+        text = text[:59] + ".." + text[-59:]
+    return text
+
+
+# Presents the computed change plan to the user (e.g. a colored diff). Called before confirmation.
+ChangesPreviewer = Callable[[MetadataMutationPlan, Config], None]
+# Asks the user to confirm writing `num_changes` changes; returns whether to proceed.
+ChangesConfirmer = Callable[[int], bool]
+
+
 def execute_metadata_actions(
     c: Config,
     actions: list[Action],
@@ -429,7 +474,8 @@ def execute_metadata_actions(
     *,
     dry_run: bool = False,
     confirm_yes: bool = False,
-    enter_number_to_confirm_above_count: int = 25,
+    preview: ChangesPreviewer | None = None,
+    confirm: ChangesConfirmer | None = None,
 ) -> None:
     """
     This function executes steps 3-5 of the rule executor. See that function's docstring. This is
@@ -439,6 +485,9 @@ def execute_metadata_actions(
     release tags apply once to each release that has a matched track, and are written to every track
     of that release, matched or not.
     """
+    if confirm_yes and confirm is None and not dry_run:
+        raise MissingConfirmerError("confirm_yes requires a confirm callback: refusing to write without confirmation")
+
     # === Step 3: Prepare updates on in-memory tags ===
 
     track_ids: list[str] = []
@@ -467,95 +516,48 @@ def execute_metadata_actions(
         else:
             logger.debug(f"Skipping matched release {release.source_path}: no changes calculated off tags and datafile")
 
-    if not planned:
-        click.secho("No matching tracks found", dim=True, italic=True)
-        click.echo()
+    mutation_plan = MetadataMutationPlan(planned)
+    if not mutation_plan:
+        logger.info("No matching tracks found")
         return
 
     # === Step 4: Display changes and ask for user confirmation ===
 
-    # Compute the text to display: the release changes under the release directory, followed by the
-    # track changes under each track.
-    def pathtext(path: Path) -> str:
-        text = str(path).removeprefix(str(c.music_source_dir) + "/")
-        if len(text) >= 120:
-            text = text[:59] + ".." + text[-59:]
-        return text
-
-    todisplay: list[tuple[str, list[Changes]]] = []
-    for plan in planned:
-        if plan.release_changes:
-            todisplay.append((pathtext(plan.release.source_path), plan.release_changes))
-        for tags, tag_changes in plan.track_changes:
-            todisplay.append((pathtext(tags.path), tag_changes))
-
-    # And then display it.
-    for text, tag_changes in todisplay:
-        click.secho(text, underline=True)
-        for name, old, new in tag_changes:
-            click.echo(f"      {name}: ", nl=False)
-            click.secho(old, fg="red", nl=False)
-            click.echo(" -> ", nl=False)
-            click.secho(new, fg="green", bold=True)
-
-    num_tracks = sum(len(plan.tracks_to_write) for plan in planned)
+    # Presentation is a frontend concern; delegate rendering to the caller.
+    if preview is not None:
+        preview(mutation_plan, c)
 
     # If we're dry-running, then abort here.
     if dry_run:
-        click.echo()
-        click.secho(
-            f"This is a dry run, aborting. {num_tracks} tracks would have been modified.",
-            dim=True,
-        )
+        logger.info(f"This is a dry run, aborting. {mutation_plan.num_tracks} tracks would have been modified.")
         return
 
     # And then let's go for the confirmation.
-    num_changes = num_tracks + sum(plan.write_datafile for plan in planned)
-    if confirm_yes:
-        click.echo()
-        if num_changes > enter_number_to_confirm_above_count:
-            while True:
-                userconfirmation = click.prompt(
-                    f"Write changes to {num_changes} tracks? Enter {click.style(num_changes, bold=True)} to confirm (or 'no' to abort)"
-                )
-                if userconfirmation == "no":
-                    logger.debug("Aborting planned tag changes after user confirmation")
-                    return
-                if userconfirmation == str(num_changes):
-                    click.echo()
-                    break
-        else:
-            if not click.confirm(
-                f"Write changes to {click.style(num_changes, bold=True)} tracks?",
-                default=True,
-                prompt_suffix="",
-            ):
-                logger.debug("Aborting planned tag changes after user confirmation")
-                return
-            click.echo()
+    num_changes = mutation_plan.num_changes
+    if confirm_yes and confirm is not None and not confirm(num_changes):
+        logger.debug("Aborting planned tag changes after user confirmation")
+        return
 
     # === Step 5: Flush writes to disk ===
 
     logger.info(f"Writing tag changes for actions {' '.join([shlex.quote(str(a)) for a in actions])}")
-    for plan in planned:
+    for release_plan in planned:
         # The lock is short lived, so take it for each write instead of for the whole release.
-        lock_name = release_lock_name(plan.release.id)
-        for tags in plan.tracks_to_write:
+        lock_name = release_lock_name(release_plan.release.id)
+        for tags in release_plan.tracks_to_write:
             with lock(c, lock_name):
                 tags.flush(c)
-            logger.info(f"Wrote tag changes to {pathtext(tags.path)}")
-        if plan.write_datafile:
+            logger.info(f"Wrote tag changes to {_pathtext(c, tags.path)}")
+        if release_plan.write_datafile:
             with lock(c, lock_name):
-                plan.release.write_datafile()
-            logger.info(f"Wrote datafile changes to {pathtext(plan.release.source_path)}")
+                release_plan.release.write_datafile()
+            logger.info(f"Wrote datafile changes to {_pathtext(c, release_plan.release.source_path)}")
 
-    click.echo()
-    click.echo(f"Applied tag changes to {num_changes} tracks!")
+    logger.info(f"Applied tag changes to {num_changes} tracks!")
 
     # == Step 6: Trigger cache update ===
 
-    click.echo()
-    update_cache_for_releases(c, [plan.release.source_path for plan in planned])
+    update_cache_for_releases(c, [p.release.source_path for p in planned])
 
 
 def _plan_release_changes(

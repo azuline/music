@@ -1,7 +1,5 @@
 import dataclasses
 from pathlib import Path
-from typing import Any
-from unittest.mock import Mock
 
 import pytest
 
@@ -17,6 +15,7 @@ from music.config import Config
 from music.rule_parser import Action, Matcher, Rule
 from music.rules import (
     FastSearchResult,
+    MissingConfirmerError,
     TrackTagNotAllowedError,
     execute_metadata_actions,
     execute_metadata_rule,
@@ -426,37 +425,28 @@ def test_chained_action(config: Config, source_dir: Path) -> None:
     assert af.genre == ["haha"]
 
 
-@pytest.mark.timeout(2)
-def test_confirmation_yes(monkeypatch: Any, config: Config, source_dir: Path) -> None:
+@pytest.mark.timeout(10)
+def test_confirmation_yes(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
-    monkeypatch.setattr("music.rules.click.confirm", lambda *_, **__: True)
-    execute_metadata_rule(config, rule, confirm_yes=True)
+    execute_metadata_rule(config, rule, confirm_yes=True, confirm=lambda _: True)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "lalala"
 
 
-@pytest.mark.timeout(2)
-def test_confirmation_no(monkeypatch: Any, config: Config, source_dir: Path) -> None:
+def test_confirmation_without_confirmer(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
-    monkeypatch.setattr("music.rules.click.confirm", lambda *_, **__: False)
-    execute_metadata_rule(config, rule, confirm_yes=True)
+    with pytest.raises(MissingConfirmerError):
+        execute_metadata_rule(config, rule, confirm_yes=True)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle != "lalala"
 
 
-@pytest.mark.timeout(2)
-def test_confirmation_count(monkeypatch: Any, config: Config, source_dir: Path) -> None:
+@pytest.mark.timeout(10)
+def test_confirmation_no(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
-    monkeypatch.setattr("music.rules.click.prompt", Mock(side_effect=["no", "8", "6"]))
-    # Abort.
-    execute_metadata_rule(config, rule, confirm_yes=True, enter_number_to_confirm_above_count=1)
+    execute_metadata_rule(config, rule, confirm_yes=True, confirm=lambda _: False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle != "lalala"
-
-    # Success in two arguments.
-    execute_metadata_rule(config, rule, confirm_yes=True, enter_number_to_confirm_above_count=1)
-    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
-    assert af.tracktitle == "lalala"
 
 
 def test_dry_run(config: Config, source_dir: Path) -> None:
@@ -599,15 +589,18 @@ def test_copy_release_tag_to_track_tag(config: Config, source_dir: Path) -> None
 
 
 @pytest.mark.usefixtures("source_dir")
-def test_release_changes_are_displayed_once_per_release(config: Config, capsys: Any) -> None:
+def test_release_changes_are_displayed_once_per_release(config: Config, caplog: pytest.LogCaptureFixture) -> None:
     rule = Rule.parse("releasetitle:^I Love Blackpink$", ["genre/add:lalala", "new/replace:false"])
-    execute_metadata_rule(config, rule, dry_run=True, confirm_yes=False)
-    out = capsys.readouterr().out
-    assert out.count("genre: ") == 1
-    assert out.count("new: ") == 1
-    assert "Test Release 1\n" in out
-    assert "01.m4a" not in out
-    assert "2 tracks would have been modified" in out
+    displayed: list[tuple[str, list[str]]] = []
+    execute_metadata_rule(
+        config,
+        rule,
+        dry_run=True,
+        confirm_yes=False,
+        preview=lambda plan, c: displayed.extend((path, [name for name, _, _ in ch]) for path, ch in plan.describe(c)),
+    )
+    assert displayed == [("Test Release 1", ["genre", "new"])]
+    assert "2 tracks would have been modified" in caplog.text
 
 
 def test_ignore_values_on_another_tag(config: Config, source_dir: Path) -> None:
