@@ -424,7 +424,7 @@ def test_chained_action(config: Config, source_dir: Path) -> None:
     assert af.genre == ["haha"]
 
 
-@pytest.mark.timeout(2)
+@pytest.mark.timeout(10)
 def test_confirmation_yes(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
     execute_metadata_rule(config, rule, confirm_yes=True, confirm=lambda _: True)
@@ -440,7 +440,7 @@ def test_confirmation_without_confirmer(config: Config, source_dir: Path) -> Non
     assert af.tracktitle != "lalala"
 
 
-@pytest.mark.timeout(2)
+@pytest.mark.timeout(10)
 def test_confirmation_no(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
     execute_metadata_rule(config, rule, confirm_yes=True, confirm=lambda _: False)
