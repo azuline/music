@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from multiprocessing import Process
 from pathlib import Path
@@ -47,6 +47,16 @@ def start_virtual_fs(c: Config) -> Iterator[None]:
     finally:
         if p.exitcode is None:  # pragma: no cover
             p.terminate()
+
+
+def wait_for_release(applied: Callable[[], bool]) -> None:
+    # The VFS applies a write when it handles the FUSE release of the written file. The kernel sends
+    # that release asynchronously: close() returns to the writer before the VFS has handled it. So
+    # poll for the effects of a write instead of reading them back right after the close.
+    for _ in retry_for_sec(10):
+        if applied():
+            return
+    raise AssertionError("timed out waiting for the vfs to apply a write")
 
 
 @pytest.mark.usefixtures("seeded_cache")
@@ -245,8 +255,10 @@ def test_virtual_filesystem_write_files(
         # Read! File should have been renamed post-cache update. exists() for the old file will
         # resolve because of the "legacy file resolution" grace period, but the old file should no
         # longer appear in readdir.
+        new_path = path.with_name("01. Hahahaha!!.m4a")
+        wait_for_release(lambda: new_path in set(path.parent.iterdir()))
         assert path not in set(path.parent.iterdir())
-        path = path.with_name("01. Hahahaha!!.m4a")
+        path = new_path
         assert path.is_file()
         af = AudioTags.from_file(path)
         assert af.tracktitle == "Hahahaha!!"
@@ -401,46 +413,33 @@ def test_virtual_filesystem_playlist_cover_art_actions(
 ) -> None:
     root = config.vfs.mount_dir
     playlist_dir = root / "8. Playlists" / "Lala Lisa"
+
+    def cover_is(name: str, contents: bytes) -> bool:
+        # Because of ghost writes, getattr succeeds on any just-written name, so read the covers
+        # from readdir instead of checking exists().
+        covers = [f.name for f in playlist_dir.iterdir() if f.stem == "cover"]
+        return covers == [name] and (playlist_dir / name).read_bytes() == contents
+
     with start_virtual_fs(config):
         assert (playlist_dir / "cover.jpg").is_file()
         # First write.
         with (playlist_dir / "folder.jpg").open("w") as fp:
             fp.write("hi")
-        for _ in retry_for_sec(0.2):
-            if not (playlist_dir / "cover.jpg").is_file():
-                continue
-            with (playlist_dir / "cover.jpg").open("r") as fp:
-                if fp.read() != "hi":
-                    continue
-            break
+        wait_for_release(lambda: cover_is("cover.jpg", b"hi"))
 
         # Second write to same filename.
         with (playlist_dir / "cover.jpg").open("w") as fp:
             fp.write("bye")
-        for _ in retry_for_sec(0.2):
-            with (playlist_dir / "cover.jpg").open("r") as fp:
-                if fp.read() == "bye":
-                    break
+        wait_for_release(lambda: cover_is("cover.jpg", b"bye"))
 
         # Third write to different filename.
         with (playlist_dir / "front.png").open("w") as fp:
             fp.write("hi")
-        for _ in retry_for_sec(0.2):
-            if not (playlist_dir / "cover.png").is_file():
-                continue
-            with (playlist_dir / "cover.png").open("r") as fp:
-                if fp.read() != "hi":
-                    continue
-            # Because of ghost writes, getattr succeeds, so we shouldn't check exists().
-            if not "cover.jpg" not in [f.name for f in playlist_dir.iterdir()]:
-                continue
-            break
+        wait_for_release(lambda: cover_is("cover.png", b"hi"))
 
         # Now delete the cover art.
         (playlist_dir / "cover.png").unlink()
-        for _ in retry_for_sec(0.2):
-            if not (playlist_dir / "cover.png").exists():
-                break
+        assert not (playlist_dir / "cover.png").exists()
 
 
 def test_virtual_filesystem_delete_release(config: Config, source_dir: Path) -> None:
