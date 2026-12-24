@@ -35,12 +35,23 @@ class RuleSyntaxError(InvalidRuleError):
         super().__init__(str(self))
 
     def __str__(self) -> str:
+        return self._format(caret="^", feedback=self.feedback)
+
+    @property
+    def str_click(self) -> str:
+        """The same error message as `str(self)`, but with click styling for CLI display."""
+        return self._format(
+            caret=click.style("^", fg="red"),
+            feedback=click.style(self.feedback, bold=True),
+        )
+
+    def _format(self, *, caret: str, feedback: str) -> str:
         return f"""\
 Failed to parse {self.rule_name}, invalid syntax:
 
     {self.rule}
-    {" " * self.index}{click.style("^", fg="red")}
-    {" " * self.index}{click.style(self.feedback, bold=True)}
+    {" " * self.index}{caret}
+    {" " * self.index}{feedback}
 """
 
 
@@ -70,6 +81,7 @@ Tag = Literal[
     "originaldate",
     "compositiondate",
     "catalognumber",
+    "media",
     "edition",
     "genre",
     "secondarygenre",
@@ -129,6 +141,7 @@ ALL_TAGS: dict[ExpandableTag, list[Tag]] = {
     "compositiondate": ["compositiondate"],
     "edition": ["edition"],
     "catalognumber": ["catalognumber"],
+    "media": ["media"],
     "genre": ["genre"],
     "secondarygenre": ["secondarygenre"],
     "descriptor": ["descriptor"],
@@ -179,6 +192,7 @@ MODIFIABLE_TAGS: list[Tag] = [
     "compositiondate",
     "edition",
     "catalognumber",
+    "media",
     "genre",
     "secondarygenre",
     "descriptor",
@@ -201,6 +215,7 @@ SINGLE_VALUE_TAGS: list[Tag] = [
     "compositiondate",
     "edition",
     "catalognumber",
+    "media",
     "new",
     "favorite",
     "rating",
@@ -222,6 +237,7 @@ RELEASE_TAGS: list[Tag] = [
     "compositiondate",
     "edition",
     "catalognumber",
+    "media",
     "genre",
     "secondarygenre",
     "descriptor",

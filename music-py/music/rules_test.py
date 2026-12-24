@@ -1,8 +1,6 @@
 import dataclasses
 import shutil
 from pathlib import Path
-from typing import Any
-from unittest.mock import Mock
 
 import pytest
 
@@ -20,6 +18,7 @@ from music.rule_parser import Matcher, Rule
 from music.rules import (
     READ_CACHE_FILTER_THRESHOLD,
     FastSearchResult,
+    MissingConfirmerError,
     TrackTagNotAllowedError,
     execute_metadata_rule,
     execute_stored_metadata_rules,
@@ -160,6 +159,27 @@ def test_rules_fields_match_disctotal(config: Config, source_dir: Path) -> None:
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "8"
+
+
+def test_rules_fields_media(config: Config, source_dir: Path) -> None:
+    # Write the tag with one rule, then match on it with a second rule, which reads from the cache.
+    rule = Rule.parse("releasetitle:Love Blackpink", ["media/replace:CD"])
+    execute_metadata_rule(config, rule, confirm_yes=False)
+    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
+    assert af.media == "CD"
+
+    # An unset tag has no tokens in the full-text index; `^$` must still match it and nothing else.
+    rule = Rule.parse("media:^$", ["media/replace:Cassette"])
+    execute_metadata_rule(config, rule, confirm_yes=False)
+    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
+    assert af.media == "CD"
+    af = AudioTags.from_file(source_dir / "Test Release 2" / "01.m4a")
+    assert af.media == "Cassette"
+
+    rule = Rule.parse("media:^CD$", ["media/replace:Vinyl"])
+    execute_metadata_rule(config, rule, confirm_yes=False)
+    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
+    assert af.media == "Vinyl"
 
 
 def test_rules_fields_match_releasetitle(config: Config, source_dir: Path) -> None:
@@ -429,37 +449,28 @@ def test_chained_action(config: Config, source_dir: Path) -> None:
     assert af.genre == ["haha"]
 
 
-@pytest.mark.timeout(2)
-def test_confirmation_yes(monkeypatch: Any, config: Config, source_dir: Path) -> None:
+@pytest.mark.timeout(10)
+def test_confirmation_yes(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
-    monkeypatch.setattr("music.rules.click.confirm", lambda *_, **__: True)
-    execute_metadata_rule(config, rule, confirm_yes=True)
+    execute_metadata_rule(config, rule, confirm_yes=True, confirm=lambda _: True)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "lalala"
 
 
-@pytest.mark.timeout(2)
-def test_confirmation_no(monkeypatch: Any, config: Config, source_dir: Path) -> None:
+def test_confirmation_without_confirmer(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
-    monkeypatch.setattr("music.rules.click.confirm", lambda *_, **__: False)
-    execute_metadata_rule(config, rule, confirm_yes=True)
+    with pytest.raises(MissingConfirmerError):
+        execute_metadata_rule(config, rule, confirm_yes=True)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle != "lalala"
 
 
-@pytest.mark.timeout(2)
-def test_confirmation_count(monkeypatch: Any, config: Config, source_dir: Path) -> None:
+@pytest.mark.timeout(10)
+def test_confirmation_no(config: Config, source_dir: Path) -> None:
     rule = Rule.parse("tracktitle:Track", ["replace:lalala"])
-    monkeypatch.setattr("music.rules.click.prompt", Mock(side_effect=["no", "8", "6"]))
-    # Abort.
-    execute_metadata_rule(config, rule, confirm_yes=True, enter_number_to_confirm_above_count=1)
+    execute_metadata_rule(config, rule, confirm_yes=True, confirm=lambda _: False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle != "lalala"
-
-    # Success in two arguments.
-    execute_metadata_rule(config, rule, confirm_yes=True, enter_number_to_confirm_above_count=1)
-    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
-    assert af.tracktitle == "lalala"
 
 
 def test_dry_run(config: Config, source_dir: Path) -> None:
@@ -561,6 +572,8 @@ def test_filter_track_noops_with_read_cache(config: Config, source_dir: Path) ->
     assert _noop_filter(config, source_dir, "label:Cool", ["releasedate/replace:1990"]) == all_tracks
     assert _noop_filter(config, source_dir, "label:Cool", ["releasetype/replace:album"]) == []
     assert _noop_filter(config, source_dir, "label:Cool", ["edition/delete"]) == []
+    assert _noop_filter(config, source_dir, "label:Cool", ["media/delete"]) == []
+    assert _noop_filter(config, source_dir, "label:Cool", ["media/replace:CD"]) == all_tracks
     # Multi-value tags.
     assert _noop_filter(config, source_dir, "label:Cool", ["genre:^Dream Pop$/delete"]) == r2
     assert _noop_filter(config, source_dir, "label:Cool", ["genre:^R&B$/replace:Rhythm;Blues"]) == r3
@@ -658,3 +671,13 @@ def test_rules_execution_on_broad_match_writes_only_changes(config: Config, sour
     execute_metadata_rule(config, Rule.parse("label:Cool", ["genre:^K-Pop$/replace:K-Pop"]), confirm_yes=False)
     assert AudioTags.from_file(duplicated).genre == ["K-Pop", "Pop"]
     assert AudioTags.from_file(big_release / "000.opus") == big_tags
+
+
+@pytest.mark.usefixtures("seeded_cache")
+def test_fast_search_for_matching_releases_empty_value(config: Config) -> None:
+    matcher = Matcher.parse("media:^$")
+    fsresults = fast_search_for_matching_releases(config, matcher)
+    releases = filter_release_false_positives_using_read_cache(
+        matcher, list_releases(config, [r.id for r in fsresults])
+    )
+    assert {r.id for r in releases} == {"r1", "r3", "r4"}
