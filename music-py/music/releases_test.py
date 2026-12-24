@@ -18,10 +18,12 @@ from music.cache import (
     get_tracks_of_release,
     list_releases,
     update_cache,
+    update_cache_for_releases,
 )
 from music.common import Artist, ArtistMapping
 from music.config import Config
 from music.releases import (
+    MetadataRelease,
     ReleaseDoesNotExistError,
     ReleaseEditFailedError,
     create_single_release,
@@ -371,6 +373,7 @@ def test_edit_release(config: Config, source_dir: Path) -> None:
         ]
         catalognumber = "Lalala"
         edition = "Blabla"
+        media = "Vinyl"
         labels = [
             "YG Entertainment",
         ]
@@ -417,6 +420,7 @@ def test_edit_release(config: Config, source_dir: Path) -> None:
         originaldate=MusicDate(2000),
         compositiondate=MusicDate(1800),
         catalognumber="Lalala",
+        media="Vinyl",
         edition="Blabla",
         new=False,
         favorite=False,
@@ -467,6 +471,49 @@ def test_edit_release(config: Config, source_dir: Path) -> None:
     ]
 
 
+def test_serialize_release_metadata_mismatched_release_tags(config: Config, source_dir: Path) -> None:
+    """
+    When release tags differ between tracks, the TOML takes them from the same file as the cache,
+    so that applying an unrelated edit does not replace the release tags shown in the cache.
+    """
+    release_path = source_dir / TEST_RELEASE_1.name
+    with connect(config) as conn:
+        cursor = conn.execute("SELECT id FROM releases WHERE source_path = ?", (str(release_path),))
+        release_id = cursor.fetchone()["id"]
+
+    # Make the first file in path order the last track in track number order.
+    first_file, second_file = sorted(p for p in release_path.iterdir() if p.suffix == ".m4a")
+    tags = AudioTags.from_file(first_file)
+    tags.releasetitle = "Original"
+    tags.tracknumber = "2"
+    tags.flush(config)
+    # Touch only the second file afterwards, so that an unforced cache update rereads it alone.
+    update_cache_for_releases(config, [release_path])
+    tags = AudioTags.from_file(second_file)
+    tags.releasetitle = "Alternate"
+    tags.tracknumber = "1"
+    tags.flush(config)
+
+    toml = serialize_release_metadata(config, release_id)
+    metadata = MetadataRelease.from_toml(toml)
+    release = get_release(config, release_id)
+    assert release is not None
+    tracks = get_tracks_of_release(config, release)
+    assert [t.source_path for t in tracks] == [second_file, first_file]
+    assert metadata.title == "Original"
+    assert release.releasetitle == "Original"
+
+    # An edit to a track title alone keeps the release title that the cache displayed.
+    metadata.tracks[tracks[0].id].title = "New Title"
+    upsert_release_metadata(config, release_id, metadata.serialize())
+    release = get_release(config, release_id)
+    assert release is not None
+    assert release.releasetitle == "Original"
+    assert AudioTags.from_file(first_file).releasetitle == "Original"
+    assert AudioTags.from_file(second_file).releasetitle == "Original"
+    assert AudioTags.from_file(second_file).tracktitle == "New Title"
+
+
 def test_edit_release_modified_during_edit(config: Config, source_dir: Path) -> None:
     release_path = source_dir / TEST_RELEASE_1.name
     with connect(config) as conn:
@@ -511,6 +558,13 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
         cursor = conn.execute("SELECT id FROM tracks WHERE release_id = ? ORDER BY tracknumber", (str(release_id),))
         track_ids = [r["id"] for r in cursor]
         assert len(track_ids) == 2
+
+    # The release has a media tag, written by another tagger before the field existed here.
+    for f in release_path.glob("*.m4a"):
+        af = AudioTags.from_file(f)
+        af.media = "CD"
+        af.flush(config)
+    update_cache(config)
 
     # Notice the bullshit releasetype.
     bad_toml = f"""
@@ -560,6 +614,8 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
     assert match is not None
     resume_file = Path(match[1])
 
+    # The corrected TOML omits `media`: resume files from before the field existed must still load,
+    # and must leave the release's media tag untouched.
     correct_toml = f"""
         title = "I Really Love Blackpink"
         new = false
@@ -632,6 +688,7 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
         originaldate=None,
         compositiondate=None,
         catalognumber=None,
+        media="CD",
         edition=None,
         new=False,
         favorite=False,
@@ -722,6 +779,36 @@ def test_reflush_releases_rename_source_files(config: Config) -> None:
         assert {Path(r[0]) for r in cursor} == {
             expected_dir / "01. Track 1.m4a",
             expected_dir / "02. Track 2.m4a",
+        }
+
+
+def test_reflush_releases_rename_release_tag_change(config: Config) -> None:
+    """A release tag changed in one track's file renames the release's other tracks too."""
+    track_template = PathTemplate("{{ tracknumber }}. {{ tracktitle }}{% if media %} [{{ media }}]{% endif %}")
+    source = dataclasses.replace(config.path_templates.source, track=track_template)
+    config = dataclasses.replace(
+        config,
+        rename_source_files=True,
+        path_templates=dataclasses.replace(config.path_templates, source=source),
+    )
+    shutil.copytree(TEST_RELEASE_1, config.music_source_dir / TEST_RELEASE_1.name)
+    update_cache(config)
+    reflush_releases(config)
+    release_dir = config.music_source_dir / "BLACKPINK - 1990. I Love Blackpink [NEW]"
+    assert {f.name for f in release_dir.glob("*.m4a")} == {"1. Track 1.m4a", "2. Track 2.m4a"}
+
+    af = AudioTags.from_file(release_dir / "1. Track 1.m4a")
+    af.media = "Vinyl"
+    af.flush(config)
+    update_cache(config)
+    reflush_releases(config)
+
+    assert {f.name for f in release_dir.glob("*.m4a")} == {"1. Track 1 [Vinyl].m4a", "2. Track 2 [Vinyl].m4a"}
+    with connect(config) as conn:
+        cursor = conn.execute("SELECT source_path FROM tracks")
+        assert {Path(r[0]) for r in cursor} == {
+            release_dir / "1. Track 1 [Vinyl].m4a",
+            release_dir / "2. Track 2 [Vinyl].m4a",
         }
 
 

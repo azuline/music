@@ -111,12 +111,16 @@ def execute_metadata_rule(
         return
     # If there are more than 400 tracks matched, first filter the matched tracks using the cache,
     # has a sublinear time complexity (but higher baseline). Only then run the tag filter, which has
-    # linear time complexity.
-    if len(fast_search_results) > 400:
+    # linear time complexity. We also emulate the actions on the cached values and drop the tracks
+    # that the actions would not change, so that a broad matcher with a specific action does not
+    # read every matched file from disk. This assumes that the cache is up to date; the tracks that
+    # remain are still verified against their on-disk tags before anything is written.
+    if len(fast_search_results) > READ_CACHE_FILTER_THRESHOLD:
         time_start = time.time()
         tracks = list_tracks(c, [t.id for t in fast_search_results])
         logger.debug(f"Fetched tracks from cache for filtering in {time.time() - time_start} seconds")
         tracks = filter_track_false_positives_using_read_cache(rule.matcher, tracks)
+        tracks = filter_track_noops_using_read_cache(rule.actions, tracks)
         track_ids = {x.id for x in tracks}
         fast_search_results = [t for t in fast_search_results if t.id in track_ids]
     if not fast_search_results:
@@ -144,6 +148,10 @@ def execute_metadata_rule(
 
 
 TAG_ROLE_REGEX = re.compile(r"\[[^\]]+\]$")
+
+# The number of matched tracks above which the read cache is used to filter out false positives and
+# no-ops before reading tags from disk.
+READ_CACHE_FILTER_THRESHOLD = 400
 
 
 @dataclasses.dataclass(slots=True)
@@ -182,6 +190,10 @@ def fast_search_for_matching_tracks(
         WHERE rules_engine_fts MATCH '{ftsquery}'
         ORDER BY t.source_path
     """
+    # An empty needle (e.g. `^$`, which matches unset tags) has no tokens to search for, so the FTS
+    # index cannot narrow it down. Fetch every track and let the false positive filters do the work.
+    if not matcher.pattern.needle:
+        query = "SELECT t.id, t.source_path FROM tracks t ORDER BY t.source_path"
     logger.debug(f"Constructed matching query {query}")
     # And then execute the SQL query. Note that we don't pull the tag values here. This query is
     # only used to identify the matching tracks. Afterwards, we will read each track's tags from
@@ -229,6 +241,7 @@ def filter_track_false_positives_using_tags(
             match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, tags.compositiondate))
             match = match or (field == "edition" and matches_pattern(matcher.pattern, tags.edition))
             match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, tags.catalognumber))
+            match = match or (field == "media" and matches_pattern(matcher.pattern, tags.media))
             match = match or (field == "tracknumber" and matches_pattern(matcher.pattern, tags.tracknumber))
             match = match or (field == "tracktotal" and matches_pattern(matcher.pattern, tags.tracktotal))
             match = match or (field == "discnumber" and matches_pattern(matcher.pattern, tags.discnumber))
@@ -280,6 +293,7 @@ def filter_track_false_positives_using_tags(
                     skip = skip or (field == "compositiondate" and matches_pattern(i.pattern, tags.compositiondate))
                     skip = skip or (field == "edition" and matches_pattern(i.pattern, tags.edition))
                     skip = skip or (field == "catalognumber" and matches_pattern(i.pattern, tags.catalognumber))
+                    skip = skip or (field == "media" and matches_pattern(i.pattern, tags.media))
                     skip = skip or (field == "tracknumber" and matches_pattern(i.pattern, tags.tracknumber))
                     skip = skip or (field == "tracktotal" and matches_pattern(i.pattern, tags.tracktotal))
                     skip = skip or (field == "discnumber" and matches_pattern(i.pattern, tags.discnumber))
@@ -537,6 +551,9 @@ def execute_metadata_actions(
                 elif field == "catalognumber":
                     tags.catalognumber = execute_single_action(act, copy_source, tags.catalognumber)
                     potential_audiotag_changes.append(("catalognumber", origtags.catalognumber, tags.catalognumber))
+                elif field == "media":
+                    tags.media = execute_single_action(act, copy_source, tags.media)
+                    potential_audiotag_changes.append(("media", origtags.media, tags.media))
                 elif field == "tracknumber":
                     tags.tracknumber = execute_single_action(act, copy_source, tags.tracknumber)
                     potential_audiotag_changes.append(("tracknumber", origtags.tracknumber, tags.tracknumber))
@@ -740,6 +757,8 @@ def _resolve_copy_source_value(
         return value_to_str(tags.edition)
     if field == "catalognumber":
         return value_to_str(tags.catalognumber)
+    if field == "media":
+        return value_to_str(tags.media)
     if field == "tracknumber":
         return value_to_str(tags.tracknumber)
     if field == "tracktotal":
@@ -927,6 +946,8 @@ def fast_search_for_matching_releases(
         JOIN releases r ON r.id = t.release_id
         WHERE rules_engine_fts MATCH '{ftsquery}'
     """
+    if not matcher.pattern.needle:
+        query = "SELECT r.id, r.source_path FROM releases r WHERE true"
     if not include_loose_tracks:
         query += " AND r.releasetype <> 'loosetrack'"
     query += " ORDER BY r.source_path"
@@ -955,6 +976,7 @@ def filter_track_false_positives_using_read_cache(
             match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, t.release.compositiondate))
             match = match or (field == "edition" and matches_pattern(matcher.pattern, t.release.edition))
             match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, t.release.catalognumber))
+            match = match or (field == "media" and matches_pattern(matcher.pattern, t.release.media))
             match = match or (field == "tracknumber" and matches_pattern(matcher.pattern, t.tracknumber))
             match = match or (field == "tracktotal" and matches_pattern(matcher.pattern, t.tracktotal))
             match = match or (field == "discnumber" and matches_pattern(matcher.pattern, t.discnumber))
@@ -1010,6 +1032,7 @@ def filter_release_false_positives_using_read_cache(
             match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, r.compositiondate))
             match = match or (field == "edition" and matches_pattern(matcher.pattern, r.edition))
             match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, r.catalognumber))
+            match = match or (field == "media" and matches_pattern(matcher.pattern, r.media))
             match = match or (field == "releasetitle" and matches_pattern(matcher.pattern, r.releasetitle))
             match = match or (field == "releasetype" and matches_pattern(matcher.pattern, r.releasetype))
             match = match or (field == "new" and matches_pattern(matcher.pattern, r.new))
@@ -1034,3 +1057,130 @@ def filter_release_false_positives_using_read_cache(
         f"Filtered {len(releases)} releases down to {len(rval)} releases in {time.time() - time_start} seconds"
     )
     return rval
+
+
+# Tags whose cached value is normalized on the way into the cache (defaulted when missing, dots
+# stripped), so the cached value cannot stand in for the on-disk value when emulating an action.
+_CACHE_NORMALIZED_TAGS: set[Tag] = {"tracknumber", "tracktotal", "discnumber", "disctotal"}
+# Titles are only defaulted when missing: the cached value is trustworthy unless it is the default.
+_CACHE_DEFAULT_TITLES: dict[Tag, str] = {"tracktitle": "Unknown Title", "releasetitle": "Unknown Release"}
+# Tags whose duplicate values are dropped on the way into the cache. The actions deduplicate the
+# values they touch, so an action that touches one of these tags may rewrite duplicated on-disk
+# values even if the cached values come out unchanged.
+_CACHE_DEDUPLICATED_TAGS: set[Tag] = {"genre", "secondarygenre", "descriptor", "label"}
+
+
+def filter_track_noops_using_read_cache(
+    actions: list[Action],
+    tracks: list[Track],
+) -> list[Track]:
+    """
+    Emulate the actions on the cached values of each track and drop the tracks that the actions
+    would leave unchanged. This assumes that the read cache is up to date. Tracks whose outcome
+    cannot be determined from the cache are kept.
+    """
+    time_start = time.time()
+    rval = [t for t in tracks if _actions_may_change_cached_track(actions, t)]
+    logger.debug(
+        f"Filtered {len(tracks)} tracks down to {len(rval)} tracks with changes in {time.time() - time_start} seconds"
+    )
+    return rval
+
+
+def _cached_tag_values(t: Track) -> dict[Tag, str | list[str]]:
+    def names(xs: list[Artist]) -> list[str]:
+        return [x.name for x in xs if not x.alias]
+
+    r = t.release
+    return {
+        "tracktitle": t.tracktitle,
+        "tracknumber": t.tracknumber,
+        "tracktotal": value_to_str(t.tracktotal),
+        "discnumber": t.discnumber,
+        "disctotal": value_to_str(r.disctotal),
+        "releasetitle": r.releasetitle,
+        "releasetype": r.releasetype,
+        "releasedate": value_to_str(r.releasedate),
+        "originaldate": value_to_str(r.originaldate),
+        "compositiondate": value_to_str(r.compositiondate),
+        "edition": value_to_str(r.edition),
+        "catalognumber": value_to_str(r.catalognumber),
+        "media": value_to_str(r.media),
+        "new": value_to_str(r.new),
+        "favorite": value_to_str(r.favorite),
+        "rating": str(r.rating) if r.rating is not None else "",
+        "genre": list(r.genres),
+        "secondarygenre": list(r.secondary_genres),
+        "descriptor": list(r.descriptors),
+        "label": list(r.labels),
+        "trackartist[main]": names(t.trackartists.main),
+        "trackartist[guest]": names(t.trackartists.guest),
+        "trackartist[remixer]": names(t.trackartists.remixer),
+        "trackartist[producer]": names(t.trackartists.producer),
+        "trackartist[composer]": names(t.trackartists.composer),
+        "trackartist[conductor]": names(t.trackartists.conductor),
+        "trackartist[djmixer]": names(t.trackartists.djmixer),
+        "releaseartist[main]": names(r.releaseartists.main),
+        "releaseartist[guest]": names(r.releaseartists.guest),
+        "releaseartist[remixer]": names(r.releaseartists.remixer),
+        "releaseartist[producer]": names(r.releaseartists.producer),
+        "releaseartist[composer]": names(r.releaseartists.composer),
+        "releaseartist[conductor]": names(r.releaseartists.conductor),
+        "releaseartist[djmixer]": names(r.releaseartists.djmixer),
+    }
+
+
+def _action_touches_values(action: Action, values: list[str]) -> bool:
+    """Whether execute_multi_value_action rewrites the values instead of returning them as they are."""
+    if isinstance(action.behavior, CopyAction) or not action.pattern:
+        return True
+    return any(matches_pattern(action.pattern, v) for v in values)
+
+
+def _actions_may_change_cached_track(actions: list[Action], t: Track) -> bool:
+    """
+    Mirror execute_metadata_actions on the cached values. Returns False only if the actions are
+    known to leave every tag unchanged.
+    """
+    values = _cached_tag_values(t)
+
+    def trustworthy(field: Tag) -> bool:
+        return field not in _CACHE_NORMALIZED_TAGS and values[field] != _CACHE_DEFAULT_TITLES.get(field)
+
+    for act in actions:
+        copy_source: str | list[str] | None = None
+        if isinstance(act.behavior, CopyAction):
+            if not trustworthy(act.behavior.source):
+                return True
+            copy_source = values[act.behavior.source]
+        for field in act.tags:
+            if not trustworthy(field):
+                return True
+            # These live in the release's datafile, which the tracks of a release share. A copy
+            # writes each track's own value into it and the last track wins, so dropping a track
+            # can change the outcome.
+            if copy_source is not None and field in ("new", "favorite", "rating"):
+                return True
+            old = values[field]
+            new: str | list[str]
+            if isinstance(old, list):
+                if field in _CACHE_DEDUPLICATED_TAGS and _action_touches_values(act, old):
+                    return True
+                new = execute_multi_value_action(act, copy_source, old)
+            else:
+                v = execute_single_action(act, copy_source, old)
+                if field in ("new", "favorite"):
+                    # An invalid value fails the rule: keep the track so that the executor raises.
+                    if v != "true" and v != "false":
+                        return True
+                elif field == "rating":
+                    if v and not (v.isdecimal() and 1 <= int(v) <= 100):
+                        return True
+                elif field in ("releasedate", "originaldate", "compositiondate"):
+                    v = value_to_str(MusicDate.parse(v))
+                elif field == "releasetype":
+                    v = v or "unknown"
+                new = v or ""
+            if new != old:
+                return True
+    return False

@@ -398,6 +398,7 @@ class MetadataRelease:
     artists: list[MetadataArtist]
     edition: str | None
     catalognumber: str | None
+    media: str | None
     labels: list[str]
     genres: list[str]
     secondary_genres: list[str]
@@ -405,31 +406,40 @@ class MetadataRelease:
     tracks: dict[str, MetadataTrack]
 
     @classmethod
-    def from_cache(cls, release: Release, tracks: list[Track]) -> MetadataRelease:
+    def from_audiotags(cls, release: Release, tracks: list[Track], audiotags: list[AudioTags]) -> MetadataRelease:
+        """
+        Build the editable metadata from the audio tags on disk. Release-level tags are read from
+        the first audio file in source path order, which is the file that the cache update reads
+        them from. `tracks` is ordered by disc and track number, so its first element may be a
+        different file. `new`, `favorite`, and `rating` live in the datafile rather than in the
+        tags, so they are taken from `release`.
+        """
+        _, first_tags = min(zip(tracks, audiotags, strict=True), key=lambda x: x[0].source_path)
         return MetadataRelease(
-            title=release.releasetitle,
+            title=first_tags.releasetitle or "",
             new=release.new,
             favorite=release.favorite,
             rating=release.rating,
-            releasetype=release.releasetype,
-            releasedate=release.releasedate,
-            originaldate=release.originaldate,
-            compositiondate=release.compositiondate,
-            edition=release.edition,
-            catalognumber=release.catalognumber,
-            labels=release.labels,
-            genres=release.genres,
-            secondary_genres=release.secondary_genres,
-            descriptors=release.descriptors,
-            artists=MetadataArtist.from_mapping(release.releaseartists),
+            releasetype=first_tags.releasetype,
+            releasedate=first_tags.releasedate,
+            originaldate=first_tags.originaldate,
+            compositiondate=first_tags.compositiondate,
+            edition=first_tags.edition,
+            catalognumber=first_tags.catalognumber,
+            media=first_tags.media,
+            labels=first_tags.label,
+            genres=first_tags.genre,
+            secondary_genres=first_tags.secondarygenre,
+            descriptors=first_tags.descriptor,
+            artists=MetadataArtist.from_mapping(first_tags.releaseartists),
             tracks={
                 t.id: MetadataTrack(
-                    discnumber=t.discnumber,
-                    tracknumber=t.tracknumber,
-                    title=t.tracktitle,
-                    artists=MetadataArtist.from_mapping(t.trackartists),
+                    discnumber=tags.discnumber or "1",
+                    tracknumber=tags.tracknumber or "1",
+                    title=tags.tracktitle or "",
+                    artists=MetadataArtist.from_mapping(tags.trackartists),
                 )
-                for t in tracks
+                for t, tags in zip(tracks, audiotags, strict=True)
             },
         )
 
@@ -441,11 +451,12 @@ class MetadataRelease:
         data["compositiondate"] = str(self.compositiondate) if self.compositiondate else ""
         data["edition"] = self.edition or ""
         data["catalognumber"] = self.catalognumber or ""
+        data["media"] = self.media or ""
         data["rating"] = self.rating if self.rating is not None else -1
         return tomli_w.dumps(data)
 
     @classmethod
-    def from_toml(cls, toml: str) -> MetadataRelease:
+    def from_toml(cls, toml: str, *, current_media: str | None = None) -> MetadataRelease:
         d = tomllib.loads(toml)
         return MetadataRelease(
             title=d["title"],
@@ -461,6 +472,9 @@ class MetadataRelease:
             descriptors=d["descriptors"],
             labels=d["labels"],
             catalognumber=d["catalognumber"] or None,
+            # Resume files written before the media field existed do not have this key. A missing key
+            # leaves the release's media as it is; only an explicit empty string clears it.
+            media=(d["media"] or None) if "media" in d else current_media,
             edition=d["edition"] or None,
             artists=[MetadataArtist(name=a["name"], role=a["role"]) for a in d["artists"]],
             tracks={
@@ -482,7 +496,7 @@ def serialize_release_metadata(
     c: Config,
     release_id: str,
     *,
-    # If provided, read the starting TOML from this file instead of the read cache.
+    # If provided, read the starting TOML from this file instead of the audio tags.
     resume_file: Path | None = None,
 ) -> str:
     """
@@ -504,13 +518,16 @@ def serialize_release_metadata(
         with resume_file.open("r") as fp:
             return fp.read()
 
-    # Trigger a quick cache update to ensure we are reading the liveliest data.
-    update_cache_for_releases(c, [release.source_path])
+    # Refresh the cache so that the source paths are current. The update is forced so that the
+    # cache rereads the release tags from the same file that we read them from below. An unforced
+    # update takes them from the first file whose mtime changed.
+    update_cache_for_releases(c, [release.source_path], force=True)
     # Reload release in case any source paths changed.
     release = get_release(c, release_id)
     assert release is not None
     tracks = get_tracks_of_release(c, release)
-    return MetadataRelease.from_cache(release, tracks).serialize()
+    audiotags = [AudioTags.from_file(t.source_path) for t in tracks]
+    return MetadataRelease.from_audiotags(release, tracks, audiotags).serialize()
 
 
 def upsert_release_metadata(
@@ -544,10 +561,12 @@ def upsert_release_metadata(
         tracks = get_tracks_of_release(c, release)
 
         try:
-            if original_toml is not None and MetadataRelease.from_cache(release, tracks).serialize() != original_toml:
-                raise ReleaseEditFailedError("The release was modified while it was being edited.")
+            if original_toml is not None:
+                audiotags = [AudioTags.from_file(t.source_path) for t in tracks]
+                if MetadataRelease.from_audiotags(release, tracks, audiotags).serialize() != original_toml:
+                    raise ReleaseEditFailedError("The release was modified while it was being edited.")
             try:
-                release_meta = MetadataRelease.from_toml(toml)
+                release_meta = MetadataRelease.from_toml(toml, current_media=release.media)
             except (tomllib.TOMLDecodeError, KeyError) as e:
                 raise ReleaseEditFailedError("Failed to decode TOML file.") from e
             # Check every track up front so that a mismatched edit fails before any tag is written.
@@ -607,6 +626,10 @@ def upsert_release_metadata(
                     tags.catalognumber = release_meta.catalognumber
                     dirty = True
                     logger.debug(f"Modified tag detected for {t.source_path}: catalognumber")
+                if tags.media != release_meta.media:
+                    tags.media = release_meta.media
+                    dirty = True
+                    logger.debug(f"Modified tag detected for {t.source_path}: media")
                 if tags.genre != release_meta.genres:
                     tags.genre = release_meta.genres
                     dirty = True
