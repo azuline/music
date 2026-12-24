@@ -284,6 +284,7 @@ class MetadataRelease:
     artists: list[MetadataArtist]
     edition: str | None
     catalognumber: str | None
+    media: str | None
     labels: list[str]
     genres: list[str]
     secondary_genres: list[str]
@@ -303,6 +304,7 @@ class MetadataRelease:
             compositiondate=release.compositiondate,
             edition=release.edition,
             catalognumber=release.catalognumber,
+            media=release.media,
             labels=release.labels,
             genres=release.genres,
             secondary_genres=release.secondary_genres,
@@ -327,11 +329,12 @@ class MetadataRelease:
         data["compositiondate"] = str(self.compositiondate) if self.compositiondate else ""
         data["edition"] = self.edition or ""
         data["catalognumber"] = self.catalognumber or ""
+        data["media"] = self.media or ""
         data["rating"] = self.rating if self.rating is not None else -1
         return tomli_w.dumps(data)
 
     @classmethod
-    def from_toml(cls, toml: str) -> MetadataRelease:
+    def from_toml(cls, toml: str, *, current_media: str | None = None) -> MetadataRelease:
         d = tomllib.loads(toml)
         return MetadataRelease(
             title=d["title"],
@@ -347,6 +350,9 @@ class MetadataRelease:
             descriptors=d["descriptors"],
             labels=d["labels"],
             catalognumber=d["catalognumber"] or None,
+            # Resume files written before the media field existed do not have this key. A missing key
+            # leaves the release's media as it is; only an explicit empty string clears it.
+            media=(d["media"] or None) if "media" in d else current_media,
             edition=d["edition"] or None,
             artists=[MetadataArtist(name=a["name"], role=a["role"]) for a in d["artists"]],
             tracks={
@@ -433,7 +439,7 @@ def upsert_release_metadata(
             if original_toml is not None and MetadataRelease.from_cache(release, tracks).serialize() != original_toml:
                 raise ReleaseEditFailedError("The release was modified while it was being edited.")
             try:
-                release_meta = MetadataRelease.from_toml(toml)
+                release_meta = MetadataRelease.from_toml(toml, current_media=release.media)
             except (tomllib.TOMLDecodeError, KeyError) as e:
                 raise ReleaseEditFailedError("Failed to decode TOML file.") from e
             # Check every track up front so that a mismatched edit fails before any tag is written.
@@ -493,6 +499,10 @@ def upsert_release_metadata(
                     tags.catalognumber = release_meta.catalognumber
                     dirty = True
                     logger.debug(f"Modified tag detected for {t.source_path}: catalognumber")
+                if tags.media != release_meta.media:
+                    tags.media = release_meta.media
+                    dirty = True
+                    logger.debug(f"Modified tag detected for {t.source_path}: media")
                 if tags.genre != release_meta.genres:
                     tags.genre = release_meta.genres
                     dirty = True
