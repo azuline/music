@@ -41,6 +41,7 @@ from music import (
     extract_all_release_cover_arts,
     extract_release_cover_art,
     maybe_invalidate_cache_database,
+    reflush_releases,
     remove_release_from_collage,
     remove_track_from_playlist,
     rename_collage,
@@ -296,6 +297,20 @@ def delete_release_cmd(ctx: Context, release: str) -> None:
     """
     release = parse_release_argument(release)
     delete_release(ctx.config, release)
+
+
+@releases.command()
+@click.argument("release", type=click.Path(), nargs=1, required=False)
+@click.option("--rename/--no-rename", default=None, help="Rename the source directories and files per the source path templates (default: the rename_source_files configuration option).")  # fmt: skip
+@click.pass_obj
+def reflush(ctx: Context, release: str | None, rename: bool | None) -> None:
+    """
+    Rewrite the tags of a release's tracks in Music's canonical format and rename its source directory
+    and files per the source path templates. Accepts a release's UUID/path. If no release is
+    specified, all releases are reflushed.
+    """
+    release_ids = [parse_release_argument(release)] if release is not None else None
+    reflush_releases(ctx.config, release_ids, rename=rename)
 
 
 @releases.command(name="set-cover")

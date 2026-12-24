@@ -169,6 +169,7 @@ Descriptors
         Dissonant
             Dissonant::mood
             Skronky::mood
+        Droning::mood
         Eclectic::mood
         Four on the floor::mood
         Fuzzy::mood
@@ -217,6 +218,7 @@ Descriptors
                 Freestyle::mood
                 Jamming::mood
             Mixed meter::mood
+            Modal harmony::mood
             Polyrhythm::mood
             Swing rhythm::mood
             Through-composed::mood
@@ -317,7 +319,9 @@ Descriptors
         Fishing::mood
         Flirting::mood
         Folklore::mood
-        Food::mood
+        Food
+            Food::mood
+            Confectionery::mood
         Freedom::mood
         Friendship::mood
         Gender
@@ -357,6 +361,7 @@ Descriptors
         Horror
             Horror::mood
             Cosmic horror::mood
+        Hunting::mood
         Ideology
             Ideology::mood
             Anticonsumerism::mood
@@ -450,7 +455,6 @@ Descriptors
                 Cats::mood
                 Dogs::mood
                 Horses::mood
-                Hunting::mood
                 Pets::mood
             Evironmentalism::mood
             Plants
@@ -513,6 +517,7 @@ Descriptors
         Vehicles
             Vehicles::mood
             Cars::mood
+            Motorcycles::mood
             Trains::mood
             Trucks::mood
         Vengeance::mood
@@ -535,6 +540,7 @@ Descriptors
             Mining::mood
     Vocals
         Androgynous vocals::mood
+        Animal vocalist::mood
         Belting::mood
         Crooning::mood
         Deadpan::mood
@@ -543,6 +549,7 @@ Descriptors
         Gang vocals::mood
         Harsh vocals
             Harsh vocals::mood
+            Fry screaming::mood
             Growling
                 Growling::mood
                 Gurgling vocals::mood
@@ -577,6 +584,7 @@ Genres
             Dark Ambient::genre
             Black Ambient::genre
             Ritual Ambient::genre
+        Fourth World::genre
         Space Ambient::genre
         Tribal Ambient::genre
     Blues
@@ -617,6 +625,7 @@ Genres
                 Baisha xiyue::genre
                 Chinese Literati Music::genre
                 Dongjing::genre
+                Kunqu Opera::genre
                 Yanyue::genre
                 Yayue::genre
             Japanese Classical Music
@@ -683,6 +692,7 @@ Genres
                 Tarana::genre
                 Thumri::genre
             Odissi Classical Music::genre
+            Yakshagana::genre
         Southeast Asian Classical Music
             Southeast Asian Classical Music::genre
             Burmese Classical Music::genre
@@ -1139,6 +1149,8 @@ Genres
                 Weightless::genre
             Hard Dance
                 Hard Dance::genre
+                Deutscher Krach::genre
+                Frenchcore::genre
                 Hard Trance::genre
                 Hardstyle
                     Hardstyle::genre
@@ -1160,6 +1172,7 @@ Genres
                 Lento violento::genre
                 Neo Rave::genre
                 NRG::genre
+                Nu Style Gabber::genre
                 UK Hard House
                     UK Hard House::genre
                     Scouse House
@@ -1663,6 +1676,8 @@ Genres
                 Weightless::genre
             Hard Dance
                 Hard Dance::genre
+                Deutscher Krach::genre
+                Frenchcore::genre
                 Hard Trance::genre
                 Hardstyle
                     Hardstyle::genre
@@ -1684,6 +1699,7 @@ Genres
                 Lento violento::genre
                 Neo Rave::genre
                 NRG::genre
+                Nu Style Gabber::genre
                 UK Hard House
                     UK Hard House::genre
                     Scouse House
@@ -2475,6 +2491,7 @@ Genres
                 Polka
                     Polka::genre
                     Chicago Polka::genre
+                    Cleveland-Style Polka::genre
                     Eastern-Style Polka::genre
                     Polka peruana::genre
                 Portuguese Folk Music
@@ -2654,7 +2671,9 @@ Genres
                 Burushaski Folk Music::genre
                 Dohori::genre
                 Gujarati Folk Music::genre
-                Kannada Folk Music::genre
+                Kannada Folk Music
+                    Kannada Folk Music::genre
+                    Yakshagana::genre
                 Kirtan
                     Kirtan::genre
                     Shabad kirtan::genre
@@ -3032,8 +3051,11 @@ Genres
             Melodic Black Metal::genre
             Pagan Black Metal::genre
             Symphonic Black Metal::genre
+            Unblack Metal::genre
             War Metal::genre
-        Christian Metal::genre
+        Christian Metal
+            Christian Metal::genre
+            Unblack Metal::genre
         Death Metal
             Death Metal::genre
             Brutal Death Metal
@@ -3132,7 +3154,9 @@ Genres
         Piosenka aktorska::genre
         Revue::genre
         Rock Musical::genre
-        Show Tunes::genre
+        Show Tunes
+            Show Tunes::genre
+            Industrial Musical::genre
         Siffleur::genre
         Singspiel::genre
         Vaudeville
@@ -3293,7 +3317,6 @@ Genres
             Beat
                 Beat::genre
                 Freakbeat::genre
-                Group Sounds::genre
                 Jovem Guarda::genre
                 Merseybeat::genre
             Beat Rock::genre
@@ -3570,11 +3593,11 @@ Genres
             Synth Funk
                 Synth Funk::genre
                 Minneapolis Sound::genre
-        New Orleans R&B::genre
         Rhythm & Blues
             Rhythm & Blues::genre
             British Rhythm & Blues::genre
             Doo-Wop::genre
+            New Orleans Rhythm & Blues::genre
             Swamp Pop::genre
             Twist::genre
             West Side Sound::genre
@@ -3875,6 +3898,7 @@ Genres
                     Zoblazo::genre
                 Balani Show::genre
                 Dagomba Music::genre
+                Edo Music::genre
                 Ewe Music
                     Ewe Music::genre
                     Agbadza::genre
@@ -4062,6 +4086,7 @@ Genres
                         Baisha xiyue::genre
                         Chinese Literati Music::genre
                         Dongjing::genre
+                        Kunqu Opera::genre
                         Yanyue::genre
                         Yayue::genre
                     Chinese Folk Music
@@ -4108,6 +4133,7 @@ Genres
                         Baisha xiyue::genre
                         Chinese Literati Music::genre
                         Dongjing::genre
+                        Kunqu Opera::genre
                         Yanyue::genre
                         Yayue::genre
                     Japanese Classical Music
@@ -4317,6 +4343,7 @@ Genres
                         Tarana::genre
                         Thumri::genre
                     Odissi Classical Music::genre
+                    Yakshagana::genre
                 South Asian Folk Music
                     South Asian Folk Music::genre
                     Assamese Folk Music
@@ -4332,7 +4359,9 @@ Genres
                     Burushaski Folk Music::genre
                     Dohori::genre
                     Gujarati Folk Music::genre
-                    Kannada Folk Music::genre
+                    Kannada Folk Music
+                        Kannada Folk Music::genre
+                        Yakshagana::genre
                     Kirtan
                         Kirtan::genre
                         Shabad kirtan::genre
@@ -4916,6 +4945,7 @@ Genres
                 Bashment Soca::genre
                 Chutney Soca::genre
                 Dennery Segment::genre
+                Groovy Soca::genre
                 Power Soca::genre
                 Rapso::genre
             Steel Band::genre
@@ -4924,6 +4954,7 @@ Genres
         Central American Music
             Central American Music::genre
             Brukdown::genre
+            Chanchona::genre
             Cumbia salvadoreña::genre
             Garifuna Music
                 Garifuna Music::genre
@@ -5301,6 +5332,7 @@ Genres
                 Polka
                     Polka::genre
                     Chicago Polka::genre
+                    Cleveland-Style Polka::genre
                     Eastern-Style Polka::genre
                     Polka peruana::genre
                 Portuguese Folk Music
@@ -5701,6 +5733,7 @@ Genres
                 Caporal::genre
                 Carnaval cruceño::genre
                 Champeta::genre
+                Chanchona::genre
                 Chilean Music
                     Chilean Music::genre
                     Canto a lo poeta::genre
@@ -6226,6 +6259,7 @@ Genres
                 Newfoundland Folk Music::genre
             Chanson québécoise::genre
             Chicago Polka::genre
+            Cleveland-Style Polka::genre
             Coon Song::genre
             Country
                 Country::genre
@@ -6318,7 +6352,7 @@ Genres
                     Cajun Music::genre
                     Traditional Cajun Music::genre
                 New Orleans Brass Band::genre
-                New Orleans R&B::genre
+                New Orleans Rhythm & Blues::genre
                 Swamp Blues::genre
                 Swamp Pop::genre
                 Zydeco
@@ -7126,6 +7160,7 @@ Genres
                 Polka
                     Polka::genre
                     Chicago Polka::genre
+                    Cleveland-Style Polka::genre
                     Eastern-Style Polka::genre
                     Polka peruana::genre
                 Portuguese Folk Music
@@ -7305,7 +7340,9 @@ Genres
                 Burushaski Folk Music::genre
                 Dohori::genre
                 Gujarati Folk Music::genre
-                Kannada Folk Music::genre
+                Kannada Folk Music
+                    Kannada Folk Music::genre
+                    Yakshagana::genre
                 Kirtan
                     Kirtan::genre
                     Shabad kirtan::genre
@@ -7526,6 +7563,7 @@ Genres
             Garage Rock Revival::genre
         Glam Rock
             Glam Rock::genre
+            Bovver Rock::genre
             Glam Punk::genre
         Hard Rock
             Hard Rock::genre
@@ -7626,8 +7664,11 @@ Genres
                 Melodic Black Metal::genre
                 Pagan Black Metal::genre
                 Symphonic Black Metal::genre
+                Unblack Metal::genre
                 War Metal::genre
-            Christian Metal::genre
+            Christian Metal
+                Christian Metal::genre
+                Unblack Metal::genre
             Death Metal
                 Death Metal::genre
                 Brutal Death Metal
@@ -7721,7 +7762,6 @@ Genres
             Beat
                 Beat::genre
                 Freakbeat::genre
-                Group Sounds::genre
                 Jovem Guarda::genre
                 Merseybeat::genre
             Beat Rock::genre
@@ -7948,6 +7988,7 @@ Genres
                     Chap Hop::genre
                 Comedy Rock::genre
                 Scrumpy and Western::genre
+            Polski kabaret::genre
             Prank Call::genre
             Sketch Comedy::genre
             Stand-Up Comedy::genre
@@ -8322,8 +8363,10 @@ Scenes & Movements
     Red Dirt::genre
     Riot Grrrl::genre
     Road Rap::genre
+    Rock & Roll Revival::genre
     Rock Against Racism::genre
     Rock barrial::genre
+    Rock bravú::genre
     Rock in Opposition::genre
     Rock Kapak::genre
     Rock radical vasco::genre
@@ -8387,6 +8430,7 @@ Scenes & Movements
     The New Thing::genre
     The Sound of Young Scotland::genre
     The Wave::genre
+    Tokyo Rockers::genre
     Topanga Canyon Scene::genre
     Tropicália::genre
     Tropicanibalismo::genre
@@ -8405,6 +8449,7 @@ Scenes & Movements
         Visual kei::genre
         Kote kei::genre
         Nagoya kei::genre
+        Osare kei::genre
         Soft Visual::genre
     Vixa::genre
     Vocaloid Scene
