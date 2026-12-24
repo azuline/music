@@ -4,8 +4,8 @@ The releases module provides functions for interacting with releases.
 
 from __future__ import annotations
 
-import dataclasses
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -14,7 +14,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
-import click
 import tomli_w
 from send2trash import send2trash
 
@@ -37,15 +36,24 @@ from music.cache import (
     update_cache_for_playlists,
     update_cache_for_releases,
 )
-from music.common import Artist, ArtistMapping, MusicError, MusicExpectedError
+from music.common import (
+    Artist,
+    ArtistMapping,
+    MusicError,
+    MusicExpectedError,
+    sanitize_dirname,
+    sanitize_filename,
+)
 from music.config import Config
 from music.rule_parser import ALL_TAGS, Action, Matcher
 from music.rules import (
+    ChangesConfirmer,
+    ChangesPreviewer,
     execute_metadata_actions,
     fast_search_for_matching_releases,
     filter_release_false_positives_using_read_cache,
 )
-from music.templates import artistsfmt
+from music.templates import artistsfmt, evaluate_release_template, evaluate_track_template
 
 logger = logging.getLogger(__name__)
 
@@ -356,49 +364,81 @@ class MetadataRelease:
 FAILED_RELEASE_EDIT_FILENAME_REGEX = re.compile(r"failed-release-edit\.([^.]+)\.toml")
 
 
-def edit_release(
+def serialize_release_metadata(
     c: Config,
     release_id: str,
     *,
-    # Will use this file as the starting TOML instead of reading the cache.
+    # If provided, read the starting TOML from this file instead of the read cache.
     resume_file: Path | None = None,
-) -> None:
+) -> str:
+    """
+    Serialize a release's metadata into a TOML string suitable for editing. The frontend is
+    responsible for presenting the TOML to the user (e.g. in $EDITOR) and passing the edited TOML
+    to `upsert_release_metadata`.
+    """
     release = get_release(c, release_id)
     if not release:
         raise ReleaseDoesNotExistError(f"Release {release_id} does not exist")
 
+    if resume_file is not None:
+        m = FAILED_RELEASE_EDIT_FILENAME_REGEX.match(resume_file.name)
+        if not m:
+            raise InvalidReleaseEditResumeFileError(f"{resume_file.name} is not a valid release edit resume file")
+        resume_uuid = m[1]
+        if resume_uuid != release_id:
+            raise InvalidReleaseEditResumeFileError(f"{resume_file.name} is not associated with this release")
+        with resume_file.open("r") as fp:
+            return fp.read()
+
     # Trigger a quick cache update to ensure we are reading the liveliest data.
     update_cache_for_releases(c, [release.source_path])
     # Reload release in case any source paths changed.
+    release = get_release(c, release_id)
+    assert release is not None
+    tracks = get_tracks_of_release(c, release)
+    return MetadataRelease.from_cache(release, tracks).serialize()
+
+
+def upsert_release_metadata(
+    c: Config,
+    release_id: str,
+    toml: str,
+    *,
+    # If provided, this resume file is deleted once the edit is successfully applied.
+    resume_file: Path | None = None,
+    # The TOML that the edit started from (see `serialize_release_metadata`). If provided, the edit
+    # fails when the release no longer serializes to it, instead of undoing the changes that were
+    # made to the release while it was being edited.
+    original_toml: str | None = None,
+) -> None:
+    """
+    Apply an edited metadata TOML string (see `serialize_release_metadata`) to a release. On
+    failure, the submitted TOML is written to a resume file in the cache directory so that the edit
+    can be reattempted.
+    """
+    release = get_release(c, release_id)
+    if not release:
+        raise ReleaseDoesNotExistError(f"Release {release_id} does not exist")
+
+    # The TOML may have been serialized long ago (a resume file, or a non-interactive apply), so
+    # refresh the cache to pick up any track paths that changed since.
+    update_cache_for_releases(c, [release.source_path])
     release = get_release(c, release_id)
 
     with lock(c, release_lock_name(release_id)):
         assert release is not None
         tracks = get_tracks_of_release(c, release)
 
-        if resume_file is not None:
-            m = FAILED_RELEASE_EDIT_FILENAME_REGEX.match(resume_file.name)
-            if not m:
-                raise InvalidReleaseEditResumeFileError(f"{resume_file.name} is not a valid release edit resume file")
-            resume_uuid = m[1]
-            if resume_uuid != release_id:
-                raise InvalidReleaseEditResumeFileError(f"{resume_file.name} is not associated with this release")
-            with resume_file.open("r") as fp:
-                original_toml = fp.read()
-        else:
-            original_metadata = MetadataRelease.from_cache(release, tracks)
-            original_toml = original_metadata.serialize()
-
-        toml = click.edit(original_toml, extension=".toml") or original_toml
-        if original_toml == toml and not resume_file:
-            logger.info("Aborting manual release edit: no metadata change detected.")
-            return
-
         try:
+            if original_toml is not None and MetadataRelease.from_cache(release, tracks).serialize() != original_toml:
+                raise ReleaseEditFailedError("The release was modified while it was being edited.")
             try:
                 release_meta = MetadataRelease.from_toml(toml)
             except (tomllib.TOMLDecodeError, KeyError) as e:
                 raise ReleaseEditFailedError("Failed to decode TOML file.") from e
+            # Check every track up front so that a mismatched edit fails before any tag is written.
+            if missing := [t.id for t in tracks if t.id not in release_meta.tracks]:
+                raise ReleaseEditFailedError(f"Edit is missing tracks of this release: {', '.join(missing)}")
             for t in tracks:
                 track_meta = release_meta.tracks[t.id]
                 tags = AudioTags.from_file(t.source_path)
@@ -566,6 +606,8 @@ def run_actions_on_release(
     *,
     dry_run: bool = False,
     confirm_yes: bool = False,
+    preview: ChangesPreviewer | None = None,
+    confirm: ChangesConfirmer | None = None,
 ) -> None:
     """Run rule engine actions on a release."""
     release = get_release(c, release_id)
@@ -573,7 +615,132 @@ def run_actions_on_release(
         raise ReleaseDoesNotExistError(f"Release {release_id} does not exist")
     tracks = get_tracks_of_release(c, release)
     audiotags = [AudioTags.from_file(t.source_path) for t in tracks]
-    execute_metadata_actions(c, actions, audiotags, dry_run=dry_run, confirm_yes=confirm_yes)
+    execute_metadata_actions(
+        c, actions, audiotags, dry_run=dry_run, confirm_yes=confirm_yes, preview=preview, confirm=confirm
+    )
+
+
+def reflush_releases(
+    c: Config,
+    # Leave as None to reflush all releases.
+    release_ids: list[str] | None = None,
+    *,
+    # Leave as None to follow the `rename_source_files` configuration option.
+    rename: bool | None = None,
+) -> None:
+    """
+    Rewrite the tags of every track in the given releases in Music's canonical tag format, and
+    rename the release directories and track files in the source directory to match the source
+    path templates.
+
+    The cache update never rewrites existing tags or moves files; this function is the only place
+    where those filesystem edits happen in bulk.
+    """
+    if rename is None:
+        rename = c.rename_source_files
+    releases = list_releases(c, release_ids)
+    if release_ids is not None:
+        missing = set(release_ids) - {r.id for r in releases}
+        if missing:
+            raise ReleaseDoesNotExistError(f"Release {', '.join(sorted(missing))} does not exist")
+
+    for release in releases:
+        logtext = make_release_logtext(
+            title=release.releasetitle,
+            releasedate=release.releasedate,
+            artists=release.releaseartists,
+        )
+        with lock(c, release_lock_name(release.id), timeout=900.0):
+            for track in get_tracks_of_release(c, release):
+                AudioTags.from_file(track.source_path).flush(c)
+        logger.info(f"Reflushed tags of release {logtext}")
+    update_cache_for_releases(c, [r.source_path for r in releases])
+    if not rename:
+        return
+
+    # Fetch the releases again: rewriting the tags may have normalized the values that the path
+    # templates are evaluated with.
+    renamed_dirs: list[Path] = []
+    for release in list_releases(c, [r.id for r in releases]):
+        with lock(c, release_lock_name(release.id), timeout=900.0):
+            tracks = get_tracks_of_release(c, release)
+            # The source path templates are evaluated without artist aliases.
+            _strip_artist_aliases(release.releaseartists)
+            for track in tracks:
+                _strip_artist_aliases(track.trackartists)
+                _strip_artist_aliases(track.release.releaseartists)
+            if _rename_release_source_files(c, release, tracks):
+                renamed_dirs.append(release.source_path)
+    if renamed_dirs:
+        update_cache_for_releases(c, renamed_dirs)
+
+
+def _strip_artist_aliases(mapping: ArtistMapping) -> None:
+    for _, artists in mapping.items():
+        artists[:] = [a for a in artists if not a.alias]
+
+
+def _rename_release_source_files(c: Config, release: Release, tracks: list[Track]) -> bool:
+    """
+    Rename the release directory and its track files to match the source path templates. Mutates
+    the passed in release and tracks to contain the new paths. Returns whether anything was renamed.
+    """
+    renamed = False
+    wanted_dirname = evaluate_release_template(c.path_templates.source.release, release)
+    wanted_dirname = sanitize_dirname(c, wanted_dirname, True, sanitize_diacritics=True)
+    # Iterate until we've either:
+    # 1. Realized that the name of the source path matches the desired dirname (which we
+    #    may not realize immediately if there are name conflicts).
+    # 2. Or renamed the source directory to match our desired name.
+    original_wanted_dirname = wanted_dirname
+    collision_no = 2
+    while wanted_dirname != release.source_path.name:
+        new_source_path = release.source_path.with_name(wanted_dirname)
+        # If there is a collision, bump the collision counter and retry.
+        if new_source_path.exists():
+            new_max_len = c.max_filename_bytes - (3 + len(str(collision_no)))
+            wanted_dirname = f"{original_wanted_dirname[:new_max_len]} [{collision_no}]"
+            collision_no += 1
+            continue
+        # If no collision, rename the directory.
+        old_source_path = release.source_path
+        old_source_path.rename(new_source_path)
+        renamed = True
+        logger.info(f"Renamed source release directory {old_source_path.name} to {new_source_path.name}")
+        release.source_path = new_source_path
+        for track in tracks:
+            tracklocalpath = str(track.source_path).removeprefix(f"{old_source_path}/")
+            track.source_path = release.source_path / tracklocalpath
+    for track in tracks:
+        wanted_filename = evaluate_track_template(c.path_templates.source.track, track)
+        wanted_filename = sanitize_filename(c, wanted_filename, True, sanitize_diacritics=True)
+        # And repeat a similar process to the release rename handling. Except: we can have
+        # arbitrarily nested files here, so we need to compare more than the name.
+        original_wanted_stem = Path(wanted_filename).stem
+        original_wanted_suffix = Path(wanted_filename).suffix
+        collision_no = 2
+        while (
+            relpath := str(track.source_path).removeprefix(f"{release.source_path}/")
+        ) and wanted_filename != relpath:
+            new_source_path = release.source_path / wanted_filename
+            if new_source_path.exists():
+                new_max_len = c.max_filename_bytes - (3 + len(str(collision_no)) + len(original_wanted_suffix))
+                wanted_filename = f"{original_wanted_stem[:new_max_len]} [{collision_no}]{original_wanted_suffix}"
+                collision_no += 1
+                continue
+            track.source_path.rename(new_source_path)
+            renamed = True
+            track.source_path = new_source_path
+            logger.info(
+                f"Renamed source file {release.source_path.name}/{relpath} to {release.source_path.name}/{wanted_filename}"
+            )
+            # And clean out any empty directories post-rename.
+            while relpath := os.path.dirname(relpath):
+                relppp = release.source_path / relpath
+                if not relppp.is_dir() or list(relppp.iterdir()):
+                    break
+                relppp.rmdir()
+    return renamed
 
 
 def create_single_release(
@@ -626,8 +793,7 @@ def create_single_release(
     af.flush(c)
     logger.info(f"Created phony single release {source_path.name}")
     # Step 4: Update the cache!
-    c_tmp = dataclasses.replace(c, rename_source_files=False)
-    update_cache_for_releases(c_tmp, [source_path])
+    update_cache_for_releases(c, [source_path])
     # Step 5: Default extracted singles to not new: if it is new, why are you meddling with it?
     datafile = find_release_datafile(source_path)
     if datafile and (m := STORED_DATA_FILE_REGEX.match(datafile.name)):

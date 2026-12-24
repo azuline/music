@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass
 from multiprocessing import Process
 from pathlib import Path
+from typing import TextIO
 
 import click
 from music import (
@@ -21,6 +22,7 @@ from music import (
     AudioTags,
     Config,
     Matcher,
+    MetadataMutationPlan,
     Rule,
     UnsupportedFiletypeError,
     add_release_to_collage,
@@ -33,25 +35,29 @@ from music import (
     delete_playlist_cover_art,
     delete_release,
     delete_release_cover_art,
-    edit_collage_in_editor,
-    edit_playlist_in_editor,
-    edit_release,
     execute_metadata_rule,
     execute_stored_metadata_rules,
     get_release,
     maybe_invalidate_cache_database,
+    reflush_releases,
     remove_release_from_collage,
     remove_track_from_playlist,
     rename_collage,
     rename_playlist,
     run_actions_on_release,
     run_actions_on_track,
+    serialize_collage,
+    serialize_playlist,
+    serialize_release_metadata,
     set_playlist_cover_art,
     set_release_cover_art,
     set_release_rating,
     toggle_release_favorite,
     toggle_release_new,
     update_cache,
+    upsert_collage,
+    upsert_playlist,
+    upsert_release_metadata,
 )
 
 from music_cli.dump import (
@@ -97,6 +103,65 @@ class InvalidTrackArgError(CliExpectedError):
 
 class DaemonAlreadyRunningError(CliExpectedError):
     pass
+
+
+def _preview_changes(plan: MetadataMutationPlan, c: Config) -> None:
+    """Display a colored diff of the metadata changes the rules engine intends to write."""
+    for pathtext, changes in plan.describe(c):
+        click.secho(pathtext, underline=True)
+        for name, old, new in changes:
+            click.echo(f"      {name}: ", nl=False)
+            click.secho(old, fg="red", nl=False)
+            click.echo(" -> ", nl=False)
+            click.secho(new, fg="green", bold=True)
+
+
+def _confirm_changes(num_changes: int, *, enter_number_to_confirm_above_count: int = 25) -> bool:
+    """Prompt the user to confirm writing `num_changes` changes. Returns whether to proceed."""
+    click.echo()
+    if num_changes > enter_number_to_confirm_above_count:
+        while True:
+            userconfirmation = click.prompt(
+                f"Write changes to {num_changes} tracks? Enter {click.style(num_changes, bold=True)} to confirm (or 'no' to abort)"
+            )
+            if userconfirmation == "no":
+                return False
+            if userconfirmation == str(num_changes):
+                click.echo()
+                return True
+    if not click.confirm(
+        f"Write changes to {click.style(num_changes, bold=True)} tracks?",
+        default=True,
+        prompt_suffix="",
+    ):
+        return False
+    click.echo()
+    return True
+
+
+class InvalidEditOptionsError(CliExpectedError):
+    pass
+
+
+def _edit_text(text: str, *, print_only: bool, apply_from: TextIO | None, extension: str = ".txt") -> str | None:
+    """
+    Run one of the three editing workflows on `text` and return the edited text, or None if there
+    is nothing to apply. By default, the text is opened in $EDITOR. For non-interactive use (scripts
+    and agent harnesses), `print_only` writes the text to stdout and `apply_from` reads the edited
+    text from a file or stdin.
+    """
+    if print_only and apply_from is not None:
+        raise InvalidEditOptionsError("--print and --apply are mutually exclusive")
+    if print_only:
+        click.echo(text, nl=not text.endswith("\n"))
+        return None
+    if apply_from is not None:
+        return apply_from.read()
+    return click.edit(text, extension=extension)
+
+
+PRINT_OPTION_HELP = "Print the editable text to stdout instead of opening $EDITOR."
+APPLY_OPTION_HELP = "Apply the edited text from a file (or - for stdin) instead of opening $EDITOR."
 
 
 @dataclass
@@ -248,11 +313,41 @@ def print_all_releases(ctx: Context, matcher: str | None) -> None:
 @releases.command(name="edit")
 @click.argument("release", type=click.Path(), nargs=1)
 @click.option("--resume", "-r", type=click.Path(path_type=Path), nargs=1, help="Resume a failed release edit.")  # fmt: skip
+@click.option("--print", "-p", "print_only", is_flag=True, help=PRINT_OPTION_HELP)
+@click.option("--apply", "-a", "apply_from", type=click.File("r"), help=APPLY_OPTION_HELP)
 @click.pass_obj
-def edit_release_cmd(ctx: Context, release: str, resume: Path | None) -> None:
-    """Edit a release's metadata in $EDITOR. Accepts a release's UUID/path."""
+def edit_release_cmd(
+    ctx: Context,
+    release: str,
+    resume: Path | None,
+    print_only: bool,
+    apply_from: TextIO | None,
+) -> None:
+    """
+    Edit a release's metadata in $EDITOR. Accepts a release's UUID/path.
+
+    For non-interactive use, --print writes the metadata TOML to stdout, and --apply submits an
+    edited TOML from a file or stdin.
+    """
     release = parse_release_argument(release, c=ctx.config)
-    edit_release(ctx.config, release, resume_file=resume)
+    original_toml = serialize_release_metadata(ctx.config, release, resume_file=resume)
+    toml = _edit_text(original_toml, print_only=print_only, apply_from=apply_from, extension=".toml")
+    if print_only:
+        return
+    if toml is None:
+        toml = original_toml
+    if original_toml == toml and not resume:
+        logger.info("Aborting manual release edit: no metadata change detected.")
+        return
+    upsert_release_metadata(
+        ctx.config,
+        release,
+        toml,
+        resume_file=resume,
+        # An edit in $EDITOR must not undo the changes made while the editor was open. An --apply or
+        # a resumed edit is submitted as is: the caller decides what the release becomes.
+        original_toml=original_toml if apply_from is None and not resume else None,
+    )
 
 
 @releases.command()
@@ -302,6 +397,20 @@ def delete_release_cmd(ctx: Context, release: str) -> None:
 
 
 @releases.command()
+@click.argument("release", type=click.Path(), nargs=1, required=False)
+@click.option("--rename/--no-rename", default=None, help="Rename the source directories and files per the source path templates (default: the rename_source_files configuration option).")  # fmt: skip
+@click.pass_obj
+def reflush(ctx: Context, release: str | None, rename: bool | None) -> None:
+    """
+    Rewrite the tags of a release's tracks in Music's canonical format and rename its source directory
+    and files per the source path templates. Accepts a release's UUID/path. If no release is
+    specified, all releases are reflushed.
+    """
+    release_ids = [parse_release_argument(release, c=ctx.config)] if release is not None else None
+    reflush_releases(ctx.config, release_ids, rename=rename)
+
+
+@releases.command(name="set-cover")
 @click.argument("release", type=click.Path(), nargs=1)
 @click.argument("cover", type=click.Path(path_type=Path), nargs=1)
 @click.pass_obj
@@ -311,11 +420,11 @@ def set_cover_release(ctx: Context, release: str, cover: Path) -> None:
     set_release_cover_art(ctx.config, release, cover)
 
 
-@releases.command()
+@releases.command(name="delete-cover")
 @click.argument("release", type=click.Path(), nargs=1)
 @click.pass_obj
 def delete_cover_release(ctx: Context, release: str) -> None:
-    """Delete the cover art of a release."""
+    """Delete the cover art of a release. Accepts a release's UUID/path."""
     release = parse_release_argument(release, c=ctx.config)
     delete_release_cover_art(ctx.config, release)
 
@@ -336,6 +445,8 @@ def run_rule(ctx: Context, release: str, actions: list[str], dry_run: bool, yes:
         parsed_actions,
         dry_run=dry_run,
         confirm_yes=not yes,
+        preview=_preview_changes,
+        confirm=_confirm_changes,
     )
 
 
@@ -396,6 +507,8 @@ def run_rule_track(ctx: Context, track: str, actions: list[str], dry_run: bool, 
         parsed_actions,
         dry_run=dry_run,
         confirm_yes=not yes,
+        preview=_preview_changes,
+        confirm=_confirm_changes,
     )
 
 
@@ -417,7 +530,8 @@ def create(ctx: Context, name: str) -> None:
 @click.argument("new_name", type=str, nargs=1)
 @click.pass_obj
 def rename(ctx: Context, old_name: str, new_name: str) -> None:
-    """Rename a collage."""
+    """Rename a collage. Accepts a collage's name/path."""
+    old_name = parse_collage_argument(old_name)
     rename_collage(ctx.config, old_name, new_name)
 
 
@@ -425,7 +539,8 @@ def rename(ctx: Context, old_name: str, new_name: str) -> None:
 @click.argument("collage", type=str, nargs=1)
 @click.pass_obj
 def delete(ctx: Context, collage: str) -> None:
-    """Delete a collage."""
+    """Delete a collage. Accepts a collage's name/path."""
+    collage = parse_collage_argument(collage)
     delete_collage(ctx.config, collage)
 
 
@@ -434,7 +549,8 @@ def delete(ctx: Context, collage: str) -> None:
 @click.argument("release", type=str, nargs=1)
 @click.pass_obj
 def add_release(ctx: Context, collage: str, release: str) -> None:
-    """Add a release to a collage. Accepts a collage's name and a release's UUID/path."""
+    """Add a release to a collage. Accepts a collage's name/path and a release's UUID/path."""
+    collage = parse_collage_argument(collage)
     release = parse_release_argument(release, c=ctx.config)
     add_release_to_collage(ctx.config, collage, release)
 
@@ -444,24 +560,48 @@ def add_release(ctx: Context, collage: str, release: str) -> None:
 @click.argument("release", type=str, nargs=1)
 @click.pass_obj
 def remove_release(ctx: Context, collage: str, release: str) -> None:
-    """Remove a release from a collage. Accepts a collage's name and a release's UUID/path."""
+    """Remove a release from a collage. Accepts a collage's name/path and a release's UUID/path."""
+    collage = parse_collage_argument(collage)
     release = parse_release_argument(release, c=ctx.config)
     remove_release_from_collage(ctx.config, collage, release)
 
 
 @collages.command()
 @click.argument("collage", type=str, nargs=1)
+@click.option("--print", "-p", "print_only", is_flag=True, help=PRINT_OPTION_HELP)
+@click.option("--apply", "-a", "apply_from", type=click.File("r"), help=APPLY_OPTION_HELP)
 @click.pass_obj
-def edit(ctx: Context, collage: str) -> None:
-    """Edit (reorder/remove releases from) a collage in $EDITOR. Accepts a collage's name."""
-    edit_collage_in_editor(ctx.config, collage)
+def edit(ctx: Context, collage: str, print_only: bool, apply_from: TextIO | None) -> None:
+    """
+    Edit (reorder/remove releases from) a collage in $EDITOR. Accepts a collage's name/path.
+
+    For non-interactive use, --print writes the collage's release lines to stdout, and --apply
+    submits the edited lines from a file or stdin.
+    """
+    collage = parse_collage_argument(collage)
+    original_descriptions = serialize_collage(ctx.config, collage)
+    edited_descriptions = _edit_text(original_descriptions, print_only=print_only, apply_from=apply_from)
+    if print_only:
+        return
+    if edited_descriptions is None:
+        logger.info("Aborting: metadata file not submitted.")
+        return
+    upsert_collage(
+        ctx.config,
+        collage,
+        edited_descriptions,
+        # An edit in $EDITOR must not undo the changes made while the editor was open. An --apply
+        # is submitted as is: the caller decides what the collage becomes.
+        original_descriptions=original_descriptions if apply_from is None else None,
+    )
 
 
 @collages.command(name="print")
 @click.argument("collage", type=str, nargs=1)
 @click.pass_obj
 def print_collage(ctx: Context, collage: str) -> None:
-    """Print a collage (in JSON). Accepts a collage's name."""
+    """Print a collage (in JSON). Accepts a collage's name/path."""
+    collage = parse_collage_argument(collage)
     click.echo(dump_collage(ctx.config, collage))
 
 
@@ -490,7 +630,8 @@ def create_playlist_cmd(ctx: Context, name: str) -> None:
 @click.argument("new_name", type=str, nargs=1)
 @click.pass_obj
 def rename_playlist_cmd(ctx: Context, old_name: str, new_name: str) -> None:
-    """Rename a playlist. Accepts a playlist's name."""
+    """Rename a playlist. Accepts a playlist's name/path."""
+    old_name = parse_playlist_argument(old_name)
     rename_playlist(ctx.config, old_name, new_name)
 
 
@@ -498,7 +639,8 @@ def rename_playlist_cmd(ctx: Context, old_name: str, new_name: str) -> None:
 @click.argument("playlist", type=str, nargs=1)
 @click.pass_obj
 def delete_playlist_cmd(ctx: Context, playlist: str) -> None:
-    """Delete a playlist. Accepts a playlist's name."""
+    """Delete a playlist. Accepts a playlist's name/path."""
+    playlist = parse_playlist_argument(playlist)
     delete_playlist(ctx.config, playlist)
 
 
@@ -507,7 +649,8 @@ def delete_playlist_cmd(ctx: Context, playlist: str) -> None:
 @click.argument("track", type=str, nargs=1)
 @click.pass_obj
 def add_track(ctx: Context, playlist: str, track: str) -> None:
-    """Add a track to a playlist. Accepts a playlist name and a track's UUID/path."""
+    """Add a track to a playlist. Accepts a playlist's name/path and a track's UUID/path."""
+    playlist = parse_playlist_argument(playlist)
     track = parse_track_argument(track)
     add_track_to_playlist(ctx.config, playlist, track)
 
@@ -517,27 +660,49 @@ def add_track(ctx: Context, playlist: str, track: str) -> None:
 @click.argument("track", type=str, nargs=1)
 @click.pass_obj
 def remove_track(ctx: Context, playlist: str, track: str) -> None:
-    """Remove a track from a playlist. Accepts a playlist name and a track's UUID/path."""
+    """Remove a track from a playlist. Accepts a playlist's name/path and a track's UUID/path."""
+    playlist = parse_playlist_argument(playlist)
     track = parse_track_argument(track)
     remove_track_from_playlist(ctx.config, playlist, track)
 
 
 @playlists.command(name="edit")
 @click.argument("playlist", type=str, nargs=1)
+@click.option("--print", "-p", "print_only", is_flag=True, help=PRINT_OPTION_HELP)
+@click.option("--apply", "-a", "apply_from", type=click.File("r"), help=APPLY_OPTION_HELP)
 @click.pass_obj
-def edit_playlist(ctx: Context, playlist: str) -> None:
+def edit_playlist(ctx: Context, playlist: str, print_only: bool, apply_from: TextIO | None) -> None:
     """
     Edit a playlist in $EDITOR. Reorder lines to update the ordering of tracks. Delete lines to
     delete tracks from the playlist.
+
+    For non-interactive use, --print writes the playlist's track lines to stdout, and --apply
+    submits the edited lines from a file or stdin.
     """
-    edit_playlist_in_editor(ctx.config, playlist)
+    playlist = parse_playlist_argument(playlist)
+    original_descriptions = serialize_playlist(ctx.config, playlist)
+    edited_descriptions = _edit_text(original_descriptions, print_only=print_only, apply_from=apply_from)
+    if print_only:
+        return
+    if edited_descriptions is None:
+        logger.info("Aborting: metadata file not submitted.")
+        return
+    upsert_playlist(
+        ctx.config,
+        playlist,
+        edited_descriptions,
+        # An edit in $EDITOR must not undo the changes made while the editor was open. An --apply
+        # is submitted as is: the caller decides what the playlist becomes.
+        original_descriptions=original_descriptions if apply_from is None else None,
+    )
 
 
 @playlists.command(name="print")
 @click.argument("playlist", type=str, nargs=1)
 @click.pass_obj
 def print_playlist(ctx: Context, playlist: str) -> None:
-    """Print a playlist (in JSON). Accepts a playlist's name."""
+    """Print a playlist (in JSON). Accepts a playlist's name/path."""
+    playlist = parse_playlist_argument(playlist)
     click.echo(dump_playlist(ctx.config, playlist))
 
 
@@ -554,8 +719,9 @@ def print_all_playlists(ctx: Context) -> None:
 @click.pass_obj
 def set_cover_playlist(ctx: Context, playlist: str, cover: Path) -> None:
     """
-    Set the cover art of a playlist. Accepts a playlist name and a path to an image.
+    Set the cover art of a playlist. Accepts a playlist's name/path and a path to an image.
     """
+    playlist = parse_playlist_argument(playlist)
     set_playlist_cover_art(ctx.config, playlist, cover)
 
 
@@ -563,7 +729,8 @@ def set_cover_playlist(ctx: Context, playlist: str, cover: Path) -> None:
 @click.argument("playlist", type=str, nargs=1)
 @click.pass_obj
 def delete_cover_playlist(ctx: Context, playlist: str) -> None:
-    """Delete the cover art of a playlist. Accepts a playlist name."""
+    """Delete the cover art of a playlist. Accepts a playlist's name/path."""
+    playlist = parse_playlist_argument(playlist)
     delete_playlist_cover_art(ctx.config, playlist)
 
 
@@ -672,7 +839,9 @@ def run(
         logger.info("No-Op: No actions passed")
         return
     rule = Rule.parse(matcher, actions, ignore)
-    execute_metadata_rule(ctx.config, rule, dry_run=dry_run, confirm_yes=not yes)
+    execute_metadata_rule(
+        ctx.config, rule, dry_run=dry_run, confirm_yes=not yes, preview=_preview_changes, confirm=_confirm_changes
+    )
 
 
 @rules.command()
@@ -681,7 +850,9 @@ def run(
 @click.pass_obj
 def run_stored(ctx: Context, dry_run: bool, yes: bool) -> None:
     """Run the rules stored in the config."""
-    execute_stored_metadata_rules(ctx.config, dry_run=dry_run, confirm_yes=not yes)
+    execute_stored_metadata_rules(
+        ctx.config, dry_run=dry_run, confirm_yes=not yes, preview=_preview_changes, confirm=_confirm_changes
+    )
 
 
 def parse_release_argument(r: str, *, c: Config | None = None) -> str:
@@ -754,10 +925,12 @@ Track arguments must be one of:
 
 
 def parse_collage_argument(c: str) -> str:
-    """Takes in a collage argument and normalizes it to the collage ID."""
+    """Takes in a collage argument and normalizes it to the collage name."""
     path = Path(c).resolve()
-    # Handle the case where the argument is a path to a directory.
-    if path.exists() and path.is_dir():
+    # Handle the case where the argument is a path to a directory in the virtual filesystem. Other
+    # directories are not accepted, so that a path to something else is never mistaken for a
+    # collage that happens to have the same name.
+    if path.exists() and path.is_dir() and path.parent.name == "7. Collages":
         return path.name
     # Then handle the case where the argument is a path to the TOML file.
     if path.exists() and path.is_file() and path.parent.name == "!collages":
@@ -767,15 +940,17 @@ def parse_collage_argument(c: str) -> str:
 
 
 def parse_playlist_argument(p: str) -> str:
-    """Takes in a collage argument and normalizes it to the collage ID."""
+    """Takes in a playlist argument and normalizes it to the playlist name."""
     path = Path(p).resolve()
-    # Handle the case where the argument is a path to a directory.
-    if path.exists() and path.is_dir():
+    # Handle the case where the argument is a path to a directory in the virtual filesystem. Other
+    # directories are not accepted, so that a path to something else is never mistaken for a
+    # playlist that happens to have the same name.
+    if path.exists() and path.is_dir() and path.parent.name == "8. Playlists":
         return path.name
     # Then handle the case where the argument is a path to the TOML file.
     if path.exists() and path.is_file() and path.parent.name == "!playlists":
         return path.stem
-    # Then handle the case where the argument is a collage name (aka everything else).
+    # Then handle the case where the argument is a playlist name (aka everything else).
     return p
 
 

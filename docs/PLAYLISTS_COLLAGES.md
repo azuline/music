@@ -90,8 +90,13 @@ and playlists via the command line and the virtual filesystem. In the rest of th
 demonstrate the supported operations.
 
 Note: Music supports passing playlists and collages by both their name and their path. The path of
-their source `.toml` file and the path of their virtual directory are both supported. All views in
-the virtual directory are supported as well.
+their source `.toml` file and the path of their virtual directory are both supported. For example, the following commands are equivalent:
+
+```bash
+$ music collages print "Long Flight"
+$ music collages print "$music_source_dir/!collages/Long Flight.toml"
+$ music collages print "$vfs_mount_dir/7. Collages/Long Flight"
+```
 
 ## Creating a Collage/Playlist
 
@@ -260,6 +265,19 @@ $ tree "8. Playlists/Shower/"
 └── 2. LOOΠΔ ODD EYE CIRCLE - Chaotic.opus
 ```
 
+### Without an Editor
+
+For scripts and agent harnesses that cannot drive an interactive `$EDITOR`, `--print` writes the
+same text to stdout, and `--apply` submits the edited text from a file (or from stdin with `-`).
+
+```bash
+$ music collages edit --print "Road Trip" > road-trip.txt
+# Reorder or delete lines in road-trip.txt, and then:
+$ music collages edit --apply road-trip.txt "Road Trip"
+
+$ music playlists edit --print "Shower" | tac | music playlists edit --apply - "Shower"
+```
+
 ## Deleting a Collage/Playlist
 
 _Deletion will move the collage/playlist into the trashbin, following the [freedesktop
@@ -273,7 +291,7 @@ $ music collages delete "Morning"
 [18:23:44] INFO: Deleted collage Morning from source directory
 [18:23:44] INFO: Evicted collage Morning from cache
 
-$ music playlists create "Evening"
+$ music playlists delete "Evening"
 [18:26:38] INFO: Deleted playlist Evening from source directory
 [18:26:38] INFO: Evicted playlist Evening from cache
 ```
@@ -335,7 +353,7 @@ $ tree "7. Collages/"
 7. Collages/
 └── Long Flight/...
 
-$ mv "8. Playlists/Shower" "8. Playlsits/Meal Prep"
+$ mv "8. Playlists/Shower" "8. Playlists/Meal Prep"
 
 $ tree "8. Playlists/"
 8. Playlists/
@@ -372,7 +390,7 @@ filenames. The valid cover art filenames are controlled by and documented in
 [Configuration](./CONFIGURATION.md)._
 
 ```bash
-$ cd $vfsvfs_t_dir
+$ cd $vfs_mount_dir
 
 $ mv ~/downloads/cover.jpg "8. Playlists/Shower/cover.jpg"
 
