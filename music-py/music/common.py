@@ -118,6 +118,22 @@ def normalize_unicode(x: str) -> str:
 ILLEGAL_FS_CHARS_REGEX = re.compile(r'[:\?<>\\*\|"\/]+')
 
 
+def find_normalized_path(path: Path) -> Path:
+    """
+    Find the file whose name equals the passed in path's name after Unicode normalization. If there is
+    none, return the path with its name normalized.
+
+    Some filesystems (ext4) treat the NFC and NFD forms of a name as two files, and MacOS programs often
+    create files with NFD names, so a file is not always stored under its normalized name.
+    """
+    path = path.with_name(normalize_unicode(path.name))
+    if not path.exists() and path.parent.is_dir():
+        for f in path.parent.iterdir():
+            if normalize_unicode(f.name) == path.name:
+                return f
+    return path
+
+
 def sanitize_dirname(
     c: "Config",
     name: str,
@@ -138,8 +154,8 @@ def sanitize_dirname(
     if sanitize_diacritics:
         # Normalize to non-combined characters to strip the combination characters.
         name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    # Normalize to combined characters (Linux standard) for remaining special characters. MacOS
-    # won't be happy. Bummer.
+    # Normalize to combined characters for remaining special characters. MacOS programs tend to pass
+    # decomposed names instead, so the virtual filesystem normalizes the names it receives.
     return normalize_unicode(name)
 
 
@@ -163,8 +179,8 @@ def sanitize_filename(
     if sanitize_diacritics:
         # Normalize to non-combined characters to strip the combination characters.
         name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    # Normalize to combined characters (Linux standard) for remaining special characters. MacOS
-    # won't be happy. Bummer.
+    # Normalize to combined characters for remaining special characters. MacOS programs tend to pass
+    # decomposed names instead, so the virtual filesystem normalizes the names it receives.
     return normalize_unicode(name)
 
 

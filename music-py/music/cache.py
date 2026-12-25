@@ -59,6 +59,7 @@ from music.common import (
     ArtistMapping,
     MusicError,
     flatten,
+    normalize_unicode,
     sha256_dataclass,
     uniq,
 )
@@ -196,11 +197,11 @@ def release_lock_name(release_id: str) -> str:
 
 
 def collage_lock_name(collage_name: str) -> str:
-    return f"collage-{collage_name}"
+    return f"collage-{normalize_unicode(collage_name)}"
 
 
 def playlist_lock_name(playlist_name: str) -> str:
-    return f"playlist-{playlist_name}"
+    return f"playlist-{normalize_unicode(playlist_name)}"
 
 
 @dataclasses.dataclass(slots=True)
@@ -1466,6 +1467,24 @@ def _update_cache_for_releases_executor(
     logger.debug(f"Database execution loop time {time.time() - exec_start=}")
 
 
+def _drop_duplicate_names(
+    files: list[tuple[Path, str, os.DirEntry[str]]],
+) -> list[tuple[Path, str, os.DirEntry[str]]]:
+    """
+    Keep one file per collage/playlist name. Names are Unicode normalized, so two files can have the
+    same name on filesystems that do not normalize filenames. Prefer the file whose name is already
+    normalized, because `find_normalized_path` resolves the name to that file.
+    """
+    rval: dict[str, tuple[Path, str, os.DirEntry[str]]] = {}
+    for file in sorted(files, key=lambda x: normalize_unicode(x[2].name) != x[2].name):
+        _, name, f = file
+        if name in rval:
+            logger.warning(f"Ignoring {f.path}: {rval[name][2].path} has the same name in a different Unicode form")
+            continue
+        rval[name] = file
+    return list(rval.values())
+
+
 def update_cache_for_collages(
     c: Config,
     # Leave as None to update all collages.
@@ -1486,6 +1505,8 @@ def update_cache_for_collages(
     """
     collage_dir = c.music_source_dir / "!collages"
     collage_dir.mkdir(exist_ok=True)
+    if collage_names is not None:
+        collage_names = [normalize_unicode(n) for n in collage_names]
 
     files: list[tuple[Path, str, os.DirEntry[str]]] = []
     for f in os.scandir(str(collage_dir)):
@@ -1495,8 +1516,10 @@ def update_cache_for_collages(
         if not path.is_file():
             logger.debug(f"Skipping processing collage {path.name} because it is not a file")
             continue
-        if collage_names is None or path.stem in collage_names:
-            files.append((path.resolve(), path.stem, f))
+        name = normalize_unicode(path.stem)
+        if collage_names is None or name in collage_names:
+            files.append((path.resolve(), name, f))
+    files = _drop_duplicate_names(files)
     logger.debug(f"Refreshing the read cache for {len(files)} collages")
 
     cached_collages: dict[str, tuple[Collage, list[str]]] = {}
@@ -1642,7 +1665,7 @@ def update_cache_evict_nonexistent_collages(c: Config) -> None:
     for f in os.scandir(c.music_source_dir / "!collages"):
         p = Path(f.path)
         if p.is_file() and p.suffix == ".toml":
-            collage_names.append(p.stem)
+            collage_names.append(normalize_unicode(p.stem))
 
     with connect(c) as conn:
         cursor = conn.execute(
@@ -1677,6 +1700,8 @@ def update_cache_for_playlists(
     """
     playlist_dir = c.music_source_dir / "!playlists"
     playlist_dir.mkdir(exist_ok=True)
+    if playlist_names is not None:
+        playlist_names = [normalize_unicode(n) for n in playlist_names]
 
     files: list[tuple[Path, str, os.DirEntry[str]]] = []
     all_files_in_dir: list[Path] = []
@@ -1688,8 +1713,10 @@ def update_cache_for_playlists(
         if not path.is_file():
             logger.debug(f"Skipping processing playlist {path.name} because it is not a file")
             continue
-        if playlist_names is None or path.stem in playlist_names:
-            files.append((path.resolve(), path.stem, f))
+        name = normalize_unicode(path.stem)
+        if playlist_names is None or name in playlist_names:
+            files.append((path.resolve(), name, f))
+    files = _drop_duplicate_names(files)
     logger.debug(f"Refreshing the read cache for {len(files)} playlists")
 
     cached_playlists: dict[str, tuple[Playlist, list[str]]] = {}
@@ -1745,7 +1772,7 @@ def update_cache_for_playlists(
             if not cached_playlist.cover_path:
                 for potential_art_file in all_files_in_dir:
                     if (
-                        potential_art_file.stem == name
+                        normalize_unicode(potential_art_file.stem) == name
                         and potential_art_file.suffix.lower().lstrip(".") in c.valid_art_exts
                     ):
                         cached_playlist.cover_path = potential_art_file.resolve()
@@ -1869,7 +1896,7 @@ def update_cache_evict_nonexistent_playlists(c: Config) -> None:
     for f in os.scandir(c.music_source_dir / "!playlists"):
         p = Path(f.path)
         if p.is_file() and p.suffix == ".toml":
-            playlist_names.append(p.stem)
+            playlist_names.append(normalize_unicode(p.stem))
 
     with connect(c) as conn:
         cursor = conn.execute(

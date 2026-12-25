@@ -41,8 +41,12 @@ or an `e` followed by a combining accent (NFD). Music normalizes every tag to NF
 that an artist whose name is encoded differently across files is still one artist. Files are written
 in NFC the next time Music writes their tags; `music releases reflush` rewrites them all at once.
 
-Rules, and the artist, genre, descriptor, and label names in the configuration file, are normalized
-the same way.
+Rules, collage and playlist names, and the artist, genre, descriptor, and label names in the
+configuration file, are normalized the same way. The virtual filesystem lists every name in NFC and
+accepts either form, because macOS programs such as Finder open files by their NFD names.
+
+If two collage files (or two playlist files) have names that differ only in normalization, which is
+possible on Linux, only one is used and a warning is logged. Rename the other to use both.
 
 # Multi-Valued Tags
 

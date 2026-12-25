@@ -721,6 +721,10 @@ def _rename_release_source_files(c: Config, release: Release, tracks: list[Track
         new_source_path = release.source_path.with_name(wanted_dirname)
         # If there is a collision, bump the collision counter and retry.
         if new_source_path.exists():
+            # Except if we collided with ourselves: MacOS filesystems treat names that differ only in
+            # Unicode normalization or case as the same name.
+            if new_source_path.samefile(release.source_path):
+                break
             new_max_len = c.max_filename_bytes - (3 + len(str(collision_no)))
             wanted_dirname = f"{original_wanted_dirname[:new_max_len]} [{collision_no}]"
             collision_no += 1
@@ -747,6 +751,8 @@ def _rename_release_source_files(c: Config, release: Release, tracks: list[Track
         ) and wanted_filename != relpath:
             new_source_path = release.source_path / wanted_filename
             if new_source_path.exists():
+                if new_source_path.samefile(track.source_path):
+                    break
                 new_max_len = c.max_filename_bytes - (3 + len(str(collision_no)) + len(original_wanted_suffix))
                 wanted_filename = f"{original_wanted_stem[:new_max_len]} [{collision_no}]{original_wanted_suffix}"
                 collision_no += 1

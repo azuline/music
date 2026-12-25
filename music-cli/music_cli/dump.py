@@ -240,6 +240,7 @@ def dump_all_descriptors(c: Config) -> str:
 
 
 def dump_collage(c: Config, collage_name: str) -> str:
+    collage_name = normalize_unicode(collage_name)
     collage = get_collage(c, collage_name)
     if collage is None:
         raise CollageDoesNotExistError(f"Collage {collage_name} does not exist")
@@ -264,6 +265,7 @@ def dump_all_collages(c: Config) -> str:
 
 
 def dump_playlist(c: Config, playlist_name: str) -> str:
+    playlist_name = normalize_unicode(playlist_name)
     playlist = get_playlist(c, playlist_name)
     if playlist is None:
         raise PlaylistDoesNotExistError(f"Playlist {playlist_name} does not exist")

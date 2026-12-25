@@ -1,5 +1,5 @@
--- All text that comes from audio tags is Unicode NFC normalized, so that visually identical values
--- compare equal.
+-- All text that comes from audio tags, and all collage and playlist names, are Unicode NFC normalized,
+-- so that visually identical values compare equal.
 
 CREATE TABLE locks (
     name TEXT,

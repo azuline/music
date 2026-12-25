@@ -22,7 +22,7 @@ from music.cache import (
     update_cache_for_playlists,
 )
 from music.collages import DescriptionMismatchError
-from music.common import MusicExpectedError
+from music.common import MusicExpectedError, find_normalized_path, normalize_unicode
 from music.config import Config
 from music.releases import InvalidCoverArtFileError
 from music.templates import artistsfmt
@@ -76,7 +76,7 @@ def rename_playlist(c: Config, old_name: str, new_name: str) -> None:
         old_path.rename(new_path)
         # And also rename all files with the same stem (e.g. cover arts).
         for old_adjacent_file in (c.music_source_dir / "!playlists").iterdir():
-            if old_adjacent_file.stem != old_path.stem:
+            if normalize_unicode(old_adjacent_file.stem) != normalize_unicode(old_path.stem):
                 continue
             new_adjacent_file = old_adjacent_file.with_name(new_path.stem + old_adjacent_file.suffix)
             if new_adjacent_file.exists():
@@ -239,7 +239,7 @@ def set_playlist_cover_art(c: Config, playlist_name: str, new_cover_art_path: Pa
     if not path.exists():
         raise PlaylistDoesNotExistError(f"Playlist {playlist_name} does not exist")
     for f in (c.music_source_dir / "!playlists").iterdir():
-        if f.stem == playlist_name and f.suffix[1:].lower() in c.valid_art_exts:
+        if normalize_unicode(f.stem) == normalize_unicode(playlist_name) and f.suffix[1:].lower() in c.valid_art_exts:
             logger.debug(f"Deleting existing cover art {f.name} in playlists")
             f.unlink()
     shutil.copyfile(new_cover_art_path, path.with_suffix(suffix))
@@ -254,7 +254,7 @@ def delete_playlist_cover_art(c: Config, playlist_name: str) -> None:
         raise PlaylistDoesNotExistError(f"Playlist {playlist_name} does not exist")
     found = False
     for f in (c.music_source_dir / "!playlists").iterdir():
-        if f.stem == playlist_name and f.suffix[1:].lower() in c.valid_art_exts:
+        if normalize_unicode(f.stem) == normalize_unicode(playlist_name) and f.suffix[1:].lower() in c.valid_art_exts:
             logger.debug(f"Deleting existing cover art {f.name} in playlists")
             f.unlink()
             found = True
@@ -266,4 +266,4 @@ def delete_playlist_cover_art(c: Config, playlist_name: str) -> None:
 
 
 def playlist_path(c: Config, name: str) -> Path:
-    return c.music_source_dir / "!playlists" / f"{name}.toml"
+    return find_normalized_path(c.music_source_dir / "!playlists" / f"{name}.toml")

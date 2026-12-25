@@ -17,7 +17,7 @@ from music.cache import (
     update_cache_evict_nonexistent_collages,
     update_cache_for_collages,
 )
-from music.common import MusicExpectedError
+from music.common import MusicExpectedError, find_normalized_path, normalize_unicode
 from music.config import Config
 from music.releases import ReleaseDoesNotExistError
 
@@ -72,7 +72,7 @@ def rename_collage(c: Config, old_name: str, new_name: str) -> None:
         old_path.rename(new_path)
         # And also rename all files with the same stem (e.g. cover arts).
         for old_adjacent_file in (c.music_source_dir / "!collages").iterdir():
-            if old_adjacent_file.stem != old_path.stem:
+            if normalize_unicode(old_adjacent_file.stem) != normalize_unicode(old_path.stem):
                 continue
             new_adjacent_file = old_adjacent_file.with_name(new_path.stem + old_adjacent_file.suffix)
             if new_adjacent_file.exists():
@@ -199,4 +199,4 @@ def upsert_collage(
 
 
 def collage_path(c: Config, name: str) -> Path:
-    return c.music_source_dir / "!collages" / f"{name}.toml"
+    return find_normalized_path(c.music_source_dir / "!collages" / f"{name}.toml")
