@@ -253,103 +253,69 @@ def _cover_art_filename(c: Config, data: bytes) -> str | None:
     return f"{stem}.{ext}"
 
 
-def extract_release_cover_art(c: Config, release_id: str, *, dry_run: bool = False) -> None:
+def _extract_release_cover_art(c: Config, release: Release, tracks: list[Track], release_logtext: str) -> None:
     """
-    This function moves the cover art embedded in a release's tracks into an external cover art
-    file. Images are compared byte-for-byte.
+    Move the cover art embedded in a release's tracks into an external cover art file. Images are
+    compared byte-for-byte. The caller holds the release lock and updates the cache afterwards.
 
     If the release has no external cover art, the first embedded cover (ordered by track path) that
     can be written as a valid cover art file is written to `cover.{ext}`. Embedded images that are
     identical to the external cover art are then removed from the tracks. Embedded images that
     differ from the external cover art are left alone, with a warning.
     """
-    release = get_release(c, release_id)
-    if not release:
-        raise ReleaseDoesNotExistError(f"Release {release_id} does not exist")
+    embedded: list[tuple[Path, list[bytes]]] = []
+    for t in sorted(tracks, key=lambda t: t.source_path):
+        if arts := read_embedded_arts(t.source_path):
+            embedded.append((t.source_path, arts))
+    if not embedded:
+        logger.debug(f"No-Op: No embedded cover arts found in release {release_logtext}")
+        return
 
-    release_logtext = make_release_logtext(
-        title=release.releasetitle,
-        releasedate=release.releasedate,
-        artists=release.releaseartists,
-    )
-    prefix = "[DRY RUN] " if dry_run else ""
-
-    with lock(c, release_lock_name(release_id), timeout=60.0):
-        embedded: list[tuple[Path, list[bytes]]] = []
-        for t in sorted(get_tracks_of_release(c, release), key=lambda t: t.source_path):
-            try:
-                arts = read_embedded_arts(t.source_path)
-            except (MusicExpectedError, OSError) as e:
-                logger.warning(f"Failed to read embedded cover art of {t.source_path}: {e}")
-                continue
-            if arts:
-                embedded.append((t.source_path, arts))
-        if not embedded:
-            logger.debug(f"No-Op: No embedded cover arts found in release {release_logtext}")
-            return
-
-        # The cache looks for cover arts in the release's subdirectories too.
-        externals = {
-            f.read_bytes()
-            for f in release.source_path.rglob("*")
-            if f.is_file() and f.name.lower() in c.valid_cover_arts
-        }
-        if len(externals) > 1:
-            # We cannot tell which of the files is the release's cover art.
+    # The cache looks for cover arts in the release's subdirectories too.
+    externals = {
+        f.read_bytes() for f in release.source_path.rglob("*") if f.is_file() and f.name.lower() in c.valid_cover_arts
+    }
+    if len(externals) > 1:
+        # We cannot tell which of the files is the release's cover art.
+        logger.warning(
+            f"Skipped extracting the embedded cover arts of release {release_logtext}: "
+            "the release has multiple external cover arts that differ from each other"
+        )
+        return
+    if not externals:
+        # Only the first image, the track's cover, is considered for extraction.
+        extractable = [(arts[0], name) for _, arts in embedded if (name := _cover_art_filename(c, arts[0]))]
+        if not extractable:
             logger.warning(
-                f"Skipped extracting the embedded cover arts of release {release_logtext}: "
-                "the release has multiple external cover arts that differ from each other"
+                f"Skipped extracting the embedded cover arts of release {release_logtext}: none of them "
+                "can be written as a cover art file with the configured cover_art_stems and valid_art_exts"
             )
             return
-        if not externals:
-            # Only the first image, the track's cover, is considered for extraction.
-            extractable = [(arts[0], name) for _, arts in embedded if (name := _cover_art_filename(c, arts[0]))]
-            if not extractable:
-                logger.warning(
-                    f"Skipped extracting the embedded cover arts of release {release_logtext}: none of them "
-                    "can be written as a cover art file with the configured cover_art_stems and valid_art_exts"
-                )
-                return
-            cover, cover_name = extractable[0]
-            if not dry_run:
-                # Exclusive creation never follows a symlink. A dangling symlink is not a cover art
-                # to the scan above, and writing through it would create a file outside the release.
-                try:
-                    with (release.source_path / cover_name).open("xb") as fp:
-                        fp.write(cover)
-                except FileExistsError:
-                    logger.warning(
-                        f"Skipped extracting the embedded cover arts of release {release_logtext}: "
-                        f"{cover_name} already exists and is not a readable cover art file"
-                    )
-                    return
-            logger.info(f"{prefix}Extracted the embedded cover art of release {release_logtext} to {cover_name}")
-            externals = {cover}
+        cover, cover_name = extractable[0]
+        # Exclusive creation never follows a symlink. A dangling symlink is not a cover art to the
+        # scan above, and writing through it would create a file outside the release.
+        try:
+            with (release.source_path / cover_name).open("xb") as fp:
+                fp.write(cover)
+        except FileExistsError:
+            logger.warning(
+                f"Skipped extracting the embedded cover arts of release {release_logtext}: "
+                f"{cover_name} already exists and is not a readable cover art file"
+            )
+            return
+        logger.info(f"Extracted the embedded cover art of release {release_logtext} to {cover_name}")
+        externals = {cover}
 
-        for path, arts in embedded:
-            # Only the first image, the track's cover, is compared against the external cover art.
-            if arts[0] not in externals:
-                logger.warning(
-                    f"The cover art embedded in {path} differs from the external cover art "
-                    f"of release {release_logtext}: leaving both untouched"
-                )
-                continue
-            if not dry_run:
-                try:
-                    remove_embedded_arts(path, [arts[0]])
-                except (MusicExpectedError, OSError) as e:
-                    logger.warning(f"Failed to remove the embedded cover art of {path}: {e}")
-                    continue
-            logger.info(f"{prefix}Removed the embedded cover art from {path.name} in release {release_logtext}")
-
-    if not dry_run:
-        update_cache_for_releases(c, [release.source_path])
-
-
-def extract_all_release_cover_arts(c: Config, *, dry_run: bool = False) -> None:
-    """This function runs `extract_release_cover_art` on every release in the library."""
-    for release in list_releases(c):
-        extract_release_cover_art(c, release.id, dry_run=dry_run)
+    for path, arts in embedded:
+        # Only the first image, the track's cover, is compared against the external cover art.
+        if arts[0] not in externals:
+            logger.warning(
+                f"The cover art embedded in {path} differs from the external cover art "
+                f"of release {release_logtext}: leaving both untouched"
+            )
+            continue
+        remove_embedded_arts(path, [arts[0]])
+        logger.info(f"Removed the embedded cover art from {path.name} in release {release_logtext}")
 
 
 @dataclass
@@ -764,17 +730,21 @@ def reflush_releases(
     *,
     # Leave as None to follow the `rename_source_files` configuration option.
     rename: bool | None = None,
+    # Leave as None to follow the `extract_embedded_cover_arts` configuration option.
+    extract_covers: bool | None = None,
 ) -> None:
     """
-    Rewrite the tags of every track in the given releases in Music's canonical tag format, and
-    rename the release directories and track files in the source directory to match the source
-    path templates.
+    Rewrite the tags of every track in the given releases in Music's canonical tag format, move
+    the cover arts embedded in the tracks into external cover art files, and rename the release
+    directories and track files in the source directory to match the source path templates.
 
     The cache update never rewrites existing tags or moves files; this function is the only place
     where those filesystem edits happen in bulk.
     """
     if rename is None:
         rename = c.rename_source_files
+    if extract_covers is None:
+        extract_covers = c.extract_embedded_cover_arts
     releases = list_releases(c, release_ids)
     if release_ids is not None:
         missing = set(release_ids) - {r.id for r in releases}
@@ -788,8 +758,11 @@ def reflush_releases(
             artists=release.releaseartists,
         )
         with lock(c, release_lock_name(release.id), timeout=900.0):
-            for track in get_tracks_of_release(c, release):
+            tracks = get_tracks_of_release(c, release)
+            for track in tracks:
                 AudioTags.from_file(track.source_path).flush(c)
+            if extract_covers:
+                _extract_release_cover_art(c, release, tracks, logtext)
         logger.info(f"Reflushed tags of release {logtext}")
     update_cache_for_releases(c, [r.source_path for r in releases])
     if not rename:

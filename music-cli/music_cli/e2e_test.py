@@ -121,9 +121,9 @@ def test_releases(music: Music, isolated_dir: Path) -> None:
     assert _json(music("releases", "print", rid))["cover_image_path"] is None
 
     # The test release's tracks have an embedded PNG cover art.
-    music("releases", "extract-covers", "--dry-run")
+    music("releases", "reflush", rid)
     assert _json(music("releases", "print", rid))["cover_image_path"] is None
-    music("releases", "extract-covers", rid)
+    music("releases", "reflush", "--extract-covers", rid)
     assert _json(music("releases", "print", rid))["cover_image_path"] == str(Path(rpath) / "cover.png")
 
     music("releases", "run-rule", "--dry-run", rid, "releasetitle/replace:Dry Run")

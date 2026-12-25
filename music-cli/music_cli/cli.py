@@ -37,8 +37,6 @@ from music import (
     delete_release_cover_art,
     execute_metadata_rule,
     execute_stored_metadata_rules,
-    extract_all_release_cover_arts,
-    extract_release_cover_art,
     get_release,
     maybe_invalidate_cache_database,
     reflush_releases,
@@ -401,15 +399,16 @@ def delete_release_cmd(ctx: Context, release: str) -> None:
 @releases.command()
 @click.argument("release", type=click.Path(), nargs=1, required=False)
 @click.option("--rename/--no-rename", default=None, help="Rename the source directories and files per the source path templates (default: the rename_source_files configuration option).")  # fmt: skip
+@click.option("--extract-covers/--no-extract-covers", default=None, help="Move the cover arts embedded in the tracks into external cover art files (default: the extract_embedded_cover_arts configuration option).")  # fmt: skip
 @click.pass_obj
-def reflush(ctx: Context, release: str | None, rename: bool | None) -> None:
+def reflush(ctx: Context, release: str | None, rename: bool | None, extract_covers: bool | None) -> None:
     """
-    Rewrite the tags of a release's tracks in Music's canonical format and rename its source directory
-    and files per the source path templates. Accepts a release's UUID/path. If no release is
-    specified, all releases are reflushed.
+    Rewrite the tags of a release's tracks in Music's canonical format, move its embedded cover arts
+    into an external cover art file, and rename its source directory and files per the source path
+    templates. Accepts a release's UUID/path. If no release is specified, all releases are reflushed.
     """
     release_ids = [parse_release_argument(release, c=ctx.config)] if release is not None else None
-    reflush_releases(ctx.config, release_ids, rename=rename)
+    reflush_releases(ctx.config, release_ids, rename=rename, extract_covers=extract_covers)
 
 
 @releases.command(name="set-cover")
@@ -429,26 +428,6 @@ def delete_cover_release(ctx: Context, release: str) -> None:
     """Delete the cover art of a release. Accepts a release's UUID/path."""
     release = parse_release_argument(release, c=ctx.config)
     delete_release_cover_art(ctx.config, release)
-
-
-@releases.command(name="extract-covers")
-@click.argument("release", type=click.Path(), nargs=1, required=False)
-@click.option("--dry-run", "-d", is_flag=True, help="Log the changes without applying them.")
-@click.pass_obj
-def extract_covers(ctx: Context, release: str | None, dry_run: bool) -> None:
-    """
-    Move embedded cover arts into external cover art files. Accepts an optional release's UUID/path;
-    without one, runs on all releases.
-
-    A release's embedded cover art is written to cover.{ext} if the release has no external cover
-    art. Embedded cover arts identical to the external cover art are then removed from the tracks.
-    Embedded cover arts that differ from the external cover art are left alone, with a warning.
-    """
-    if release is None:
-        extract_all_release_cover_arts(ctx.config, dry_run=dry_run)
-        return
-    release = parse_release_argument(release)
-    extract_release_cover_art(ctx.config, release, dry_run=dry_run)
 
 
 @releases.command()

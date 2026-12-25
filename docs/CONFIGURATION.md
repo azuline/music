@@ -44,6 +44,15 @@ vfs.mount_dir = "~/music"
 # This option false by default.
 rename_source_files = false
 
+# If true, the `music releases reflush` command moves the cover arts embedded in
+# the audio files into external cover art files, and removes the embedded
+# copies. Music never extracts cover arts at any other time. This option only
+# sets the command's default: pass `--extract-covers` or `--no-extract-covers`
+# to override it for one run.
+#
+# This option false by default.
+extract_embedded_cover_arts = false
+
 # If true, Music appends the (transitive) parent genres of a release's genres to
 # the genre and secondary genre tags that it writes to audio files. This lets
 # other music software see the parent genres. The parent genres are written
