@@ -169,6 +169,9 @@ class FastSearchResult:
 def fast_search_for_matching_tracks(
     c: Config,
     matcher: Matcher,
+    *,
+    # Leave as None to search all tracks.
+    track_ids: list[str] | None = None,
 ) -> list[FastSearchResult]:
     """
     Run a search for tracks with the matcher on the Full Text Search index. This is _fast_, but will
@@ -194,19 +197,21 @@ def fast_search_for_matching_tracks(
         FROM rules_engine_fts
         JOIN tracks t ON rules_engine_fts.rowid = t.rowid
         WHERE rules_engine_fts MATCH '{ftsquery}'
-        ORDER BY t.source_path
     """
     # An empty needle (e.g. `^$`, which matches unset tags) has no tokens to search for, so the FTS
     # index cannot narrow it down. Fetch every track and let the false positive filters do the work.
     if not matcher.pattern.needle:
-        query = "SELECT t.id, t.source_path FROM tracks t ORDER BY t.source_path"
+        query = "SELECT t.id, t.source_path FROM tracks t WHERE true"
+    if track_ids is not None:
+        query += f" AND t.id IN ({','.join(['?'] * len(track_ids))})"
+    query += " ORDER BY t.source_path"
     logger.debug(f"Constructed matching query {query}")
     # And then execute the SQL query. Note that we don't pull the tag values here. This query is
     # only used to identify the matching tracks. Afterwards, we will read each track's tags from
     # disk and apply the action on those tag values.
     results: list[FastSearchResult] = []
     with connect(c) as conn:
-        for row in conn.execute(query):
+        for row in conn.execute(query, track_ids or []):
             results.append(FastSearchResult(id=row["id"], path=Path(row["source_path"]).resolve()))
     logger.debug(f"Matched {len(results)} tracks from the read cache in {time.time() - time_start} seconds")
     return results

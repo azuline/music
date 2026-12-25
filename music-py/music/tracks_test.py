@@ -43,7 +43,7 @@ def test_find_matching_tracks(config: Config) -> None:
     results = find_tracks_matching_rule(config, Matcher.parse("releaseartist:^Techno Man$"))
     assert {r.id for r in results} == {"t1", "t2"}
     # The search can be limited to some of the tracks.
-    for matcher in ["releaseartist:^Techno Man$", "releaseartist:Techno Man"]:
+    for matcher in ["releaseartist:^Techno Man$", "releaseartist:Techno Man", "edition:^$"]:
         results = find_tracks_matching_rule(config, Matcher.parse(matcher), track_ids=["t2", "t3"])
         assert {r.id for r in results} == {"t2"}
     # Limiting the search does not find more: other matchers do not match aliases.

@@ -82,11 +82,8 @@ def find_tracks_matching_rule(
         found = [t.id for m in exact_matchers for t in find_tracks_matching_rule(c, m, track_ids=track_ids)]
         return list_tracks(c, uniq(found))
 
-    found = [t.id for t in fast_search_for_matching_tracks(c, matcher)]
-    if track_ids is not None:
-        allowed = set(track_ids)
-        found = [x for x in found if x in allowed]
-    tracks = list_tracks(c, found)
+    track_ids = [t.id for t in fast_search_for_matching_tracks(c, matcher, track_ids=track_ids)]
+    tracks = list_tracks(c, track_ids)
     return filter_track_false_positives_using_read_cache(matcher, tracks)
 
 
