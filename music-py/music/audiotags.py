@@ -17,7 +17,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, no_type_check
 
-from music.common import Artist, ArtistMapping, MusicError, MusicExpectedError, flatten, uniq
+from music.common import (
+    Artist,
+    ArtistMapping,
+    MusicError,
+    MusicExpectedError,
+    flatten,
+    normalize_unicode,
+    uniq,
+)
 from music.genre_hierarchy import TRANSITIVE_PARENT_GENRES
 
 if TYPE_CHECKING:
@@ -170,7 +178,8 @@ class AudioTags:
                         frame = m.tags[tag]
                     except KeyError:
                         continue
-                    return r" \\ ".join([p[1] for p in frame.people if p[0].lower() == x.lower()])
+                    people = [p[1] for p in frame.people if p[0].lower() == x.lower()]
+                    return normalize_unicode(r" \\ ".join(people))
                 return None
 
             return AudioTags(
@@ -529,8 +538,8 @@ def _get_tag(t: Any, keys: list[str], *, split: bool = False, first: bool = Fals
                 else:
                     raise UnsupportedTagValueTypeError(f"Encountered a tag value of type {type(val)}")
             if first:
-                return (values[0] or None) if values else None
-            return r" \\ ".join(values) or None
+                return (normalize_unicode(values[0]) or None) if values else None
+            return normalize_unicode(r" \\ ".join(values)) or None
         except (KeyError, ValueError):
             pass
     return None

@@ -34,6 +34,16 @@ Music does not care about any other tags and does not do anything with them.
 For documentation on the specific field names that Music uses for each tag container format, please
 see [Tag Field Mappings](#tag-field-mappings).
 
+# Unicode Normalization
+
+Unicode can encode the same text in multiple ways. For example, `é` can be a single character (NFC)
+or an `e` followed by a combining accent (NFD). Music normalizes every tag to NFC when reading it, so
+that an artist whose name is encoded differently across files is still one artist. Files are written
+in NFC the next time Music writes their tags; `music releases reflush` rewrites them all at once.
+
+Rules, and the artist, genre, descriptor, and label names in the configuration file, are normalized
+the same way.
+
 # Multi-Valued Tags
 
 Music supports multiple values for the artists, genres, and labels tags. Music writes a single tag

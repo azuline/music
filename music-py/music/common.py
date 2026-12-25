@@ -106,6 +106,15 @@ def uniq[T](xs: list[T]) -> list[T]:
     return rv
 
 
+def normalize_unicode(x: str) -> str:
+    """
+    Normalize to NFC. Unicode can encode the same text in multiple ways: "é" is one codepoint in NFC
+    and an "e" plus a combining accent in NFD. They look identical but compare unequal, so normalize
+    all text that is compared against metadata.
+    """
+    return unicodedata.normalize("NFC", x)
+
+
 ILLEGAL_FS_CHARS_REGEX = re.compile(r'[:\?<>\\*\|"\/]+')
 
 
@@ -131,7 +140,7 @@ def sanitize_dirname(
         name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
     # Normalize to combined characters (Linux standard) for remaining special characters. MacOS
     # won't be happy. Bummer.
-    return unicodedata.normalize("NFC", name)
+    return normalize_unicode(name)
 
 
 def sanitize_filename(
@@ -156,7 +165,7 @@ def sanitize_filename(
         name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
     # Normalize to combined characters (Linux standard) for remaining special characters. MacOS
     # won't be happy. Bummer.
-    return unicodedata.normalize("NFC", name)
+    return normalize_unicode(name)
 
 
 def sha256_dataclass(dc: Any) -> str:

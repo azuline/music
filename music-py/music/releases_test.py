@@ -2,6 +2,7 @@ import dataclasses
 import re
 import shutil
 import tomllib
+import unicodedata
 from pathlib import Path
 
 import mutagen
@@ -15,6 +16,7 @@ from music.cache import (
     connect,
     get_release,
     get_tracks_of_release,
+    list_artists,
     list_releases,
     update_cache,
     update_cache_for_releases,
@@ -594,6 +596,32 @@ def test_reflush_releases_rename_source_files(config: Config) -> None:
             expected_dir / "01. Track 1.m4a",
             expected_dir / "02. Track 2.m4a",
         }
+
+
+def test_releases_with_differing_unicode_normalization(config: Config) -> None:
+    """Test that two releases whose tags and directories differ only in NFC vs. NFD do not look identical."""
+    nfc, nfd = "Hallé", unicodedata.normalize("NFD", "Hallé")
+    for name in [nfc, nfd]:
+        shutil.copytree(TEST_RELEASE_1, config.music_source_dir / name)
+        for f in (config.music_source_dir / name).glob("*.m4a"):
+            af = AudioTags.from_file(f)
+            af.releasetitle = name
+            af.releaseartists = ArtistMapping(main=[Artist(name)])
+            af.trackartists = ArtistMapping(main=[Artist(name)])
+            af.flush(config)
+    update_cache(config)
+
+    # Both releases belong to the same artist, and either encoding finds both of them.
+    assert list_artists(config) == [nfc]
+    assert len(find_releases_matching_rule(config, Matcher.parse(f"releaseartist:^{nfc}$"))) == 2
+    assert len(find_releases_matching_rule(config, Matcher.parse(f"releaseartist:^{nfd}$"))) == 2
+
+    # And renaming detects that the two directory names collide.
+    reflush_releases(config, rename=True)
+    assert {p.name for p in config.music_source_dir.iterdir() if not p.name.startswith("!")} == {
+        "Halle - 1990. Halle [NEW]",
+        "Halle - 1990. Halle [NEW] [2]",
+    }
 
 
 def test_reflush_releases_rename_release_tag_change(config: Config) -> None:
