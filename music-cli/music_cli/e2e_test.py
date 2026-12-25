@@ -378,7 +378,9 @@ entity = "artist"
                 if not any(p.exists() for p in stale):
                     break
             else:
-                raise AssertionError("timed out waiting for the paths of the old configuration to disappear")
+                raise AssertionError(
+                    f"timed out waiting for old paths to disappear: {[p for p in stale if p.exists()]}"
+                )
             # And the new configuration is served.
             assert sorted(p.name for p in (mount_dir / "Albums").iterdir()) == [
                 "!All Tracks",
