@@ -199,6 +199,7 @@ class Config:
     ignore_release_directories: list[str]
 
     rename_source_files: bool
+    extract_embedded_cover_arts: bool
     max_filename_bytes: int
     cover_art_stems: list[str]
     valid_art_exts: list[str]
@@ -377,6 +378,18 @@ class Config:
             ) from e
 
         try:
+            extract_embedded_cover_arts = data["extract_embedded_cover_arts"]
+            del data["extract_embedded_cover_arts"]
+            if not isinstance(extract_embedded_cover_arts, bool):
+                raise ValueError(f"Must be a bool: got {type(extract_embedded_cover_arts)}")
+        except KeyError:
+            extract_embedded_cover_arts = False
+        except ValueError as e:
+            raise InvalidConfigValueError(
+                f"Invalid value for extract_embedded_cover_arts in configuration file ({cfgpath}): {e}"
+            ) from e
+
+        try:
             ignore_release_directories = data["ignore_release_directories"]
             del data["ignore_release_directories"]
             if not isinstance(ignore_release_directories, list):
@@ -528,6 +541,7 @@ class Config:
             max_filename_bytes=max_filename_bytes,
             path_templates=path_templates,
             rename_source_files=rename_source_files,
+            extract_embedded_cover_arts=extract_embedded_cover_arts,
             ignore_release_directories=ignore_release_directories,
             stored_metadata_rules=stored_metadata_rules,
             vfs=vfs_config,

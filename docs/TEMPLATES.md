@@ -1,7 +1,8 @@
 # Directory and Filename Templates
 
-Music supports user-defined templates for configuring the directory and file names for each view of
-the virtual filesystem and for the source directory.
+The directory and file names of releases and tracks are generated from templates. Each view of the
+virtual filesystem has its own templates, as does the source directory, and all of them can be
+customized.
 
 > [!NOTE]
 > The source directory templates are only applied to the source directory by the
@@ -9,7 +10,7 @@ the virtual filesystem and for the source directory.
 > option is true. See [Managing Releases](./RELEASES.md#reflush-tags-and-rename-source-files) for
 > more details.
 
-To customize the templates, define them in your configuration file. The configuration keys for
+To customize a template, define it in your configuration file. The configuration keys for the
 templates are:
 
 ```toml
@@ -56,11 +57,15 @@ collages.all_tracks = "..."
 playlists = "..."
 ```
 
-The `xxx.all_tracks` templates name the tracks inside the flat `!All Tracks` directories of the
-virtual filesystem. See [Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md).
+Each view has a `release` template for release directory names, a `track` template for track
+filenames, and an `all_tracks` template for the track filenames inside the flat `!All Tracks`
+directories of the virtual filesystem (see
+[Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md)). Playlists have a single template for
+the track filenames. Do not include the file extension in a track template; it is appended
+automatically.
 
-If set, the `default.xxx` templates are used as the default values for all other unset templates
-(except playlist). Otherwise the templates default to:
+Every template that is not set falls back to the corresponding `default.xxx` template (except
+`playlists`). If the `default.xxx` templates are not set either, they are:
 
 ```jinja2
 {# "Default Default" Release Template #}
@@ -85,14 +90,30 @@ If set, the `default.xxx` templates are used as the default values for all other
 {{ tracktitle }}
 ```
 
+A few views add a prefix to the default release template, so that their releases sort in a useful
+order:
+
+- `releases_added_on.release` is prefixed with `[{{ added_at[:10] }}] `.
+- `releases_released_on.release` is prefixed with
+  `[{{ originaldate or releasedate or '0000-00-00' }}] `.
+- `collages.release` is prefixed with `{{ position }}. `.
+
+And the `playlists` template defaults to:
+
+```jinja2
+{{ position }}.
+{{ trackartists | artistsfmt }} -
+{{ tracktitle }}
+```
+
 # Template Language
 
-Music uses the Jinja templating language. See [Jinja's Template Designer
+Templates are written in the Jinja templating language. See [Jinja's Template Designer
 Documentation](https://jinja.palletsprojects.com/en/3.1.x/templates/).
 
-After evaluating the template, Music replaces all adjacent whitespace characters (e.g. space, tab,
-newline, return, etc.) with a single space. This allows you to freely use multiple lines and
-comments when defining your templates, like so:
+After a template is evaluated, every run of whitespace characters (spaces, tabs, newlines, etc.) is
+replaced with a single space. This lets you freely use multiple lines and comments when defining
+your templates, like so:
 
 ```toml
 [path_templates]
@@ -104,7 +125,7 @@ default.release = """
 """
 ```
 
-Music provides the following template variables for releases:
+The following template variables are available for releases:
 
 ```python
 added_at: str                        # ISO8601 timestamp of when the release was added to the library.
@@ -143,7 +164,7 @@ context.collage: str                 # The current collage being viewed in the V
 context.playlist: str                # The current playlist being viewed in the Virtual Filesystem.
 ```
 
-And provides the template variables for tracks:
+And the following template variables are available for tracks:
 
 ```python
 added_at: str                        # ISO8601 timestamp of when the track's parent release was added to the library.
@@ -205,7 +226,7 @@ always renders only the year.
 > `parent_genres` and `secondary_genres`. An undefined variable renders as an empty string, so a
 > misspelled variable silently drops that piece of the name.
 
-Music also provides the following custom filters:
+The following custom filters are also available:
 
 ```python
 arrayfmt: (list[str]) -> str            # Formats an array of strings as x, y & z.
@@ -218,31 +239,32 @@ lastname: str -> str                    # Formats an artist name as Lastname.
 
 # Previewing Templates
 
-You can preview your templates with the following command. It will evaluate all your templates with
-sample data.
+The `music config preview-templates` command evaluates all of your templates with sample data, so
+that you can check them before using them:
 
 ```bash
 $ music config preview-templates
-Preview for template Source Directory - Release:
-  Sample 1: Kim Lip - 2017. Kim Lip
+Source Directory - Release:
+  Sample 1: Kim Lip - 2017. Kim Lip - Single [NEW]
   Sample 2: BTS - 2016. Young Forever (花樣年華)
-Preview for template Source Directory - Track:
+  Sample 3: Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
+Source Directory - Track:
   Sample 1: 01. Eclipse.opus
   Sample 2: 02-05. House of Cards.opus
+  Sample 3: 01-01. Gigues: Modéré.opus
 
-Preview for template 1. All Releases - Release:
-  Sample 1: Kim Lip - 2017. Kim Lip - Single [K-Pop, Dance-Pop & Contemporary R&B]
-  Sample 2: BTS - 2016. Young Forever (花樣年華) [K-Pop]
-Preview for template 1. All Releases - Track:
+1. Releases - Release:
+  Sample 1: Kim Lip - 2017. Kim Lip - Single [NEW]
+  Sample 2: BTS - 2016. Young Forever (花樣年華)
+  Sample 3: Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
+1. Releases - Track:
   Sample 1: 01. Eclipse.opus
   Sample 2: 02-05. House of Cards.opus
-
-Preview for template 2. New Releases - Release:
-  Sample 1: Kim Lip - 2017. Kim Lip - Single [K-Pop, Dance-Pop & Contemporary R&B]
-  Sample 2: BTS - 2016. Young Forever (花樣年華) [K-Pop]
+  Sample 3: 01-01. Gigues: Modéré.opus
 ...
 ```
 
 # Examples
 
-See my templates [here](https://github.com/azuline/nixos/blob/master/home/rose/config.toml).
+For a complete example, see the templates in
+[my configuration file](https://github.com/azuline/nixos/blob/master/home/rose/config.toml).
