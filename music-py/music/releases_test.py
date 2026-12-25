@@ -2,6 +2,7 @@ import dataclasses
 import re
 import shutil
 import tomllib
+import unicodedata
 from pathlib import Path
 
 import mutagen
@@ -16,6 +17,7 @@ from music.cache import (
     connect,
     get_release,
     get_tracks_of_release,
+    list_artists,
     list_releases,
     update_cache,
     update_cache_for_releases,
@@ -756,6 +758,48 @@ def test_reflush_releases_rename_source_files(config: Config) -> None:
             expected_dir / "01. Track 1.m4a",
             expected_dir / "02. Track 2.m4a",
         }
+
+
+def test_releases_with_differing_unicode_normalization(config: Config) -> None:
+    """Test that two releases whose tags differ only in NFC vs. NFD belong to the same artist."""
+    nfc, nfd = "Hallé", unicodedata.normalize("NFD", "Hallé")
+    for dirname, name in [("nfc", nfc), ("nfd", nfd)]:
+        shutil.copytree(TEST_RELEASE_1, config.music_source_dir / dirname)
+        for f in (config.music_source_dir / dirname).glob("*.m4a"):
+            af = AudioTags.from_file(f)
+            af.releaseartists = ArtistMapping(main=[Artist(name)])
+            af.trackartists = ArtistMapping(main=[Artist(name)])
+            af.flush(config)
+    update_cache(config)
+
+    assert list_artists(config) == [nfc]
+    # Either encoding finds both releases.
+    assert len(find_releases_matching_rule(config, Matcher.parse(f"releaseartist:^{nfc}$"))) == 2
+    assert len(find_releases_matching_rule(config, Matcher.parse(f"releaseartist:^{nfd}$"))) == 2
+
+
+def test_reflush_releases_rename_unnormalized_source_files(config: Config) -> None:
+    """Test that a release does not collide with itself where NFC and NFD names are the same file (MacOS)."""
+    name = "블랙핑크"
+    source_path = config.music_source_dir / unicodedata.normalize("NFD", f"{name} - 1990. {name} [NEW]")
+    shutil.copytree(TEST_RELEASE_1, source_path)
+    for f in source_path.glob("*.m4a"):
+        af = AudioTags.from_file(f)
+        af.releasetitle = name
+        af.tracktitle = name
+        af.releaseartists = ArtistMapping(main=[Artist(name)])
+        af.flush(config)
+        assert af.tracknumber is not None
+        f.rename(f.with_name(unicodedata.normalize("NFD", f"{af.tracknumber.zfill(2)}. {name}.m4a")))
+    update_cache(config)
+    reflush_releases(config, rename=True)
+
+    [release] = list_releases(config)
+    assert unicodedata.normalize("NFC", release.source_path.name) == f"{name} - 1990. {name} [NEW]"
+    assert {unicodedata.normalize("NFC", f.name) for f in release.source_path.glob("*.m4a")} == {
+        f"01. {name}.m4a",
+        f"02. {name}.m4a",
+    }
 
 
 def test_reflush_releases_rename_release_tag_change(config: Config) -> None:

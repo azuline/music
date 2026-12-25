@@ -1,5 +1,6 @@
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import click
@@ -308,6 +309,34 @@ def test_config_full() -> None:
                 labels_pinned=["ddd"],
             ),
         )
+
+
+def test_config_normalizes_unicode() -> None:
+    """Test that names in the configuration file are normalized the same way as the tags."""
+    nfc, nfd = "Hallé", unicodedata.normalize("NFD", "Hallé")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / "config.toml"
+        path.write_text(
+            f"""
+            music_source_dir = "~/.music-src"
+            artist_aliases = [{{ artist = "{nfd}", aliases = ["{nfd} 2"] }}]
+            label_aliases = [{{ label = "{nfd}", aliases = ["{nfd} 2"] }}]
+            vfs.mount_dir = "~/music"
+            vfs.artists_whitelist = ["{nfd}"]
+            vfs.labels_blacklist = ["{nfd}"]
+            vfs.artists_pinned = ["{nfd}"]
+            vfs.views = [{{ name = "{nfd}", entity = "artist", matcher = "artist:{nfd}" }}]
+            """
+        )
+        c = Config.parse(config_path_override=path)
+    assert c.artist_aliases_map == {nfc: [f"{nfc} 2"]}
+    assert c.artist_aliases_parents_map == {f"{nfc} 2": [nfc]}
+    assert c.label_aliases_map == {nfc: [f"{nfc} 2"]}
+    assert c.label_aliases_parents_map == {f"{nfc} 2": [nfc]}
+    assert c.vfs.artists_whitelist == [nfc]
+    assert c.vfs.labels_blacklist == [nfc]
+    assert c.vfs.artists_pinned == [nfc]
+    assert [(v.name, v.matcher) for v in c.vfs.views] == [(nfc, Matcher.parse(f"artist:{nfc}"))]
 
 
 def test_config_whitelist() -> None:

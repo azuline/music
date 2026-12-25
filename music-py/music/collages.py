@@ -17,7 +17,7 @@ from music.cache import (
     update_cache_evict_nonexistent_collages,
     update_cache_for_collages,
 )
-from music.common import MusicExpectedError
+from music.common import MusicExpectedError, find_normalized_path, is_adjacent_file
 from music.config import Config
 from music.releases import ReleaseDoesNotExistError
 
@@ -58,6 +58,8 @@ def delete_collage(c: Config, name: str) -> None:
             raise CollageDoesNotExistError(f"Collage {name} does not exist")
         send2trash(path)
     logger.info(f"Deleted collage {name} from source directory")
+    # Another file may have the same name in a different Unicode form. If so, it takes over the name.
+    update_cache_for_collages(c, [name], force=True)
     update_cache_evict_nonexistent_collages(c)
 
 
@@ -69,18 +71,17 @@ def rename_collage(c: Config, old_name: str, new_name: str) -> None:
             raise CollageDoesNotExistError(f"Collage {old_name} does not exist")
         if new_path.exists():
             raise CollageAlreadyExistsError(f"Collage {new_name} already exists")
+        adjacent_files = [f for f in old_path.parent.iterdir() if is_adjacent_file(f, old_path) and f.suffix != ".toml"]
         old_path.rename(new_path)
         # And also rename all files with the same stem (e.g. cover arts).
-        for old_adjacent_file in (c.music_source_dir / "!collages").iterdir():
-            if old_adjacent_file.stem != old_path.stem:
-                continue
+        for old_adjacent_file in adjacent_files:
             new_adjacent_file = old_adjacent_file.with_name(new_path.stem + old_adjacent_file.suffix)
             if new_adjacent_file.exists():
                 continue
             old_adjacent_file.rename(new_adjacent_file)
             logger.debug("Renaming collage-adjacent file {old_adjacent_file} to {new_adjacent_file}")
     logger.info(f"Renamed collage {old_name} to {new_name}")
-    update_cache_for_collages(c, [new_name], force=True)
+    update_cache_for_collages(c, [old_name, new_name], force=True)
     update_cache_evict_nonexistent_collages(c)
 
 
@@ -199,4 +200,4 @@ def upsert_collage(
 
 
 def collage_path(c: Config, name: str) -> Path:
-    return c.music_source_dir / "!collages" / f"{name}.toml"
+    return find_normalized_path(c.music_source_dir / "!collages" / f"{name}.toml")

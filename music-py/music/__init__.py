@@ -74,6 +74,7 @@ from music.common import (
     MusicError,
     MusicExpectedError,
     initialize_logging,
+    normalize_unicode,
     sanitize_dirname,
     sanitize_filename,
 )
@@ -169,6 +170,7 @@ __all__ = [
     "ReleaseEditFailedError",
     "InvalidReleaseEditResumeFileError",
     # Utilities
+    "normalize_unicode",
     "sanitize_dirname",
     "sanitize_filename",
     "make_release_logtext",
