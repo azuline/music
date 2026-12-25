@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 
 import appdirs
 
-from music.common import MusicExpectedError, normalize_unicode
+from music.common import ILLEGAL_FS_CHARS_REGEX, MusicExpectedError, normalize_unicode
 from music.rule_parser import Matcher, Pattern, Rule, RuleSyntaxError
 from music.templates import (
     DEFAULT_TEMPLATE_PAIR,
@@ -191,11 +191,12 @@ class VirtualFSConfig:
     genres_blacklist: list[str] | None
     descriptors_blacklist: list[str] | None
     labels_blacklist: list[str] | None
-    # Names prefixed with `!` in their virtual filesystem views so that they sort first.
+    # Names prefixed with `pinned_prefix` in their virtual filesystem views so that they sort first.
     artists_pinned: list[str]
     genres_pinned: list[str]
     descriptors_pinned: list[str]
     labels_pinned: list[str]
+    pinned_prefix: str
 
     hide_genres_with_only_new_releases: bool
     hide_descriptors_with_only_new_releases: bool
@@ -270,6 +271,23 @@ class VirtualFSConfig:
         descriptors_pinned = parse_names("descriptors_pinned", "descriptor") or []
         labels_pinned = parse_names("labels_pinned", "label") or []
 
+        try:
+            pinned_prefix = data["pinned_prefix"]
+            del data["pinned_prefix"]
+            if not isinstance(pinned_prefix, str):
+                raise ValueError(f"Must be a string: got {type(pinned_prefix)}")
+            pinned_prefix = normalize_unicode(pinned_prefix)
+            if not pinned_prefix:
+                raise ValueError("Must not be empty")
+            if ILLEGAL_FS_CHARS_REGEX.search(pinned_prefix):
+                raise ValueError(f"Must not contain characters that are illegal in filenames: got {pinned_prefix!r}")
+        except KeyError:
+            pinned_prefix = "!"
+        except ValueError as e:
+            raise InvalidConfigValueError(
+                f"Invalid value for vfs.pinned_prefix in configuration file ({cfgpath}): {e}"
+            ) from e
+
         if artists_whitelist and artists_blacklist:
             raise InvalidConfigValueError(
                 f"Cannot specify both vfs.artists_whitelist and vfs.artists_blacklist in configuration file ({cfgpath}): must specify only one or the other"
@@ -334,6 +352,7 @@ class VirtualFSConfig:
             genres_pinned=genres_pinned,
             descriptors_pinned=descriptors_pinned,
             labels_pinned=labels_pinned,
+            pinned_prefix=pinned_prefix,
             hide_genres_with_only_new_releases=hide_genres_with_only_new_releases,
             hide_descriptors_with_only_new_releases=hide_descriptors_with_only_new_releases,
             hide_labels_with_only_new_releases=hide_labels_with_only_new_releases,

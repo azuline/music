@@ -14,7 +14,7 @@ Since this is a pretty hefty module, we'll cover the organization. This module c
    tracks, and maintains inverse mappings for resolving release IDs from virtual paths.
 
 4. Sanitizer: A class that converts artist/genre/descriptor/label names into virtual directory names
-   (sanitized, and prefixed with `!` if pinned) and maintains the inverse mapping for core library
+   (sanitized, and prefixed with `vfs.pinned_prefix` if pinned) and maintains the inverse mapping for core library
    calls.
 
 5. "CanShow"er: An abstraction that encapsulates the logic of whether an artist, genre, or label
@@ -134,7 +134,6 @@ logger = logging.getLogger(__name__)
 
 STORED_DATA_FILE_REGEX = re.compile(r"\.rose\.([^.]+)\.toml")
 
-PINNED_PREFIX = "!"
 
 # The signal that tells a mounted virtual filesystem to reload its configuration. llfuse reserves
 # SIGHUP (stop serving and unmount) and SIGUSR1 (internal) while the filesystem is mounted.
@@ -532,7 +531,7 @@ class VirtualNameGenerator:
 class Sanitizer:
     """
     Converts artist/genre/descriptor/label names into their virtual directory names and back. The
-    virtual directory name is the sanitized name, prefixed with `!` if the name is pinned in the
+    virtual directory name is the sanitized name, prefixed with `vfs.pinned_prefix` if the name is pinned in the
     configuration so that it sorts to the top of its view. The mappings are kept per entity type, as
     the same name may be pinned as an artist but not as a label. The inverse mapping is also kept per
     view, as names that are the same once sanitized may each be listed in a different view.
@@ -556,7 +555,7 @@ class Sanitizer:
         except KeyError:
             sanitized = sanitize_dirname(self._config, unsanitized, enforce_maxlen=True)
             if unsanitized in self._pinned[entity]:
-                sanitized = PINNED_PREFIX + sanitized
+                sanitized = self._config.vfs.pinned_prefix + sanitized
             self._to_sanitized[entity, unsanitized] = sanitized
         self._to_unsanitized[parent, entity, sanitized] = unsanitized
         return sanitized

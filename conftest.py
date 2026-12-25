@@ -114,6 +114,7 @@ def config(isolated_dir: Path) -> Config:
             genres_pinned=[],
             descriptors_pinned=[],
             labels_pinned=[],
+            pinned_prefix="!",
             hide_genres_with_only_new_releases=False,
             hide_descriptors_with_only_new_releases=False,
             hide_labels_with_only_new_releases=False,
