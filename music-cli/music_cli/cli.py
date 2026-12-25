@@ -23,6 +23,7 @@ from music import (
     Config,
     Matcher,
     MetadataMutationPlan,
+    MusicExpectedError,
     Rule,
     UnsupportedFiletypeError,
     VirtualViewEntity,
@@ -169,6 +170,8 @@ APPLY_OPTION_HELP = "Apply the edited text from a file (or - for stdin) instead 
 @dataclass
 class Context:
     config: "Config"
+    # The --config option, for commands that re-read the configuration file while they run.
+    config_path: Path | None = None
 
 
 @click.group()
@@ -178,7 +181,7 @@ class Context:
 def cli(cc: click.Context, verbose: bool, config: Path | None = None) -> None:
     """A music manager with a virtual filesystem."""
 
-    cc.obj = Context(config=Config.parse(config_path_override=config))
+    cc.obj = Context(config=Config.parse(config_path_override=config), config_path=config)
     logging.getLogger().setLevel(logging.DEBUG if verbose else logging.INFO)
     maybe_invalidate_cache_database(cc.obj.config)
 
@@ -275,9 +278,37 @@ def mount(ctx: Context, foreground: bool) -> None:
     debug = logging.getLogger().getEffectiveLevel() == logging.DEBUG
     try:
         p.start()
-        mount_virtualfs(ctx.config, debug=debug)
+        mount_virtualfs(
+            ctx.config,
+            debug=debug,
+            reload_config=lambda: Config.parse(config_path_override=ctx.config_path),
+        )
     finally:
         p.join(timeout=1)
+
+
+@fs.command()
+@click.pass_obj
+def reload(ctx: Context) -> None:
+    """Reload the configuration of the mounted virtual filesystem, without remounting it."""
+    from music_vfs import reload_virtualfs, validate_virtualfs_config
+
+    try:
+        # Fail here, in front of the user, instead of in the logs of the mounted process.
+        validate_virtualfs_config(ctx.config)
+    except MusicExpectedError:
+        # Starting this command with the changed configuration may have invalidated the cache.
+        # Signal the mounted processes anyways: they reject the configuration as we did, keep
+        # their current one, and restore the cache.
+        reload_virtualfs(ctx.config)
+        raise
+
+    pids = reload_virtualfs(ctx.config)
+    if not pids:
+        logger.info("No-Op: No known virtual filesystem mounted")
+        exit(1)
+    for pid in pids:
+        logger.info(f"Signalled the virtual filesystem at process {pid} to reload its configuration")
 
 
 @fs.command()

@@ -15,6 +15,22 @@ Unmount the virtual filesystem with the `music fs unmount` command. This command
 it has the same restrictions as `umount`: for example, unmounting fails while the virtual filesystem
 is in use.
 
+## Reloading the Configuration
+
+After you edit the configuration file, run `music fs reload` to apply it to the mounted virtual
+filesystem. The filesystem stays mounted: files that are open and writes that are in progress
+continue, and the new views, path templates, whitelists, and blacklists are served from the next
+request on. Paths that the new configuration no longer serves disappear.
+
+`music fs reload` fails if the configuration file is invalid or `music_source_dir` is not a
+directory. The mounted filesystem then keeps its current configuration. The reload happens in the background of the mounted process; if a change to the
+configuration invalidates the read cache, the directories fill in again as the cache rebuilds.
+
+Sending the `SIGUSR2` signal to the mounted process does the same as `music fs reload`.
+
+Three options are fixed when the virtual filesystem is mounted. To change `vfs.mount_dir`,
+`max_proc`, or `cache_dir`, unmount the virtual filesystem and mount it again.
+
 # Directory Structure
 
 Each top-level directory of the virtual filesystem is a different view of the library. By default, the
@@ -143,8 +159,8 @@ entity = "playlist"
 
 As soon as one view is defined, **the configured views replace all of the default views**. To keep
 some of the default views, copy them from [Default Views](#default-views). Views appear under their
-exact `name`; include a number in it to control how they sort. Remount the virtual filesystem to
-apply a change.
+exact `name`; include a number in it to control how they sort. Run `music fs reload` to apply a
+change to the mounted virtual filesystem.
 
 Each view has the following options:
 

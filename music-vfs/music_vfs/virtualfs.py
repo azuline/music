@@ -40,17 +40,22 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import dataclasses
 import errno
+import fcntl
 import logging
+import multiprocessing
 import os
 import random
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -60,6 +65,7 @@ from music import (
     SUPPORTED_AUDIO_EXTENSIONS,
     AudioTags,
     Config,
+    InvalidConfigValueError,
     Matcher,
     MusicError,
     PathContext,
@@ -107,6 +113,7 @@ from music import (
     make_release_logtext,
     make_track_logtext,
     matches_pattern,
+    maybe_invalidate_cache_database,
     normalize_unicode,
     release_within_collage,
     remove_release_from_collage,
@@ -119,6 +126,7 @@ from music import (
     set_release_cover_art,
     track_within_playlist,
     track_within_release,
+    update_cache,
     update_cache_for_releases,
 )
 
@@ -127,6 +135,10 @@ logger = logging.getLogger(__name__)
 STORED_DATA_FILE_REGEX = re.compile(r"\.rose\.([^.]+)\.toml")
 
 PINNED_PREFIX = "!"
+
+# The signal that tells a mounted virtual filesystem to reload its configuration. llfuse reserves
+# SIGHUP (stop serving and unmount) and SIGUSR1 (internal) while the filesystem is mounted.
+RELOAD_SIGNAL = signal.SIGUSR2
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -672,11 +684,8 @@ FileCreationSpecialOp = Literal["add-track-to-playlist", "new-cover-art"]
 
 class MusicLogicalCore:
     def __init__(self, config: Config, fhandler: FileHandleManager):
-        self.config = config
         self.fhandler = fhandler
-        self.sanitizer = Sanitizer(config, self)
-        self.vnames = VirtualNameGenerator(config, self.sanitizer)
-        self.can_show = CanShower(config)
+        self.reload(config)
         # This map stores the state for "file creation" operations. We currently have two file
         # creation operations:
         #
@@ -707,6 +716,17 @@ class MusicLogicalCore:
         # between the two syscalls.
         self.update_release_on_fh_close: dict[int, str] = {}
         super().__init__()
+
+    def reload(self, config: Config) -> None:
+        """
+        Swap in a new configuration. Everything derived from the configuration is rebuilt: virtual
+        names, sanitized names, and the whitelists and blacklists. The state of open file handles
+        is kept, so that a write that started under the old configuration still completes.
+        """
+        self.config = config
+        self.sanitizer = Sanitizer(config, self)
+        self.vnames = VirtualNameGenerator(config, self.sanitizer)
+        self.can_show = CanShower(config)
 
     @staticmethod
     def stat(mode: Literal["dir", "file"], realpath: Path | None = None) -> dict[str, Any]:
@@ -1328,9 +1348,7 @@ class INodeMapper:
     llfuse library makes us manage the inodes...
     """
 
-    def __init__(self, config: Config):
-        self.config = config
-
+    def __init__(self) -> None:
         self._inode_to_path_map: dict[int, Path] = {llfuse.ROOT_INODE: Path("/")}
         self._path_to_inode_map: dict[str, int] = {"/": llfuse.ROOT_INODE}
         self._next_inode_ctr: int = llfuse.ROOT_INODE + 1
@@ -1385,6 +1403,14 @@ class INodeMapper:
         del self._path_to_inode_map[spath]
         del self._inode_to_path_map[inode]
 
+    def list_entries(self) -> list[tuple[int, bytes]]:
+        """Return the (parent inode, name) of every path that has an inode, except for the root."""
+        entries = []
+        for path in self._inode_to_path_map.values():
+            with contextlib.suppress(KeyError):
+                entries.append((self._path_to_inode_map[str(path.parent)], path.name.encode()))
+        return [(parent, name) for parent, name in entries if name]
+
     def rename_path(self, old_path: Path, new_path: Path) -> None:
         sold = os.path.normpath(old_path)
         snew = os.path.normpath(new_path)
@@ -1409,7 +1435,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         self.config = config
         self.fhandler = FileHandleManager()
         self.music = MusicLogicalCore(config, self.fhandler)
-        self.inodes = INodeMapper(config)
+        self.inodes = INodeMapper()
         self.default_attrs = {
             # Well, this should be ok for now. I really don't want to track this... we indeed change
             # inodes across FS restarts.
@@ -1458,6 +1484,21 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         # 3. If we receive an O_CREAT open for a `.rose.{uuid}.toml` file, forward that to
         #    MusicLogicalCore so it can handle the release addition to collage.
         self.in_progress_collage_additions: TTLCache[str, bool] = TTLCache(ttl_seconds=5)
+
+    def reload(self, config: Config) -> None:
+        """
+        Swap in a new configuration. The caller must hold the llfuse global lock when the filesystem
+        is mounted. Every FUSE request handler runs under that lock, so the swap happens between
+        two requests, and no request observes a mix of the old and the new configuration.
+
+        Inodes, open file and directory handles, and ghost files are kept, so that operations which
+        span multiple requests (reading a file, listing a directory, writing a cover art) continue
+        across the swap. A path that the new configuration no longer serves resolves to ENOENT on
+        its next request.
+        """
+        self.config = config
+        self.music.reload(config)
+        self.reset_getattr_caches()
 
     def reset_getattr_caches(self) -> None:
         # When a write happens, clear these caches. These caches are very short-lived and intended
@@ -1828,7 +1869,17 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         )
 
 
-def mount_virtualfs(c: Config, debug: bool = False) -> None:
+def mount_virtualfs(
+    c: Config,
+    debug: bool = False,
+    *,
+    reload_config: Callable[[], Config] | None = None,
+) -> None:
+    """
+    Mount the virtual filesystem and serve it until it is unmounted. If `reload_config` is passed,
+    the filesystem calls it to fetch a new configuration whenever the process receives
+    `RELOAD_SIGNAL`, and applies that configuration without unmounting.
+    """
     options = set(llfuse.default_options)
     options.add("fsname=music")
     if debug:
@@ -1836,13 +1887,138 @@ def mount_virtualfs(c: Config, debug: bool = False) -> None:
     if sys.platform == "darwin":
         options.add("noappledouble")  # Prevent .DS_Store
         options.add("nolocalcaches")  # Disable caching.
-    llfuse.init(VirtualFS(c), str(c.vfs.mount_dir), options)
+    fs = VirtualFS(c)
+    llfuse.init(fs, str(c.vfs.mount_dir), options)
     try:
-        llfuse.main(workers=c.max_proc)
-    except:
+        with contextlib.ExitStack() as stack:
+            if reload_config:
+                # Block the reload signal before any other thread is started. Threads inherit the
+                # signal mask, so the signal is only ever consumed by the reloader's sigwait. Only
+                # once the signal is blocked do we advertise the process as reloadable: the default
+                # action of the signal is to terminate the process.
+                signal.pthread_sigmask(signal.SIG_BLOCK, {RELOAD_SIGNAL})
+                threading.Thread(target=_reload_on_signal, args=[fs, reload_config], daemon=True).start()
+                stack.enter_context(_register_mounted_pid(c))
+            llfuse.main(workers=c.max_proc)
+    finally:
         llfuse.close()
-        raise
-    llfuse.close()
+
+
+def validate_virtualfs_config(c: Config) -> None:
+    """Raise if the virtual filesystem cannot serve this configuration."""
+    c.validate_path_templates_expensive()
+    if not c.music_source_dir.is_dir():
+        raise InvalidConfigValueError(f"Invalid value for music_source_dir: {c.music_source_dir} is not a directory")
+
+
+def _reload_on_signal(fs: VirtualFS, reload_config: Callable[[], Config]) -> None:  # pragma: no cover
+    """Wait for reload signals forever, applying the reloaded configuration to `fs` on each one."""
+    while True:
+        signal.sigwait({RELOAD_SIGNAL})
+        logger.info("Received reload signal: reloading the configuration of the virtual filesystem")
+        try:
+            new = reload_config()
+            validate_virtualfs_config(new)
+        except Exception:
+            logger.exception("Failed to reload the configuration: the virtual filesystem keeps its current one")
+            # The command that signalled us has parsed the rejected configuration, which may have
+            # invalidated the cache. Applying the current configuration again restores the cache.
+            new = fs.config
+        try:
+            _apply_reloaded_config(fs, new)
+        except Exception:
+            logger.exception("Failed to apply the reloaded configuration to the virtual filesystem")
+
+
+def _apply_reloaded_config(fs: VirtualFS, new: Config) -> None:  # pragma: no cover
+    old = fs.config
+    if new.vfs.mount_dir != old.vfs.mount_dir:
+        logger.warning(
+            f"Ignoring the new vfs.mount_dir ({new.vfs.mount_dir}): the virtual filesystem stays "
+            f"mounted at {old.vfs.mount_dir} until it is remounted"
+        )
+        new = dataclasses.replace(new, vfs=dataclasses.replace(new.vfs, mount_dir=old.vfs.mount_dir))
+    if new.cache_dir != old.cache_dir:
+        logger.warning(
+            f"Ignoring the new cache_dir ({new.cache_dir}): the virtual filesystem keeps using "
+            f"{old.cache_dir} until it is remounted"
+        )
+        new = dataclasses.replace(new, cache_dir=old.cache_dir)
+    if new.max_proc != old.max_proc:
+        logger.warning("Ignoring the new max_proc for serving requests: the worker count is fixed at mount")
+
+    with llfuse.lock:
+        # The cache is derived from the configuration: drop it if the new configuration invalidates
+        # it. This recreates the database, so it happens under the lock, where no request reads it.
+        maybe_invalidate_cache_database(new)
+        fs.reload(new)
+        stale_entries = fs.inodes.list_entries()
+    # The kernel caches the directory entries that it has looked up. Drop them, so that paths which
+    # the new configuration no longer serves disappear shortly after the swap (the kernel processes
+    # the invalidation asynchronously) and not when the kernel's cache expires.
+    # We do this outside of the lock, as the kernel may block us on a request that it is waiting on.
+    for parent_inode, name in stale_entries:
+        with contextlib.suppress(OSError):
+            llfuse.invalidate_entry(parent_inode, name)
+    logger.info("Reloaded the configuration of the virtual filesystem")
+    # And pick up whatever the new configuration changes in the cache, as we do when mounting.
+    # Mounting starts that update in a child process before llfuse is serving. Here the FUSE loop
+    # is already running, so this process is multithreaded: forking from it is unsafe and can
+    # deadlock or duplicate the FUSE fd. A full update of 50 or more releases would otherwise
+    # create a multiprocessing.Pool on this thread. Spawn a fresh interpreter instead.
+    cache_update = multiprocessing.get_context("spawn").Process(target=update_cache, args=[new])
+    cache_update.start()
+    cache_update.join()
+    if cache_update.exitcode:
+        raise MusicError(
+            f"Failed to update the read cache after reloading the virtual filesystem "
+            f"(exit code {cache_update.exitcode})"
+        )
+
+
+@contextlib.contextmanager
+def _register_mounted_pid(c: Config) -> Iterator[None]:
+    """
+    Record this process as a mounted virtual filesystem, so that `reload_virtualfs` can find it. The
+    record is a file named after the PID. We hold an exclusive lock on that file for as long as we
+    are mounted, which tells a live mount apart from a stale record whose PID was since reused.
+    """
+    c.vfs_pids_dir.mkdir(parents=True, exist_ok=True)
+    path = c.vfs_pids_dir / str(os.getpid())
+    with path.open("w") as fp:
+        fcntl.flock(fp, fcntl.LOCK_EX)
+        fp.write(str(c.vfs.mount_dir))
+        fp.flush()
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def reload_virtualfs(c: Config) -> list[int]:
+    """
+    Signal every mounted virtual filesystem to reload its configuration. Returns the PIDs of the
+    signalled processes. The reload itself happens asynchronously in those processes.
+    """
+    pids: list[int] = []
+    if not c.vfs_pids_dir.is_dir():
+        return pids
+    for path in sorted(c.vfs_pids_dir.iterdir()):
+        try:
+            pid = int(path.name)
+            with path.open("r") as fp:
+                try:
+                    fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # The lock is held, so the mount is alive.
+                    os.kill(pid, RELOAD_SIGNAL)
+                    pids.append(pid)
+                    continue
+                logger.debug(f"Removing stale virtual filesystem PID record {path}")
+                path.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            logger.debug(f"Ignoring unusable virtual filesystem PID record {path}")
+    return pids
 
 
 def unmount_virtualfs(c: Config) -> None:

@@ -227,8 +227,13 @@ actions = ["replace:K-Pop"]
 
 # Reloading
 
-The configuration file is read when a command starts. A running virtual filesystem or cache watcher
-does not pick up changes to the configuration file until it is restarted.
+The configuration file is read when a command starts.
+
+A mounted virtual filesystem applies a changed configuration file without being remounted when you
+run `music fs reload`. See
+[Reloading the Configuration](./VIRTUAL_FILESYSTEM.md#reloading-the-configuration).
+
+A running cache watcher does not pick up changes to the configuration file until it is restarted.
 
 # Shell Completion
 
