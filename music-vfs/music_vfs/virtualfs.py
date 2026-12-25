@@ -13,8 +13,9 @@ Since this is a pretty hefty module, we'll cover the organization. This module c
 3. VirtualNameGenerator: A class that generates virtual directory and filenames given releases and
    tracks, and maintains inverse mappings for resolving release IDs from virtual paths.
 
-4. Sanitizer: A class that sanitizes artist/genre/label names and maintains a mapping of
-   sanitized->unsanitized for core library calls.
+4. Sanitizer: A class that converts artist/genre/descriptor/label names into virtual directory names
+   (sanitized, and prefixed with `!` if pinned) and maintains the inverse mapping for core library
+   calls.
 
 5. "CanShow"er: An abstraction that encapsulates the logic of whether an artist, genre, or label
    should be shown in their respective virtual views, based on the whitelist/blacklist configuration
@@ -52,7 +53,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 import llfuse
 from music import (
@@ -123,6 +124,8 @@ from music import (
 logger = logging.getLogger(__name__)
 
 STORED_DATA_FILE_REGEX = re.compile(r"\.rose\.([^.]+)\.toml")
+
+PINNED_PREFIX = "!"
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -346,24 +349,28 @@ class VirtualNameGenerator:
             except KeyError:
                 context = PathContext(
                     genre=self._sanitizer.unsanitize(
+                        "genre",
                         release_parent.genre,
                         release_parent.entity_parent,
                     )
                     if release_parent.genre
                     else None,
                     descriptor=self._sanitizer.unsanitize(
+                        "descriptor",
                         release_parent.descriptor,
                         release_parent.entity_parent,
                     )
                     if release_parent.descriptor
                     else None,
                     label=self._sanitizer.unsanitize(
+                        "label",
                         release_parent.label,
                         release_parent.entity_parent,
                     )
                     if release_parent.label
                     else None,
                     artist=self._sanitizer.unsanitize(
+                        "artist",
                         release_parent.artist,
                         release_parent.entity_parent,
                     )
@@ -440,24 +447,28 @@ class VirtualNameGenerator:
             except KeyError:
                 context = PathContext(
                     genre=self._sanitizer.unsanitize(
+                        "genre",
                         track_parent.genre,
                         track_parent.entity_parent,
                     )
                     if track_parent.genre
                     else None,
                     descriptor=self._sanitizer.unsanitize(
+                        "descriptor",
                         track_parent.descriptor,
                         track_parent.entity_parent,
                     )
                     if track_parent.descriptor
                     else None,
                     label=self._sanitizer.unsanitize(
+                        "label",
                         track_parent.label,
                         track_parent.entity_parent,
                     )
                     if track_parent.label
                     else None,
                     artist=self._sanitizer.unsanitize(
+                        "artist",
                         track_parent.artist,
                         track_parent.entity_parent,
                     )
@@ -522,28 +533,38 @@ class VirtualNameGenerator:
 
 class Sanitizer:
     """
-    Sanitizes artist/genre/label names and maintains a mapping of sanitized->unsanitized for core
-    library calls.
+    Converts artist/genre/descriptor/label names into their virtual directory names and back. The
+    virtual directory name is the sanitized name, prefixed with `!` if the name is pinned in the
+    configuration so that it sorts to the top of its view. The mappings are kept per entity type, as
+    the same name may be pinned as an artist but not as a label.
     """
 
     def __init__(self, config: Config, music: MusicLogicalCore) -> None:
         self._config = config
         self._music = music
-        self._to_sanitized: dict[str, str] = {}
-        self._to_unsanitized: dict[str, str] = {}
+        self._pinned: dict[TagEntity, set[str]] = {
+            "artist": set(config.vfs.artists_pinned),
+            "genre": set(config.vfs.genres_pinned),
+            "descriptor": set(config.vfs.descriptors_pinned),
+            "label": set(config.vfs.labels_pinned),
+        }
+        self._to_sanitized: dict[tuple[TagEntity, str], str] = {}
+        self._to_unsanitized: dict[tuple[TagEntity, str], str] = {}
 
-    def sanitize(self, unsanitized: str) -> str:
+    def sanitize(self, entity: TagEntity, unsanitized: str) -> str:
         try:
-            return self._to_sanitized[unsanitized]
+            return self._to_sanitized[entity, unsanitized]
         except KeyError:
             sanitized = sanitize_dirname(self._config, unsanitized, enforce_maxlen=True)
-            self._to_sanitized[unsanitized] = sanitized
-            self._to_unsanitized[sanitized] = unsanitized
+            if unsanitized in self._pinned[entity]:
+                sanitized = PINNED_PREFIX + sanitized
+            self._to_sanitized[entity, unsanitized] = sanitized
+            self._to_unsanitized[entity, sanitized] = unsanitized
             return sanitized
 
-    def unsanitize(self, sanitized: str, parent: VirtualPath) -> str:
+    def unsanitize(self, entity: TagEntity, sanitized: str, parent: VirtualPath) -> str:
         with contextlib.suppress(KeyError):
-            return self._to_unsanitized[sanitized]
+            return self._to_unsanitized[entity, sanitized]
 
         # This should never happen for a valid path.
         logger.debug(f"SANITIZER: Failed to find corresponding unsanitized string for '{sanitized}'.")
@@ -552,7 +573,7 @@ class Sanitizer:
         collections.deque(self._music.readdir(parent), maxlen=0)
         logger.debug(f"SANITIZER: Finished readdir call: retrying file virtual name resolution on {sanitized}")
         try:
-            return self._to_unsanitized[sanitized]
+            return self._to_unsanitized[entity, sanitized]
         except KeyError as e:
             raise llfuse.FUSEError(errno.ENOENT) from e
 
@@ -846,13 +867,13 @@ class MusicLogicalCore:
     def _get_tag_entity(self, p: VirtualPath) -> tuple[TagEntity, str] | None:
         """Get the kind and unsanitized name of the artist, genre, descriptor, or label that a path is in."""
         if p.artist:
-            return "artist", self.sanitizer.unsanitize(p.artist, p.entity_parent)
+            return "artist", self.sanitizer.unsanitize("artist", p.artist, p.entity_parent)
         if p.genre:
-            return "genre", self.sanitizer.unsanitize(p.genre, p.entity_parent)
+            return "genre", self.sanitizer.unsanitize("genre", p.genre, p.entity_parent)
         if p.descriptor:
-            return "descriptor", self.sanitizer.unsanitize(p.descriptor, p.entity_parent)
+            return "descriptor", self.sanitizer.unsanitize("descriptor", p.descriptor, p.entity_parent)
         if p.label:
-            return "label", self.sanitizer.unsanitize(p.label, p.entity_parent)
+            return "label", self.sanitizer.unsanitize("label", p.label, p.entity_parent)
         return None
 
     def _tag_entity_exists(self, tag: TagEntity, name: str) -> bool:
@@ -1034,10 +1055,10 @@ class MusicLogicalCore:
 
         for name in self._list_view_entities(p.view):
             # Don't need to sanitize the collage and playlist names because they come from filenames.
-            yield (
-                name if p.view.entity in ["collage", "playlist"] else self.sanitizer.sanitize(name),
-                self.stat("dir"),
-            )
+            if p.view.entity in ["collage", "playlist"]:
+                yield name, self.stat("dir")
+            else:
+                yield self.sanitizer.sanitize(cast(TagEntity, p.view.entity), name), self.stat("dir")
 
     def unlink(self, p: VirtualPath) -> None:
         logger.debug(f"LOGICAL: Received unlink for {p=}")

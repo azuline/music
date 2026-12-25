@@ -116,6 +116,10 @@ def test_config_full() -> None:
                 genres_blacklist = [ "xxx" ]
                 descriptors_blacklist = [ "yyy" ]
                 labels_blacklist = [ "zzz" ]
+                artists_pinned = [ "aaa" ]
+                genres_pinned = [ "bbb" ]
+                descriptors_pinned = [ "ccc" ]
+                labels_pinned = [ "ddd" ]
                 hide_genres_with_only_new_releases = true
                 hide_descriptors_with_only_new_releases = true
                 hide_labels_with_only_new_releases = true
@@ -298,6 +302,10 @@ def test_config_full() -> None:
                 genres_blacklist=["xxx"],
                 descriptors_blacklist=["yyy"],
                 labels_blacklist=["zzz"],
+                artists_pinned=["aaa"],
+                genres_pinned=["bbb"],
+                descriptors_pinned=["ccc"],
+                labels_pinned=["ddd"],
             ),
         )
 
@@ -327,6 +335,10 @@ def test_config_whitelist() -> None:
         assert c.vfs.genres_blacklist is None
         assert c.vfs.descriptors_blacklist is None
         assert c.vfs.labels_blacklist is None
+        assert c.vfs.artists_pinned == []
+        assert c.vfs.genres_pinned == []
+        assert c.vfs.descriptors_pinned == []
+        assert c.vfs.labels_pinned == []
 
 
 def test_config_default_views_match_documentation(tmp_path: Path) -> None:
@@ -782,6 +794,22 @@ def test_vfs_config_value_validation() -> None:
         assert (
             str(excinfo.value)
             == f"Invalid value for vfs.labels_blacklist in configuration file ({path}): Each label must be of type str: got <class 'int'>"
+        )
+
+        # labels_pinned
+        write(config + '\nlabels_pinned = "lalala"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.labels_pinned in configuration file ({path}): Must be a list[str]: got <class 'str'>"
+        )
+        write(config + "\nlabels_pinned = [123]")
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.labels_pinned in configuration file ({path}): Each label must be of type str: got <class 'int'>"
         )
 
         # artists_whitelist + artists_blacklist
