@@ -884,14 +884,19 @@ class MusicLogicalCore:
             return None
         return {r.id for r in find_releases_with_matching_track(self.config, view.matcher)}
 
-    @staticmethod
-    def _includes_loose_tracks(view: VirtualViewConfig) -> bool:
-        """Whether the release listings of a view include loose tracks: only if its matcher matches their type."""
-        return (
-            view.matcher is not None
-            and "releasetype" in view.matcher.tags
-            and matches_pattern(view.matcher.pattern, "loosetrack")
-        )
+    def _without_loose_tracks(self, view: VirtualViewConfig, releases: list[Release]) -> list[Release]:
+        """
+        Remove the loose tracks from a listing of releases, except for the ones that the view's
+        matcher selects explicitly: by their type or by a collage that they were added to.
+        """
+        in_collage: set[str] = set()
+        if view.matcher:
+            pattern = view.matcher.pattern
+            if "releasetype" in view.matcher.tags and matches_pattern(pattern, "loosetrack"):
+                return releases
+            if "collage" in view.matcher.tags:
+                in_collage = {r.id for r in find_releases_matching_rule(self.config, Matcher(["collage"], pattern))}
+        return [r for r in releases if r.releasetype != "loosetrack" or r.id in in_collage]
 
     def _list_view_entities(self, view: VirtualViewConfig) -> list[str]:
         """
@@ -973,8 +978,7 @@ class MusicLogicalCore:
             else:
                 releases = list_releases(self.config)
             # Loose tracks are left out of the release listings, unless the view asks for them.
-            if not self._includes_loose_tracks(p.view):
-                releases = [r for r in releases if r.releasetype != "loosetrack"]
+            releases = self._without_loose_tracks(p.view, releases)
         yield ALL_TRACKS, self.stat("dir")
         for rls, vname in self.vnames.list_release_paths(p, releases):
             yield vname, self.stat("dir", rls.source_path)

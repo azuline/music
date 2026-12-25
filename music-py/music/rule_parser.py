@@ -90,6 +90,8 @@ Tag = Literal[
     "new",
     "favorite",
     "rating",
+    "collage",
+    "playlist",
 ]
 
 ExpandableTag = Tag | Literal["artist", "trackartist", "releaseartist"]
@@ -149,6 +151,8 @@ ALL_TAGS: dict[ExpandableTag, list[Tag]] = {
     "new": ["new"],
     "favorite": ["favorite"],
     "rating": ["rating"],
+    "collage": ["collage"],
+    "playlist": ["playlist"],
     "artist": [
         "trackartist[main]",
         "trackartist[guest]",
@@ -246,7 +250,12 @@ RELEASE_TAGS: list[Tag] = [
     "new",
     "favorite",
     "rating",
+    "collage",
 ]
+
+# The collages that a release is in and the playlists that a track is in. They are stored in the
+# collages and playlists rather than on the release or track, so they can only be matched on.
+COLLECTION_TAGS: list[Tag] = ["collage", "playlist"]
 
 
 @dataclasses.dataclass
@@ -312,9 +321,9 @@ class CopyAction:
 
 
 # All concrete (non-alias) tags. These are the tags that may be used as a copy action's source. We
-# allow all of them, including non-modifiable tags such as `tracktotal`, since we only read from
-# the source tag.
-COPYABLE_TAGS: list[Tag] = uniq([rt for resolved in ALL_TAGS.values() for rt in resolved])
+# allow all of the tags that are stored on the release or track, including non-modifiable tags such
+# as `tracktotal`, since we only read from the source tag.
+COPYABLE_TAGS: list[Tag] = uniq([rt for resolved in ALL_TAGS.values() for rt in resolved if rt not in COLLECTION_TAGS])
 
 
 @dataclasses.dataclass(slots=True)
@@ -655,6 +664,13 @@ class Action:
                         idx += fwd
 
                     pattern = Pattern(needle, case_insensitive=case_insensitive)
+
+        if matcher and not tags:
+            raise RuleSyntaxError(
+                **err,
+                index=0,
+                feedback=f"No tags to modify: {', '.join(matcher.tags)} can only be matched on. Specify the tags to modify, like {{tags}}/{{kind}}:{{args}}.",
+            )
 
         # Then let's start parsing the action!
         valid_actions = [

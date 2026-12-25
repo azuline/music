@@ -124,6 +124,18 @@ entity = "track"
 matcher = "trackartist[producer]:^SOPHIE$"
 path_templates.track = "{{ trackartists | artistsfmt }} - {{ tracktitle }}"
 
+# The releases in the Road Trip collage.
+[[vfs.views]]
+name = "Road Trip"
+entity = "release"
+matcher = "collage:^Road Trip$"
+
+# The tracks in the Gym playlist.
+[[vfs.views]]
+name = "Gym"
+entity = "track"
+matcher = "playlist:^Gym$"
+
 [[vfs.views]]
 name = "Playlists"
 entity = "playlist"
@@ -176,7 +188,10 @@ A few details to keep in mind:
   (e.g. Techno), and releases that have the genre as a secondary genre. Other genre matchers, like
   `genre:Electronic`, only test the primary genres that are tagged on the release.
 - Loose tracks are left out of the lists of releases, unless the matcher matches on their release type,
-  like `releasetype:^loosetrack$`. Their tracks still appear in `track` views and `!All Tracks`.
+  like `releasetype:^loosetrack$`, or on a collage. Their tracks still appear in `track` views and `!All Tracks`.
+- A view that matches on a collage or playlist does not show position numbers, and is not a way to edit
+  the collage or playlist: deleting a release from such a view deletes the release itself. Use a
+  `collage` or `playlist` view for that.
 - The `vfs.x_blacklist` and `vfs.x_whitelist` options apply to all views. The
   `vfs.hide_x_with_only_new_releases` options only apply to views without a matcher.
 
