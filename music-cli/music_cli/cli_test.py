@@ -1,6 +1,8 @@
+import dataclasses
 import os
 import shutil
 import tomllib
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -132,6 +134,22 @@ def test_parse_collage_name_from_path(config: Config, source_dir: Path) -> None:
         assert parse_collage_argument(config, path) == path
         path = str(source_dir / "Test Release 1")
         assert parse_collage_argument(config, path) == path
+
+
+def test_parse_argument_from_path_in_decomposed_view(config: Config, source_dir: Path) -> None:
+    """Paths may have decomposed names, e.g. on MacOS, while view names are always composed."""
+    assert source_dir
+    views = [
+        dataclasses.replace(v, name={"collage": "Été", "playlist": "Thé"}[v.entity])
+        for v in config.vfs.views
+        if v.entity in ["collage", "playlist"]
+    ]
+    config = dataclasses.replace(config, vfs=dataclasses.replace(config.vfs, views=views))
+    with start_virtual_fs(config):
+        path = config.vfs.mount_dir / unicodedata.normalize("NFD", "Été") / "Rose Gold"
+        assert parse_collage_argument(config, str(path)) == "Rose Gold"
+        path = config.vfs.mount_dir / unicodedata.normalize("NFD", "Thé") / "Lala Lisa"
+        assert parse_playlist_argument(config, str(path)) == "Lala Lisa"
 
 
 def test_parse_playlist_name_from_path(config: Config, source_dir: Path) -> None:

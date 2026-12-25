@@ -40,6 +40,7 @@ from music import (
     execute_stored_metadata_rules,
     get_release,
     maybe_invalidate_cache_database,
+    normalize_unicode,
     reflush_releases,
     remove_release_from_collage,
     remove_track_from_playlist,
@@ -928,8 +929,11 @@ Track arguments must be one of:
 
 def _is_view_of(c: Config, path: Path, entity: VirtualViewEntity) -> bool:
     """Whether a resolved path is the directory of a view of the given entity in the virtual filesystem."""
-    mount_dir = c.vfs.mount_dir.resolve()
-    return any(v.entity == entity and mount_dir / v.name == path for v in c.vfs.views)
+    if path.parent != c.vfs.mount_dir.resolve():
+        return False
+    # The virtual filesystem also accepts paths that are not in NFC.
+    name = normalize_unicode(path.name)
+    return any(v.entity == entity and v.name == name for v in c.vfs.views)
 
 
 def parse_collage_argument(c: Config, collage: str) -> str:
