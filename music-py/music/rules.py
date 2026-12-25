@@ -208,10 +208,10 @@ def _find_collection_members(
     )
 
 
-def _build_fast_search_condition(c: Config, matcher: Matcher) -> tuple[str, list[str]]:
+def _build_fast_search_condition(c: Config, matcher: Matcher, *, few_tracks: bool = False) -> tuple[str, list[str]]:
     """
     Build the SQL condition, and its arguments, that selects a superset of the matching tracks from
-    the tracks table `t`.
+    the tracks table `t`. Set `few_tracks` if the query is already restricted to specific tracks.
     """
     conditions: list[str] = []
     args: list[str] = []
@@ -236,27 +236,25 @@ def _build_fast_search_condition(c: Config, matcher: Matcher) -> tuple[str, list
         conditions.append("true")
 
     # Collages and playlists are not in the FTS index, because they change independently of their
-    # releases and tracks. Check each track against them instead of fetching all of their members, so
-    # that looking up a single track stays fast.
+    # releases and tracks.
+    #
+    # When searching all tracks, start from the members, so that a small collection does not scan the
+    # whole library. When searching a few tracks, check each one against the collection, so that a
+    # large collection is not read in full for each lookup.
     collages, playlists = _find_matching_collections(c, matcher)
-    if collages:
-        conditions.append(f"""
-            EXISTS (
-                SELECT 1 FROM collages_releases cr
-                WHERE cr.collage_name IN ({",".join(["?"] * len(collages))})
-                  AND cr.missing = false AND cr.release_id = t.release_id
-            )
-        """)
-        args.extend(collages)
-    if playlists:
-        conditions.append(f"""
-            EXISTS (
-                SELECT 1 FROM playlists_tracks pt
-                WHERE pt.playlist_name IN ({",".join(["?"] * len(playlists))})
-                  AND pt.missing = false AND pt.track_id = t.id
-            )
-        """)
-        args.extend(playlists)
+    for names, table, name_column, id_column, track_column in [
+        (collages, "collages_releases", "collage_name", "release_id", "t.release_id"),
+        (playlists, "playlists_tracks", "playlist_name", "track_id", "t.id"),
+    ]:
+        if names:
+            conditions.append(f"""
+                {track_column} IN (
+                    SELECT m.{id_column} FROM {table} m
+                    WHERE m.{name_column} IN ({",".join(["?"] * len(names))}) AND m.missing = false
+                    {f"AND m.{id_column} = {track_column}" if few_tracks else ""}
+                )
+            """)
+            args.extend(names)
 
     return f"({' OR '.join(conditions) or 'false'})", args
 
@@ -274,7 +272,7 @@ def fast_search_for_matching_tracks(
     results.
     """
     time_start = time.time()
-    condition, args = _build_fast_search_condition(c, matcher)
+    condition, args = _build_fast_search_condition(c, matcher, few_tracks=track_ids is not None)
     query = f"SELECT t.id, t.source_path FROM tracks t WHERE {condition}"
     if track_ids is not None:
         query += f" AND t.id IN ({','.join(['?'] * len(track_ids))})"
