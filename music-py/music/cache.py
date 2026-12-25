@@ -2486,30 +2486,44 @@ def get_collage_releases(c: Config, collage_name: str) -> list[Release]:
     return releases
 
 
-def list_release_ids_in_collages(c: Config, collage_names: list[str]) -> set[str]:
+def list_release_ids_in_collages(
+    c: Config,
+    collage_names: list[str],
+    *,
+    # Leave as None to list all of them.
+    release_ids: list[str] | None = None,
+) -> set[str]:
+    query = f"""
+        SELECT DISTINCT release_id
+        FROM collages_releases
+        WHERE missing = false AND collage_name IN ({",".join(["?"] * len(collage_names))})
+    """
+    args = [*collage_names]
+    if release_ids is not None:
+        query += f" AND release_id IN ({','.join(['?'] * len(release_ids))})"
+        args.extend(release_ids)
     with connect(c) as conn:
-        cursor = conn.execute(
-            f"""
-            SELECT DISTINCT release_id
-            FROM collages_releases
-            WHERE NOT missing AND collage_name IN ({",".join(["?"] * len(collage_names))})
-            """,
-            collage_names,
-        )
-        return {row["release_id"] for row in cursor}
+        return {row["release_id"] for row in conn.execute(query, args)}
 
 
-def list_track_ids_in_playlists(c: Config, playlist_names: list[str]) -> set[str]:
+def list_track_ids_in_playlists(
+    c: Config,
+    playlist_names: list[str],
+    *,
+    # Leave as None to list all of them.
+    track_ids: list[str] | None = None,
+) -> set[str]:
+    query = f"""
+        SELECT DISTINCT track_id
+        FROM playlists_tracks
+        WHERE missing = false AND playlist_name IN ({",".join(["?"] * len(playlist_names))})
+    """
+    args = [*playlist_names]
+    if track_ids is not None:
+        query += f" AND track_id IN ({','.join(['?'] * len(track_ids))})"
+        args.extend(track_ids)
     with connect(c) as conn:
-        cursor = conn.execute(
-            f"""
-            SELECT DISTINCT track_id
-            FROM playlists_tracks
-            WHERE NOT missing AND playlist_name IN ({",".join(["?"] * len(playlist_names))})
-            """,
-            playlist_names,
-        )
-        return {row["track_id"] for row in cursor}
+        return {row["track_id"] for row in conn.execute(query, args)}
 
 
 def list_artists(c: Config) -> list[str]:

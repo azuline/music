@@ -183,15 +183,29 @@ class CollectionMembers:
     track_ids: set[str]
 
 
-def _find_collection_members(c: Config, matcher: Matcher) -> CollectionMembers:
-    members = CollectionMembers(set(), set())
-    if "collage" in matcher.tags:
-        collages = [x for x in list_collages(c) if matches_pattern(matcher.pattern, x)]
-        members.release_ids = list_release_ids_in_collages(c, collages)
-    if "playlist" in matcher.tags:
-        playlists = [x for x in list_playlists(c) if matches_pattern(matcher.pattern, x)]
-        members.track_ids = list_track_ids_in_playlists(c, playlists)
-    return members
+def _find_matching_collections(c: Config, matcher: Matcher) -> tuple[list[str], list[str]]:
+    """Find the names of the collages and of the playlists that a matcher matches."""
+    collages = list_collages(c) if "collage" in matcher.tags else []
+    playlists = list_playlists(c) if "playlist" in matcher.tags else []
+    return (
+        [x for x in collages if matches_pattern(matcher.pattern, x)],
+        [x for x in playlists if matches_pattern(matcher.pattern, x)],
+    )
+
+
+def _find_collection_members(
+    c: Config,
+    matcher: Matcher,
+    *,
+    # Leave as None to find all members.
+    release_ids: list[str] | None = None,
+    track_ids: list[str] | None = None,
+) -> CollectionMembers:
+    collages, playlists = _find_matching_collections(c, matcher)
+    return CollectionMembers(
+        release_ids=list_release_ids_in_collages(c, collages, release_ids=release_ids) if collages else set(),
+        track_ids=list_track_ids_in_playlists(c, playlists, track_ids=track_ids) if playlists else set(),
+    )
 
 
 def _build_fast_search_condition(c: Config, matcher: Matcher) -> tuple[str, list[str]]:
@@ -222,12 +236,27 @@ def _build_fast_search_condition(c: Config, matcher: Matcher) -> tuple[str, list
         conditions.append("true")
 
     # Collages and playlists are not in the FTS index, because they change independently of their
-    # releases and tracks.
-    members = _find_collection_members(c, matcher)
-    for column, ids in [("t.release_id", members.release_ids), ("t.id", members.track_ids)]:
-        if ids:
-            conditions.append(f"{column} IN ({','.join(['?'] * len(ids))})")
-            args.extend(sorted(ids))
+    # releases and tracks. Check each track against them instead of fetching all of their members, so
+    # that looking up a single track stays fast.
+    collages, playlists = _find_matching_collections(c, matcher)
+    if collages:
+        conditions.append(f"""
+            EXISTS (
+                SELECT 1 FROM collages_releases cr
+                WHERE cr.collage_name IN ({",".join(["?"] * len(collages))})
+                  AND cr.missing = false AND cr.release_id = t.release_id
+            )
+        """)
+        args.extend(collages)
+    if playlists:
+        conditions.append(f"""
+            EXISTS (
+                SELECT 1 FROM playlists_tracks pt
+                WHERE pt.playlist_name IN ({",".join(["?"] * len(playlists))})
+                  AND pt.missing = false AND pt.track_id = t.id
+            )
+        """)
+        args.extend(playlists)
 
     return f"({' OR '.join(conditions) or 'false'})", args
 
@@ -928,7 +957,12 @@ def filter_track_false_positives_using_read_cache(
     tracks: list[Track],
 ) -> list[Track]:
     time_start = time.time()
-    members = _find_collection_members(c, matcher)
+    members = _find_collection_members(
+        c,
+        matcher,
+        release_ids=uniq([t.release.id for t in tracks]),
+        track_ids=[t.id for t in tracks],
+    )
     rval = []
     for t in tracks:
         for field in matcher.tags:
@@ -986,7 +1020,7 @@ def filter_release_false_positives_using_read_cache(
     include_loose_tracks: bool = True,
 ) -> list[Release]:
     time_start = time.time()
-    members = _find_collection_members(c, matcher)
+    members = _find_collection_members(c, matcher, release_ids=[r.id for r in releases])
     rval = []
     for r in releases:
         if not include_loose_tracks and r.releasetype == "loosetrack":
