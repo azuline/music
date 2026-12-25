@@ -120,18 +120,33 @@ ILLEGAL_FS_CHARS_REGEX = re.compile(r'[:\?<>\\*\|"\/]+')
 
 def find_normalized_path(path: Path) -> Path:
     """
-    Find the file whose name equals the passed in path's name after Unicode normalization. If there is
-    none, return the path with its name normalized.
+    Find the file whose name equals the passed in path's name after Unicode normalization. If there are
+    several, prefer the exact name, and then the normalized name. If there is none, return the path with
+    its name normalized.
 
     Some filesystems (ext4) treat the NFC and NFD forms of a name as two files, and MacOS programs often
     create files with NFD names, so a file is not always stored under its normalized name.
     """
+    if path.exists():
+        return path
     path = path.with_name(normalize_unicode(path.name))
     if not path.exists() and path.parent.is_dir():
         for f in path.parent.iterdir():
             if normalize_unicode(f.name) == path.name:
                 return f
     return path
+
+
+def is_adjacent_file(f: Path, source_path: Path) -> bool:
+    """
+    Whether a file (e.g. cover art) belongs to the collage/playlist file at source_path, meaning that
+    they have the same stem after Unicode normalization. If another collage/playlist file has the exact
+    stem of the file, then the file belongs to that one instead.
+    """
+    if normalize_unicode(f.stem) != normalize_unicode(source_path.stem):
+        return False
+    owner = f.with_suffix(source_path.suffix)
+    return not owner.exists() or owner.samefile(source_path)
 
 
 def sanitize_dirname(

@@ -130,9 +130,13 @@ async def handle_event(
         elif e.release:
             update_cache_for_releases(c, [e.release])
     elif e.type == "deleted":
+        # Another collage/playlist file may have the same name in a different Unicode form. If so, it
+        # takes over the name, so update before evicting.
         if e.collage:
+            update_cache_for_collages(c, [e.collage])
             update_cache_evict_nonexistent_collages(c)
         elif e.playlist:
+            update_cache_for_playlists(c, [e.playlist])
             update_cache_evict_nonexistent_playlists(c)
         elif e.release:
             update_cache_evict_nonexistent_releases(c)

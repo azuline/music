@@ -1,11 +1,13 @@
 import shutil
+import sys
 import tomllib
+import unicodedata
 from pathlib import Path
 
 import pytest
 
 from conftest import TEST_PLAYLIST_1, TEST_RELEASE_1
-from music.cache import connect, update_cache
+from music.cache import connect, get_playlist, get_playlist_tracks, list_playlists, update_cache
 from music.config import Config
 from music.playlists import (
     PlaylistModifiedDuringEditError,
@@ -259,3 +261,42 @@ def test_remove_playlist_cover_art(config: Config) -> None:
     with connect(config) as conn:
         cursor = conn.execute("SELECT cover_path FROM playlists")
         assert not cursor.fetchone()["cover_path"]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="MacOS filesystems cannot store both files")
+def test_playlists_with_names_differing_in_unicode_normalization(config: Config, source_dir: Path) -> None:
+    """Test that one of two playlists with the same normalized name is used, and that the other is left alone."""
+    playlists_dir = source_dir / "!playlists"
+    nfc, nfd = "Café", unicodedata.normalize("NFD", "Café")
+    imagepath = source_dir / "folder.png"
+    imagepath.write_text("new")
+    for name, track_id in [(nfc, "iloveloona"), (nfd, "ilovetwice")]:
+        (playlists_dir / f"{name}.toml").write_text(f'[[tracks]]\nuuid = "{track_id}"\ndescription_meta = "x"\n')
+        (playlists_dir / f"{name}.jpg").write_text(track_id)
+    ignored = {p: p.read_text() for p in playlists_dir.glob(f"{nfd}.*")}
+    update_cache(config)
+
+    # The NFC file is the one that is used, and changing it does not touch the NFD one.
+    def tracks(name: str) -> list[str]:
+        return [t.id for t in get_playlist_tracks(config, name)]
+
+    assert list_playlists(config) == [nfc, "Lala Lisa"]
+    assert tracks(nfc) == ["iloveloona"]
+    set_playlist_cover_art(config, nfc, imagepath)
+    playlist = get_playlist(config, nfc)
+    assert playlist is not None
+    assert playlist.cover_path == playlists_dir / f"{nfc}.png"
+    assert {p: p.read_text() for p in playlists_dir.glob(f"{nfd}.*")} == ignored
+    # The NFD one takes over the name once the NFC one is gone.
+    rename_playlist(config, nfc, "Thé")
+    assert {p.name for p in playlists_dir.glob("Thé.*")} == {"Thé.toml", "Thé.png"}
+    assert (playlists_dir / f"{nfd}.jpg").read_text() == "ilovetwice"
+    assert tracks("Thé") == ["iloveloona"]
+    assert tracks(nfc) == ["ilovetwice"]
+    # An exact name takes precedence, so a command can still address the ignored file.
+    (playlists_dir / f"{nfc}.toml").touch()
+    update_cache(config)
+    delete_playlist(config, nfd)
+    assert (playlists_dir / f"{nfc}.toml").is_file()
+    assert not (playlists_dir / f"{nfd}.toml").exists()
+    assert tracks(nfc) == []

@@ -59,6 +59,7 @@ from music.common import (
     ArtistMapping,
     MusicError,
     flatten,
+    is_adjacent_file,
     normalize_unicode,
     sha256_dataclass,
     uniq,
@@ -1772,7 +1773,7 @@ def update_cache_for_playlists(
             if not cached_playlist.cover_path:
                 for potential_art_file in all_files_in_dir:
                     if (
-                        normalize_unicode(potential_art_file.stem) == name
+                        is_adjacent_file(potential_art_file, Path(f.path))
                         and potential_art_file.suffix.lower().lstrip(".") in c.valid_art_exts
                     ):
                         cached_playlist.cover_path = potential_art_file.resolve()

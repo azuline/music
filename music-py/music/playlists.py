@@ -22,7 +22,7 @@ from music.cache import (
     update_cache_for_playlists,
 )
 from music.collages import DescriptionMismatchError
-from music.common import MusicExpectedError, find_normalized_path, normalize_unicode
+from music.common import MusicExpectedError, find_normalized_path, is_adjacent_file
 from music.config import Config
 from music.releases import InvalidCoverArtFileError
 from music.templates import artistsfmt
@@ -61,6 +61,8 @@ def delete_playlist(c: Config, name: str) -> None:
             raise PlaylistDoesNotExistError(f"Playlist {name} does not exist")
         send2trash(path)
     logger.info(f"Deleted playlist {name} from source directory")
+    # Another file may have the same name in a different Unicode form. If so, it takes over the name.
+    update_cache_for_playlists(c, [name], force=True)
     update_cache_evict_nonexistent_playlists(c)
 
 
@@ -73,17 +75,16 @@ def rename_playlist(c: Config, old_name: str, new_name: str) -> None:
             raise PlaylistDoesNotExistError(f"Playlist {old_name} does not exist")
         if new_path.exists():
             raise PlaylistAlreadyExistsError(f"Playlist {new_name} already exists")
+        adjacent_files = [f for f in old_path.parent.iterdir() if is_adjacent_file(f, old_path) and f.suffix != ".toml"]
         old_path.rename(new_path)
         # And also rename all files with the same stem (e.g. cover arts).
-        for old_adjacent_file in (c.music_source_dir / "!playlists").iterdir():
-            if normalize_unicode(old_adjacent_file.stem) != normalize_unicode(old_path.stem):
-                continue
+        for old_adjacent_file in adjacent_files:
             new_adjacent_file = old_adjacent_file.with_name(new_path.stem + old_adjacent_file.suffix)
             if new_adjacent_file.exists():
                 continue
             old_adjacent_file.rename(new_adjacent_file)
             logger.debug("Renaming playlist-adjacent file {old_adjacent_file} to {new_adjacent_file}")
-    update_cache_for_playlists(c, [new_name], force=True)
+    update_cache_for_playlists(c, [old_name, new_name], force=True)
     update_cache_evict_nonexistent_playlists(c)
 
 
@@ -239,7 +240,7 @@ def set_playlist_cover_art(c: Config, playlist_name: str, new_cover_art_path: Pa
     if not path.exists():
         raise PlaylistDoesNotExistError(f"Playlist {playlist_name} does not exist")
     for f in (c.music_source_dir / "!playlists").iterdir():
-        if normalize_unicode(f.stem) == normalize_unicode(playlist_name) and f.suffix[1:].lower() in c.valid_art_exts:
+        if is_adjacent_file(f, path) and f.suffix[1:].lower() in c.valid_art_exts:
             logger.debug(f"Deleting existing cover art {f.name} in playlists")
             f.unlink()
     shutil.copyfile(new_cover_art_path, path.with_suffix(suffix))
@@ -254,7 +255,7 @@ def delete_playlist_cover_art(c: Config, playlist_name: str) -> None:
         raise PlaylistDoesNotExistError(f"Playlist {playlist_name} does not exist")
     found = False
     for f in (c.music_source_dir / "!playlists").iterdir():
-        if normalize_unicode(f.stem) == normalize_unicode(playlist_name) and f.suffix[1:].lower() in c.valid_art_exts:
+        if is_adjacent_file(f, path) and f.suffix[1:].lower() in c.valid_art_exts:
             logger.debug(f"Deleting existing cover art {f.name} in playlists")
             f.unlink()
             found = True
