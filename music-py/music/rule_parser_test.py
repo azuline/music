@@ -619,6 +619,9 @@ def test_rule_parsing_collection_tags_are_match_only() -> None:
         Rule.parse("genre:x", ["collage/replace:y"])
     with pytest.raises(InvalidRuleError, match="Invalid source tag"):
         Rule.parse("genre:x", ["genre/copy:playlist"])
+    for action in ["replace:y", "matched:/replace:y"]:
+        with pytest.raises(InvalidRuleError, match="No tags to modify: collage, playlist can only be matched on"):
+            Rule.parse("collage,playlist:x", [action])
 
 
 def test_rule_parsing_defaults() -> None:

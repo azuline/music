@@ -665,6 +665,13 @@ class Action:
 
                     pattern = Pattern(needle, case_insensitive=case_insensitive)
 
+        if matcher and not tags:
+            raise RuleSyntaxError(
+                **err,
+                index=0,
+                feedback=f"No tags to modify: {', '.join(matcher.tags)} can only be matched on. Specify the tags to modify, like {{tags}}/{{kind}}:{{args}}.",
+            )
+
         # Then let's start parsing the action!
         valid_actions = [
             "replace",
