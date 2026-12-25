@@ -1105,6 +1105,21 @@ def test_find_matching_releases(config: Config) -> None:
     # Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
     results = find_releases_matching_rule(config, Matcher.parse("label:^native state$:i"))
     assert {r.id for r in results} == {"r2"}
+    # They also match child genres and aliases, like the case sensitive ones do.
+    aliased = dataclasses.replace(
+        config,
+        artist_aliases_map={"Abakus": ["Techno Man"]},
+        label_aliases_map={"Group": ["Native State"]},
+    )
+    for matcher, ids in [
+        ("genre:^electronic$", {"r1"}),
+        ("artist:^abakus$", {"r1"}),
+        ("releaseartist:^abakus$", {"r1"}),
+        ("label:^group$", {"r2"}),
+    ]:
+        assert find_releases_matching_rule(aliased, Matcher.parse(matcher)) == []
+        results = find_releases_matching_rule(aliased, Matcher.parse(f"{matcher}:i"))
+        assert {r.id for r in results} == ids
     results = find_releases_matching_rule(config, Matcher.parse("label:^native state$"))
     assert results == []
     results = find_releases_matching_rule(config, Matcher.parse("label:^$"))

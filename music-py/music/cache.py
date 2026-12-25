@@ -47,7 +47,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import tomli_w
 import uuid6
@@ -2614,6 +2614,27 @@ def label_exists(c: Config, label: str) -> bool:
             args,
         )
         return bool(cursor.fetchone()[0])
+
+
+def list_case_variants(c: Config, entity: Literal["artist", "genre", "label"], name: str) -> list[str]:
+    """
+    List the artists, genres, or labels whose name equals the passed in name when ignoring case. This
+    includes the main names of aliases and parent genres, which may not be tagged on any release.
+    """
+    query, names = {
+        "artist": (
+            "SELECT artist FROM releases_artists UNION SELECT artist FROM tracks_artists",
+            set(c.artist_aliases_map),
+        ),
+        "genre": (
+            "SELECT genre FROM releases_genres UNION SELECT genre FROM releases_secondary_genres",
+            set(TRANSITIVE_CHILD_GENRES),
+        ),
+        "label": ("SELECT DISTINCT label FROM releases_labels", set(c.label_aliases_map)),
+    }[entity]
+    with connect(c) as conn:
+        names.update(row[0] for row in conn.execute(query))
+    return sorted(x for x in names if x.lower() == name.lower())
 
 
 def _split(xs: str) -> list[str]:

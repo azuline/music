@@ -43,6 +43,7 @@ from music.common import (
     MusicExpectedError,
     sanitize_dirname,
     sanitize_filename,
+    uniq,
 )
 from music.config import Config
 from music.rule_parser import ALL_TAGS, RELEASE_TAGS, Action, Matcher
@@ -54,7 +55,7 @@ from music.rules import (
     filter_release_false_positives_using_read_cache,
 )
 from music.templates import artistsfmt, evaluate_release_template, evaluate_track_template
-from music.tracks import find_tracks_matching_rule
+from music.tracks import expand_case_insensitive_matcher, find_tracks_matching_rule
 
 logger = logging.getLogger(__name__)
 
@@ -697,6 +698,15 @@ def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tr
                 release_type_filter=matcher.pattern.needle,
                 include_loose_tracks=include_loose_tracks,
             )
+
+    exact_matchers = expand_case_insensitive_matcher(c, matcher)
+    if exact_matchers is not None:
+        found = [
+            r.id
+            for m in exact_matchers
+            for r in find_releases_matching_rule(c, m, include_loose_tracks=include_loose_tracks)
+        ]
+        return list_releases(c, uniq(found), include_loose_tracks=include_loose_tracks)
 
     release_ids = [
         x.id for x in fast_search_for_matching_releases(c, matcher, include_loose_tracks=include_loose_tracks)
