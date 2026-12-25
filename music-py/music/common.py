@@ -231,12 +231,12 @@ def initialize_logging(logger_name: str | None = None, output: Literal["stderr",
     logger = logging.getLogger(logger_name)
 
     # appdirs by default has Unix log to $XDG_CACHE_HOME, but I'd rather write logs to $XDG_STATE_HOME.
-    log_home = Path(appdirs.user_state_dir("rose"))
+    log_home = Path(appdirs.user_state_dir("music"))
     if appdirs.system == "darwin":
-        log_home = Path(appdirs.user_log_dir("rose"))
+        log_home = Path(appdirs.user_log_dir("music"))
 
     log_home.mkdir(parents=True, exist_ok=True)
-    log_file = log_home / "rose.log"
+    log_file = log_home / "music.log"
 
     # Useful for debugging problems with the virtual FS, since pytest doesn't capture that debug logging
     # output.

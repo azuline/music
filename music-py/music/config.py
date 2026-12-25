@@ -30,11 +30,11 @@ from music.templates import (
     PathTemplateTriad,
 )
 
-XDG_CONFIG_MUSIC = Path(appdirs.user_config_dir("rose"))
+XDG_CONFIG_MUSIC = Path(appdirs.user_config_dir("music"))
 XDG_CONFIG_MUSIC.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = XDG_CONFIG_MUSIC / "config.toml"
 
-XDG_CACHE_MUSIC = Path(appdirs.user_cache_dir("rose"))
+XDG_CACHE_MUSIC = Path(appdirs.user_cache_dir("music"))
 XDG_CACHE_MUSIC.mkdir(parents=True, exist_ok=True)
 
 logger = logging.getLogger(__name__)

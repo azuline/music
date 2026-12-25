@@ -1,4 +1,7 @@
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -435,6 +438,43 @@ def test_config_views_validation(tmp_path: Path, caplog: pytest.LogCaptureFixtur
     assert "vfs.views[1].path_templates.release" in caplog.text
 
 
+def test_config_default_paths(tmp_path: Path) -> None:
+    """The config, cache, and log files default to per-user `music` directories."""
+    if sys.platform == "darwin":
+        config_home = tmp_path / "Library" / "Preferences" / "music"
+        cache_home = tmp_path / "Library" / "Caches" / "music"
+        log_home = tmp_path / "Library" / "Logs" / "music"
+    else:
+        config_home = tmp_path / "config" / "music"
+        cache_home = tmp_path / "cache" / "music"
+        log_home = tmp_path / "state" / "music"
+    config_home.mkdir(parents=True)
+    (config_home / "config.toml").write_text('music_source_dir = "~/.music-src"\nvfs.mount_dir = "~/music"\n')
+
+    # The defaults are resolved from the environment at import, so observe them from a fresh process.
+    script = """
+import logging
+from music.common import initialize_logging
+from music.config import Config
+initialize_logging(output="file")
+logging.getLogger().warning("hello")
+print(Config.parse().cache_dir)
+"""
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        # Coverage loads pytest into the child process, which otherwise turns the log handlers off.
+        "LOG_TEST": "1",
+    }
+    out = subprocess.run([sys.executable, "-c", script], env=env, check=True, capture_output=True, text=True)
+    assert out.stdout.strip() == str(cache_home)
+    assert cache_home.is_dir()
+    assert "hello" in (log_home / "music.log").read_text()
+
+
 def test_config_not_found() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         path = Path(tmpdir) / "config.toml"
@@ -482,7 +522,7 @@ def test_config_value_validation() -> None:
         with pytest.raises(InvalidConfigValueError) as excinfo:
             Config.parse(config_path_override=path)
         assert str(excinfo.value) == f"Invalid value for cache_dir in configuration file ({path}): must be a path"
-        config += '\ncache_dir = "~/.cache/rose"'
+        config += '\ncache_dir = "~/.cache/music"'
 
         # max_proc
         write(config + '\nmax_proc = "lalala"')

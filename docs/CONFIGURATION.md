@@ -2,8 +2,8 @@
 
 This project is configured with a TOML file.
 
-By default, the configuration file is located at `${XDG_CONFIG_HOME:-$HOME/.config}/rose/config.toml`
-on Linux and `~/Library/Preferences/rose/config.toml` on MacOS. Pass the `--config/-c` flag to load
+By default, the configuration file is located at `${XDG_CONFIG_HOME:-$HOME/.config}/music/config.toml`
+on Linux and `~/Library/Preferences/music/config.toml` on MacOS. Pass the `--config/-c` flag to load
 a configuration file from a different location.
 
 The configuration options, with examples, are:
@@ -167,9 +167,9 @@ max_filename_bytes = 180
 ignore_release_directories = [ ".stversions" ]
 
 # The directory to write the cache to. Defaults to:
-# - Linux: `${XDG_CACHE_HOME:-$HOME/.cache}/rose`
-# - MacOS: `~/Library/Caches/rose`
-cache_dir = "~/.cache/rose"
+# - Linux: `${XDG_CACHE_HOME:-$HOME/.cache}/music`
+# - MacOS: `~/Library/Caches/music`
+cache_dir = "~/.cache/music"
 
 # Maximum number of processes to run in parallel. Defaults to $(nproc)/2.
 #
@@ -242,12 +242,12 @@ enable it:
 
 ```bash
 # Bash
-$ music config generate-completion bash > ~/.config/rose/completion.bash
-$ echo ". ~/.config/rose/completion.bash" >> ~/.bashrc
+$ music config generate-completion bash > ~/.config/music/completion.bash
+$ echo ". ~/.config/music/completion.bash" >> ~/.bashrc
 
 # Zsh
-$ music config generate-completion zsh > ~/.config/rose/completion.zsh
-$ echo ". ~/.config/rose/completion.zsh" >> ~/.zshrc
+$ music config generate-completion zsh > ~/.config/music/completion.zsh
+$ echo ". ~/.config/music/completion.zsh" >> ~/.zshrc
 
 # Fish
 $ music config generate-completion fish > ~/.config/fish/completions/music.fish
