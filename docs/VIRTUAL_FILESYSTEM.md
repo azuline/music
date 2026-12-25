@@ -22,8 +22,8 @@ filesystem. The filesystem stays mounted: files that are open and writes that ar
 continue, and the new views, path templates, whitelists, and blacklists are served from the next
 request on. Paths that the new configuration no longer serves disappear.
 
-`music fs reload` fails without changing the mounted filesystem if the configuration file is
-invalid. The reload happens in the background of the mounted process; if a change to the
+`music fs reload` fails if the configuration file is invalid or `music_source_dir` is not a
+directory. The mounted filesystem then keeps its current configuration. The reload happens in the background of the mounted process; if a change to the
 configuration invalidates the read cache, the directories fill in again as the cache rebuilds.
 
 Sending the `SIGUSR2` signal to the mounted process does the same as `music fs reload`.

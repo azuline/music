@@ -23,6 +23,7 @@ from music import (
     Config,
     Matcher,
     MetadataMutationPlan,
+    MusicExpectedError,
     Rule,
     UnsupportedFiletypeError,
     VirtualViewEntity,
@@ -290,10 +291,17 @@ def mount(ctx: Context, foreground: bool) -> None:
 @click.pass_obj
 def reload(ctx: Context) -> None:
     """Reload the configuration of the mounted virtual filesystem, without remounting it."""
-    from music_vfs import reload_virtualfs
+    from music_vfs import reload_virtualfs, validate_virtualfs_config
 
-    # Fail here, in front of the user, instead of in the logs of the mounted process.
-    ctx.config.validate_path_templates_expensive()
+    try:
+        # Fail here, in front of the user, instead of in the logs of the mounted process.
+        validate_virtualfs_config(ctx.config)
+    except MusicExpectedError:
+        # Starting this command with the changed configuration may have invalidated the cache.
+        # Signal the mounted processes anyways: they reject the configuration as we did, keep
+        # their current one, and restore the cache.
+        reload_virtualfs(ctx.config)
+        raise
 
     pids = reload_virtualfs(ctx.config)
     if not pids:

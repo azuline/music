@@ -64,6 +64,7 @@ from music import (
     SUPPORTED_AUDIO_EXTENSIONS,
     AudioTags,
     Config,
+    InvalidConfigValueError,
     Matcher,
     MusicError,
     PathContext,
@@ -1898,6 +1899,13 @@ def mount_virtualfs(
         llfuse.close()
 
 
+def validate_virtualfs_config(c: Config) -> None:
+    """Raise if the virtual filesystem cannot serve this configuration."""
+    c.validate_path_templates_expensive()
+    if not c.music_source_dir.is_dir():
+        raise InvalidConfigValueError(f"Invalid value for music_source_dir: {c.music_source_dir} is not a directory")
+
+
 def _reload_on_signal(fs: VirtualFS, reload_config: Callable[[], Config]) -> None:  # pragma: no cover
     """Wait for reload signals forever, applying the reloaded configuration to `fs` on each one."""
     while True:
@@ -1905,10 +1913,12 @@ def _reload_on_signal(fs: VirtualFS, reload_config: Callable[[], Config]) -> Non
         logger.info("Received reload signal: reloading the configuration of the virtual filesystem")
         try:
             new = reload_config()
-            new.validate_path_templates_expensive()
+            validate_virtualfs_config(new)
         except Exception:
             logger.exception("Failed to reload the configuration: the virtual filesystem keeps its current one")
-            continue
+            # The command that signalled us has parsed the rejected configuration, which may have
+            # invalidated the cache. Applying the current configuration again restores the cache.
+            new = fs.config
         try:
             _apply_reloaded_config(fs, new)
         except Exception:
@@ -1932,13 +1942,15 @@ def _apply_reloaded_config(fs: VirtualFS, new: Config) -> None:  # pragma: no co
     if new.max_proc != old.max_proc:
         logger.warning("Ignoring the new max_proc for serving requests: the worker count is fixed at mount")
 
-    # The cache is derived from the configuration: drop it if the new configuration invalidates it.
-    maybe_invalidate_cache_database(new)
     with llfuse.lock:
+        # The cache is derived from the configuration: drop it if the new configuration invalidates
+        # it. This recreates the database, so it happens under the lock, where no request reads it.
+        maybe_invalidate_cache_database(new)
         fs.reload(new)
         stale_entries = fs.inodes.list_entries()
     # The kernel caches the directory entries that it has looked up. Drop them, so that paths which
-    # the new configuration no longer serves disappear now and not when the kernel's cache expires.
+    # the new configuration no longer serves disappear shortly after the swap (the kernel processes
+    # the invalidation asynchronously) and not when the kernel's cache expires.
     # We do this outside of the lock, as the kernel may block us on a request that it is waiting on.
     for parent_inode, name in stale_entries:
         with contextlib.suppress(OSError):

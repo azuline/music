@@ -308,6 +308,7 @@ def test_fs_reload(config_path: Path, isolated_dir: Path) -> None:
 
     mount_dir = isolated_dir / "mount"
     cmd = [sys.executable, "-m", "music_cli", "--config", str(config_path)]
+    base_config = config_path.read_text()
     # Without a mounted virtual filesystem, there is nothing to reload.
     assert subprocess.run([*cmd, "fs", "reload"], capture_output=True).returncode == 1
 
@@ -324,13 +325,28 @@ def test_fs_reload(config_path: Path, isolated_dir: Path) -> None:
         with tracks[0].open("rb") as fp:
             head = fp.read(64)
 
-            base_config = config_path.read_text()
             # A broken configuration fails in the command, and the mount keeps its configuration.
             config_path.write_text(base_config + "vfs.views = 3")
             res = subprocess.run([*cmd, "fs", "reload"], capture_output=True, text=True)
             assert res.returncode == 1
             assert "InvalidConfigValueError" in res.stdout
             assert (mount_dir / "1. Releases").is_dir()
+
+            # So does a configuration that the mount cannot serve. These two also invalidate the
+            # cache, which the mount restores as it keeps its configuration.
+            for broken, error in [
+                ('cover_art_stems = ["art"]\npath_templates.default.release = "{{ title"\n', "Invalid path template"),
+                ('music_source_dir = "/nonexistent"\n#', "not a directory"),
+            ]:
+                config_path.write_text(broken + base_config)
+                res = subprocess.run([*cmd, "fs", "reload"], capture_output=True, text=True)
+                assert res.returncode == 1
+                assert error in res.stdout
+                for _ in retry_for_sec(10):
+                    if len(list((mount_dir / "1. Releases").glob("*I Love*"))) == 3:
+                        break
+                else:
+                    raise AssertionError("timed out waiting for the vfs to restore the cache")
 
             # Replace the default views with two custom ones and hide an artist.
             config_path.write_text(
@@ -354,10 +370,15 @@ entity = "artist"
                     break
             else:
                 raise AssertionError("timed out waiting for vfs to reload its configuration")
-            # The paths of the old configuration are gone, including the ones the kernel had cached.
-            assert not (mount_dir / "1. Releases").exists()
-            assert not tracks[0].exists()
-            assert not (mount_dir / "2. Artists" / "BLACKPINK").exists()
+            # The paths of the old configuration go away, including the ones the kernel had cached.
+            # The kernel drops its cached entries asynchronously, shortly after the swap. Without
+            # the invalidation they would linger for the entry timeout, which is longer than we wait.
+            stale = [mount_dir / "1. Releases", tracks[0], mount_dir / "2. Artists" / "BLACKPINK"]
+            for _ in retry_for_sec(10):
+                if not any(p.exists() for p in stale):
+                    break
+            else:
+                raise AssertionError("timed out waiting for the paths of the old configuration to disappear")
             # And the new configuration is served.
             assert sorted(p.name for p in (mount_dir / "Albums").iterdir()) == [
                 "!All Tracks",
@@ -375,12 +396,12 @@ entity = "artist"
         config_path.write_text(base_config)
         subprocess.run([*cmd, "fs", "reload"], check=True)
         for _ in retry_for_sec(10):
-            if tracks[0].exists():
+            if tracks[0].exists() and not (mount_dir / "Albums").exists():
                 break
         else:
             raise AssertionError("timed out waiting for vfs to reload its configuration")
-        assert not (mount_dir / "Albums").exists()
     finally:
+        config_path.write_text(base_config)
         subprocess.run([*cmd, "fs", "unmount"], check=True)
     for _ in retry_for_sec(10):
         if not list(mount_dir.iterdir()):

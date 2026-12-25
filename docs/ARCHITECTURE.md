@@ -97,7 +97,8 @@ reload` sends `SIGUSR2` to every live record.
 
 The mounted process blocks `SIGUSR2` in all threads and consumes it in a dedicated thread. That
 thread parses and validates the configuration file, and on failure keeps the current configuration.
-It then swaps the configuration in `VirtualFS` while holding the `llfuse` global lock. Every FUSE
+It then invalidates the read cache if needed and swaps the configuration in `VirtualFS`, both while
+holding the `llfuse` global lock. Every FUSE
 request handler runs under that lock, so the swap happens between two requests. The swap rebuilds
 everything derived from the configuration (virtual names, whitelists and blacklists, attribute
 caches) and keeps inodes, open file handles, and ghost files, so operations that span several
