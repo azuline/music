@@ -1460,6 +1460,8 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         #
         # Map of file handle -> (parent inode, child name, child attributes).
         self.readdir_cache: dict[int, list[tuple[int, bytes, llfuse.EntryAttributes]]] = {}
+        # Directory handles that were opened under a configuration that has since been reloaded.
+        self.outdated_dirhandles: set[int] = set()
         # Ghost Files: We pretend some files exist in the filesystem, despite them not actually
         # existing. We do this in order to be compatible with the expectations that tools have for
         # filesystems.
@@ -1498,6 +1500,10 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         self.config = config
         self.music.reload(config)
         self.reset_getattr_caches()
+        # The open directory handles keep the listings that they were opened with, but those are
+        # listings of the old configuration: reading them must not put their entries back into the
+        # caches that we just reset.
+        self.outdated_dirhandles = set(self.readdir_cache)
 
     def reset_getattr_caches(self) -> None:
         # When a write happens, clear these caches. These caches are very short-lived and intended
@@ -1613,6 +1619,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         return fh
 
     def releasedir(self, fh: int) -> None:
+        self.outdated_dirhandles.discard(fh)
         with contextlib.suppress(KeyError):
             del self.readdir_cache[fh]
 
@@ -1626,9 +1633,11 @@ class VirtualFS(llfuse.Operations):  # type: ignore
             entries = self.readdir_cache[fd]
         except KeyError:
             return
+        seed_caches = fd not in self.outdated_dirhandles
         for i, (parent_inode, name, entry) in enumerate(entries[offset:]):
-            self.getattr_cache[entry.st_ino] = entry
-            self.lookup_cache[(parent_inode, name)] = entry
+            if seed_caches:
+                self.getattr_cache[entry.st_ino] = entry
+                self.lookup_cache[(parent_inode, name)] = entry
             yield name, entry, i + offset + 1
             logger.debug(f"FUSE: Yielded entry {i + offset=} in readdir of {fd=}")
 
