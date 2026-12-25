@@ -131,7 +131,7 @@ your edits are not discarded. The submitted TOML is saved to
 the edit:
 
 ```bash
-$ music releases edit --resume ~/.cache/rose/failed-release-edit.018b4ff1-acdf-7ff1-bcd6-67757aea0fed.toml 018b4ff1-acdf-7ff1-bcd6-67757aea0fed
+$ music releases edit --resume ~/.cache/music/failed-release-edit.018b4ff1-acdf-7ff1-bcd6-67757aea0fed.toml 018b4ff1-acdf-7ff1-bcd6-67757aea0fed
 ```
 
 The `--resume/-r` flag reopens the saved file in your `$EDITOR` instead of the release's current

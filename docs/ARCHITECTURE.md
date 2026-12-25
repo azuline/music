@@ -177,7 +177,7 @@ or more releases need to be updated.
 # Logging
 
 Logs are written to stderr. Logs are also written to disk: to
-`${XDG_STATE_HOME:-$HOME/.local/state}/rose/rose.log` on Linux and `~/Library/Logs/rose/rose.log` on
+`${XDG_STATE_HOME:-$HOME/.local/state}/music/music.log` on Linux and `~/Library/Logs/music/music.log` on
 MacOS. The log file rotates once it reaches 20MB. The previous 10 rotations are kept; all older
 rotations are deleted.
 

@@ -89,7 +89,7 @@ Commands:
 
 Great! Next, we'll (1) write a configuration file, (2) mount the virtual filesystem, and (3) play music!
 
-1. A configuration file is required. On Linux, it is located at `$XDG_CONFIG_HOME/rose/config.toml`, which is typically `~/.config/rose/config.toml`. On MacOS, it is located at `~/Library/Preferences/rose/config.toml`.
+1. A configuration file is required. On Linux, it is located at `$XDG_CONFIG_HOME/music/config.toml`, which is typically `~/.config/music/config.toml`. On MacOS, it is located at `~/Library/Preferences/music/config.toml`.
 
    Only two configuration options are required:
 
