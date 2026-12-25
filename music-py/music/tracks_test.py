@@ -46,6 +46,14 @@ def test_find_matching_tracks(config: Config) -> None:
     for matcher in ["releaseartist:^Techno Man$", "releaseartist:Techno Man"]:
         results = find_tracks_matching_rule(config, Matcher.parse(matcher), track_ids=["t2", "t3"])
         assert {r.id for r in results} == {"t2"}
+    # Limiting the search does not find more: other matchers do not match aliases.
+    aliased = dataclasses.replace(
+        config,
+        artist_aliases_map={"Abakus": ["Techno Man"]},
+        artist_aliases_parents_map={"Techno Man": ["Abakus"]},
+    )
+    for track_ids in [None, ["t1", "t2"]]:
+        assert find_tracks_matching_rule(aliased, Matcher.parse("artist:Abak"), track_ids=track_ids) == []
     # Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
     results = find_tracks_matching_rule(config, Matcher.parse("label:^native state$:i"))
     assert {r.id for r in results} == {"t3"}
