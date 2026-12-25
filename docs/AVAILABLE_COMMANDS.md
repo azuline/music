@@ -1,30 +1,28 @@
 # Available Commands
 
-This document enumerates the commands available in Music's CLI.
+This document lists the commands of the `music` command line interface.
 
-First, a quick note on the structure: Music primarily organizes commands by the
-resource they effect. Most commands are of the structure `music {resource} {action}`.
+Commands are grouped by the resource that they act on, so most commands have the form
+`music {resource} {action}`. Run any command with `--help` to see its arguments and options.
 
 - fs/ _(see [Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md))_
   - `fs mount`: Mount the virtual filesystem onto the configured `$vfs_mount_dir`.
   - `fs unmount`: Unmount the virtual filesystem by invoking `umount`.
 - cache/ _(see [Maintaining the Cache](./CACHE_MAINTENANCE.md))_
-  - `cache update`: Scan the source directory and update the read cache with any new metadata
-    changes.
-  - `cache watch`: Start a watcher that will trigger `cache update` for any files and directories
-    that have been modified.
+  - `cache update`: Scan the source directory and update the read cache with any changes.
+  - `cache watch`: Start a watcher that updates the read cache whenever a file or directory in the
+    source directory changes.
   - `cache unwatch`: Kill the running cache watcher process.
-- config/ _(See [Configuration](./CONFIGURATION.md))_
-  - `config generate-completion`: Print a shell completion script for Music to stdout.
+- config/ _(see [Configuration](./CONFIGURATION.md))_
+  - `config generate-completion`: Print a shell completion script to stdout.
   - `config preview-templates`: Preview your configured path templates with sample data.
 - releases/ _(see [Managing Releases](./RELEASES.md))_
   - `releases print`: Print a single release's metadata in JSON.
-  - `releases print-all`: Print all releases' metadata in JSON, with an optional matcher rule to
-    filter out releases.
+  - `releases print-all`: Print all releases' metadata in JSON, optionally filtered by a matcher.
   - `releases edit`: Edit a release's metadata as a text file in your `$EDITOR`, or
     non-interactively with `--print` and `--apply`.
-  - `releases toggle-new`: Toggle the "new"-ness of a release.
-  - `releases toggle-favorite`: Toggle the "favorite" status of a release.
+  - `releases toggle-new`: Toggle whether a release is flagged as "new".
+  - `releases toggle-favorite`: Toggle whether a release is a favorite.
   - `releases set-rating`: Set a release's rating (1-100), or clear it with `--clear`.
   - `releases delete`: Remove a release from the library and move its source files to the trash bin.
   - `releases set-cover`: Set the cover art for a release. Replaces any existing cover art.
@@ -37,8 +35,7 @@ resource they effect. Most commands are of the structure `music {resource} {acti
     `--update-references` repoints playlists at the new track.
 - tracks/
   - `tracks print`: Print a single track's metadata in JSON.
-  - `tracks print-all`: Print all tracks' metadata in JSON, with an optional matcher rule to filter
-    out tracks.
+  - `tracks print-all`: Print all tracks' metadata in JSON, optionally filtered by a matcher.
   - `tracks run-rule`: Run one or more metadata actions on a track.
 - collages/ _(see [Managing Playlists & Collages](./PLAYLISTS_COLLAGES.md))_
   - `collages print`: Print a single collage's metadata in JSON.
@@ -75,7 +72,7 @@ resource they effect. Most commands are of the structure `music {resource} {acti
   - `descriptors print`: Print a single descriptor's metadata and releases in JSON.
   - `descriptors print-all`: Print all descriptors' metadata and releases in JSON.
 - rules/ _(see [Improving Your Music Metadata](./METADATA_TOOLS.md))_
-  - `rules run`: Run an ad hoc rule in the command line interface. You can also easily test rules
-    with the `--dry-run` flag.
+  - `rules run`: Run an ad hoc rule on the entire library. Preview its changes with the `--dry-run`
+    flag.
   - `rules run-stored`: Run the rules stored in the configuration file.
 - `version`: Print the installed version.

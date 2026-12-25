@@ -1,28 +1,27 @@
 # Configuration
 
-Music is configured by a TOML file.
+This project is configured with a TOML file.
 
-The configuration, by default, is located at `${XDG_CONFIG_HOME:-$HOME/.config}/rose/config.toml` on
-Linux and `~/Library/Preferences/rose/config.toml` on MacOS. The `--config/-c` flag can be specified
-to load a configuration file from a different location.
+By default, the configuration file is located at `${XDG_CONFIG_HOME:-$HOME/.config}/rose/config.toml`
+on Linux and `~/Library/Preferences/rose/config.toml` on MacOS. Pass the `--config/-c` flag to load
+a configuration file from a different location.
 
-The configuration parameters, with examples, are:
+The configuration options, with examples, are:
 
 ```toml
 # =======================
 # === Required values ===
 # =======================
 
-# The directory containing the music to manage. Music has strong expectations
-# towards the organization of this directory.
+# The directory containing the music to manage. This directory must be
+# organized in a specific way.
 #
-# All releases must be immediate child directories of the music_source_dir. And
-# Music expects that all tracks belong to a "release" (meaning an album, single,
-# EP, etc.). Therefore, loose audio files at the top-level of the source
-# directory will be ignored.
+# All releases must be immediate child directories of the music_source_dir.
+# Every track must belong to a "release" (meaning an album, single, EP, etc.).
+# Loose audio files at the top level of the source directory are ignored.
 #
-# Music also writes collages and playlists to this directory, as `!collages` and
-# `!playlists` subdirectories.
+# Collages and playlists are also stored in this directory, in the `!collages`
+# and `!playlists` subdirectories.
 music_source_dir = "~/.music-source"
 
 # The directory to mount the virtual filesystem on.
@@ -33,22 +32,22 @@ vfs.mount_dir = "~/music"
 # =======================
 
 # If true, the `music releases reflush` command renames the directories and
-# files in the source directory based on their tags. Music never renames source
-# files at any other time; the cache update does not move anything. This
+# files in the source directory based on their tags. Source files are never
+# renamed at any other time; the cache update does not move anything. This
 # option only sets the command's default: pass `--rename` or `--no-rename` to
 # override it for one run.
 #
-# The source files will be renamed per the # `path_templates.source.release`
-# and `path_templates.source.track` configuration options.
+# The source files are renamed per the `path_templates.source.release` and
+# `path_templates.source.track` configuration options.
 #
-# This option false by default.
+# This option is false by default.
 rename_source_files = false
 
-# If true, Music appends the (transitive) parent genres of a release's genres to
-# the genre and secondary genre tags that it writes to audio files. This lets
-# other music software see the parent genres. The parent genres are written
-# after a `\\PARENTS:\\` marker, e.g. `Deep House\\PARENTS:\\Dance;Electronic;Electronic Dance Music;House`.
-# Music strips them back out when reading tags, so they never become genres of
+# If true, the (transitive) parent genres of a release's genres are appended to
+# the genre and secondary genre tags written to audio files. This lets other
+# music software see the parent genres. The parent genres are written after a
+# `\\PARENTS:\\` marker, e.g. `Deep House\\PARENTS:\\Dance;Electronic;Electronic Dance Music;House`.
+# They are stripped back out when tags are read, so they never become genres of
 # the release. See TAGGING_CONVENTIONS.md for more details.
 #
 # This option is false by default.
@@ -56,13 +55,10 @@ write_parent_genres = false
 
 # Artist aliases: Grouping multiple names for the same artist together.
 #
-# Artists will sometimes release under multiple names. This is fine, but
-# wouldn't it be nice if all releases by an artist, regardless of whichever
-# alias was used, appeared in a single spot?
-#
-# That's what this configuration option enables. This configuration option
-# makes the releases of "aliased" artists also appear under the main artist in
-# the Artists browsing view.
+# Artists sometimes release under multiple names. This option makes the
+# releases of "aliased" artists also appear under the main artist in the
+# Artists view, so that all releases by an artist appear in a single spot,
+# regardless of the name they were released under.
 #
 # Relationships are followed transitively. This means that if A is an alias of
 # B, and B is an alias of C, then A will appear under C.
@@ -74,9 +70,8 @@ artist_aliases = [
 # Label aliases: Grouping multiple names for the same label together.
 #
 # This mirrors `artist_aliases`, but for record labels. Labels are sometimes
-# renamed or run sublabels; this configuration option makes the releases of
-# "aliased" labels also appear under the main label in the Labels browsing
-# view.
+# renamed or run sublabels. This option makes the releases of "aliased" labels
+# also appear under the main label in the Labels view.
 #
 # Relationships are followed transitively. This means that if A is an alias of
 # B, and B is an alias of C, then A will appear under C.
@@ -87,67 +82,66 @@ label_aliases = [
 
 # Artists, genres, descriptors, and labels to show in their respective
 # top-level virtual filesystem directories. By default, all artists, genres,
-# and labels are shown. However, if this configuration parameter is specified,
-# the list can be restricted to a specific few values. This is useful if you
-# only care about a few specific genres and labels.
+# descriptors, and labels are shown. If one of these options is set, only the
+# listed values are shown. This is useful if you only care about a few specific
+# genres or labels.
 vfs.artists_whitelist = [ "xxx", "yyy" ]
 vfs.genres_whitelist = [ "xxx", "yyy" ]
 vfs.descriptors_whitelist = [ "xxx", "yyy" ]
 vfs.labels_whitelist = [ "xxx", "yyy" ]
-# Artists, genres, descriptors, and labels to hide from the virtual filesystem
-# navigation. These options remove specific entities from their respective
+# Artists, genres, descriptors, and labels to hide from their respective
 # top-level virtual filesystem directories. This is useful if there are a few
-# values you don't find useful, e.g. a random featuring artist or one super
+# values that you do not want to see, e.g. a one-off featured artist or a very
 # niche genre.
 #
-# These options are mutually exclusive with the *_whitelist options; if
-# both are specified for a given entity type, the configuration will not
-# validate.
+# These options are mutually exclusive with the *_whitelist options: setting
+# both for the same kind of entity is a configuration error.
 vfs.artists_blacklist = [ "xxx" ]
 vfs.genres_blacklist = [ "xxx" ]
 vfs.descriptors_blacklist = [ "xxx" ]
 vfs.labels_blacklist = [ "xxx" ]
 
-# Whether to hide the genres, descriptors, and labels from new releases from
-# being returned in when listing genres/descriptors/labels. This is useful new
-# releases are improperly tagged, as those tags tend to be very incorrect by
-# default.
+# Whether to hide the genres, descriptors, and labels that only appear on
+# "new" releases from the Genres, Descriptors, and Labels views. This is useful
+# if you fix the tags of new releases before unflagging them, as the tags of a
+# freshly added release tend to be wrong.
+#
+# These options are false by default.
 vfs.hide_genres_with_only_new_releases = true
 vfs.hide_descriptors_with_only_new_releases = true
 vfs.hide_labels_with_only_new_releases = true
 
-# When Music scans a release directory, it looks for cover art that matches:
+# A file in a release directory is treated as the release's cover art if its
+# filename has both:
 #
-# 1. A supported file "stem" (the filename excluding the extension).
-# 2. A supported file "extension" (the file type basically).
+# 1. A supported "stem" (the filename excluding the extension).
+# 2. A supported "extension" (the file type).
 #
-# And when Music scans the playlists directory, it looks for art files that
-# match a supported file extension (but not the name, as the name should match
-# the playlist name).
+# A file in the playlists directory is treated as a playlist's cover art if it
+# has a supported extension and its stem is the name of the playlist.
 #
-# By default, Music matches the stems "folder", "cover", "art", and "front"; and
-# the extensions "jpg", "jpeg", and "png". Comparisons are case insensitive,
-# meaning Music will also match FOLDER.PNG.
+# By default, the supported stems are "folder", "cover", "art", and "front",
+# and the supported extensions are "jpg", "jpeg", and "png". Comparisons are
+# case insensitive, so FOLDER.PNG also matches.
 #
-# If you wish to recognize additional file stems and/or extensions, you can set
-# the below two variables.
+# Set the two options below to recognize other stems and extensions.
 cover_art_stems = [ "folder", "cover", "art", "front" ]
 valid_art_exts = [ "jpg", "jpeg", "png" ]
 
-# Maximum number of bytes allowed in a filename. This should be set in
-# accordance with your host filesystem's limitations. This does not apply to
-# the virtual filesystem, as it does not have a limit.
+# Maximum number of bytes allowed in a filename. Set this according to the
+# limits of the filesystem that holds your source directory. Defaults to 180.
+#
+# Names in the source directory are truncated to this length when they are
+# renamed. The release and track names in the virtual filesystem are not
+# truncated.
 max_filename_bytes = 180
 
-# You may have some directories in your music source directory that should not
-# be treated like releases. You can make Music ignore them by adding the
-# directory names to this configuration variable. For example, if you use
-# Syncthing versioning, the `.stversions` directory will contain music files,
-# but Music should not scan them.
+# Directories in the music source directory that should not be treated as
+# releases. For example, if you use Syncthing versioning, the `.stversions`
+# directory contains music files that should not be scanned.
 #
-# By default, `!collages` and # `!playlists` are ignored. You do not need to
-# add them to your ignore list: they will be ignored regardless of this
-# configuration variable.
+# The `!collages` and `!playlists` directories are always ignored. You do not
+# need to add them to this list.
 ignore_release_directories = [ ".stversions" ]
 
 # The directory to write the cache to. Defaults to:
@@ -155,11 +149,10 @@ ignore_release_directories = [ ".stversions" ]
 # - MacOS: `~/Library/Caches/rose`
 cache_dir = "~/.cache/rose"
 
-# Maximum parallel processes that Music can spawn. Defaults to # $(nproc)/2.
+# Maximum number of processes to run in parallel. Defaults to $(nproc)/2.
 #
-# Music uses this value to limit the max parallelization of read cache updates
-# and the number of works that the virtual filesystem can spin up to handle a
-# request.
+# This limits the parallelism of read cache updates and the number of workers
+# that the virtual filesystem starts to handle requests.
 max_proc = 4
 
 # The templates used to format the release directory names and track filenames
@@ -178,8 +171,8 @@ default.track = """
 {% if trackartists.guest %}(feat. {{ trackartists.guest | artistsarrayfmt }}){% endif %}
 """
 
-# Stored metadata rules to be repeatedly ran in the future. See
-# METADATA_TOOLS.md for more details.
+# Stored metadata rules, which are run by the `music rules run-stored` command.
+# See METADATA_TOOLS.md for more details.
 [[stored_metadata_rules]]
 matcher = "genre:^Kpop$"
 actions = ["replace:K-Pop"]
@@ -187,14 +180,13 @@ actions = ["replace:K-Pop"]
 
 # Reloading
 
-After changing the configuration file, you may need to restart the active Music processes. If you
-have a running Virtual Filesystem or Cache Watcher, they will not use the new configuration file
-until they are restarted.
+The configuration file is read when a command starts. A running virtual filesystem or cache watcher
+does not pick up changes to the configuration file until it is restarted.
 
 # Shell Completion
 
-Music supports optional shell completion for the `bash`, `zsh`, and `fish` shells. The following
-commands enable shell completion:
+Shell completion is available for the `bash`, `zsh`, and `fish` shells. The following commands
+enable it:
 
 ```bash
 # Bash
@@ -214,10 +206,10 @@ $ music config generate-completion fish > ~/.config/fish/completions/music.fish
 By default, the `music fs mount` and `music cache watch` commands spawn daemons that run in the
 background.
 
-However, these daemons do not recover from failure or start on boot. If you would like them to, you
-can manage Music's processes with a service manager such as systemd.
+However, these daemons do not recover from failure or start on boot. If you would like them to,
+run them in the foreground under a service manager such as systemd.
 
-A sample systemd service file for managing Music is:
+A sample systemd service file for the virtual filesystem is:
 
 ```ini
 [Install]
@@ -252,4 +244,5 @@ systemd.user.services.music = {
 
 # Example
 
-See my config [here](https://github.com/azuline/nixos/blob/master/home/rose/config.toml).
+For a complete example, see
+[my configuration file](https://github.com/azuline/nixos/blob/master/home/rose/config.toml).
