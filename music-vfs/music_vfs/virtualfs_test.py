@@ -1,19 +1,22 @@
 import dataclasses
 import glob
+import os
 import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from multiprocessing import Process
 from pathlib import Path
 
+import llfuse
 import pytest
-from music import AudioTags, Config
+from music import Artist, ArtistMapping, AudioTags, Config, list_collages, list_playlists, update_cache
 
 from conftest import retry_for_sec
-from music_vfs.virtualfs import ALL_TRACKS, mount_virtualfs, unmount_virtualfs
+from music_vfs.virtualfs import ALL_TRACKS, VirtualFS, mount_virtualfs, unmount_virtualfs
 
 R1_VNAME = "Techno Man & Bass Man - 2023. Release 1 [FAVORITE]"
 R2_VNAME = "Violin Woman (feat. Conductor Woman) - 2021. Release 2 [NEW]"
@@ -363,6 +366,97 @@ def test_virtual_filesystem_playlist_actions(
         # Delete playlist.
         (root / "8. Playlists" / "New Jeans").rmdir()
         assert not (src / "!playlists" / "New Jeans.toml").exists()
+
+
+def nfd(x: str) -> str:
+    return unicodedata.normalize("NFD", x)
+
+
+@pytest.fixture
+def unicode_source_dir(config: Config, source_dir: Path) -> Path:
+    for f in (source_dir / "Test Release 1").glob("*.m4a"):
+        af = AudioTags.from_file(f)
+        af.releasetitle = "Ænima é"
+        af.label = ["Édition"]
+        af.releaseartists = ArtistMapping(main=[Artist("Hallé")])
+        af.trackartists = ArtistMapping(main=[Artist("Hallé")])
+        af.flush(config)
+    # MacOS programs often create files with NFD names.
+    (source_dir / "!collages" / "Rose Gold.toml").rename(source_dir / "!collages" / nfd("Rosé.toml"))
+    (source_dir / "!playlists" / "Lala Lisa.toml").rename(source_dir / "!playlists" / nfd("Café.toml"))
+    (source_dir / "!playlists" / "Lala Lisa.jpg").rename(source_dir / "!playlists" / nfd("Café.jpg"))
+    update_cache(config)
+    return source_dir
+
+
+def test_virtual_filesystem_nfd_paths(config: Config, unicode_source_dir: Path) -> None:
+    """Test that a program that decomposes names, like Finder does, can use every path that we list in NFC."""
+    root = config.vfs.mount_dir
+    release = "Hallé - 1990. Ænima é [NEW]"
+    with start_virtual_fs(config):
+        for parent in ["1. Releases", "2. Artists/Hallé", "5. Labels/Édition"]:
+            assert release in [p.name for p in (root / nfd(parent)).iterdir()]
+            with (root / nfd(f"{parent}/{release}/01. Track 1.m4a")).open("rb") as fp:
+                assert fp.read(256) != b"\x00" * 256
+        assert [p.name for p in (root / "7. Collages").iterdir()] == ["Rosé"]
+        assert [p.name for p in (root / "8. Playlists").iterdir()] == ["Café"]
+        assert (root / nfd("7. Collages/Rosé")).is_dir()
+        assert (root / nfd("8. Playlists/Café/cover.jpg")).is_file()
+
+        # Create, fill, rename, and delete with NFD names.
+        (root / nfd("7. Collages/Olé")).mkdir()
+        assert (unicode_source_dir / "!collages" / "Olé.toml").is_file()
+        shutil.copytree(root / nfd(f"1. Releases/{release}"), root / nfd(f"7. Collages/Olé/{release}"))
+        assert (root / "7. Collages" / "Olé" / f"1. {release}").is_dir()
+        (root / nfd("7. Collages/Olé")).rename(root / nfd("7. Collages/Voilà"))
+        assert {p.name for p in (root / "7. Collages").iterdir()} == {"Rosé", "Voilà"}
+        (root / nfd("7. Collages/Voilà")).rmdir()
+        (root / nfd("7. Collages/Rosé")).rmdir()
+        assert list((root / "7. Collages").iterdir()) == []
+
+        # Rename a playlist whose files on disk have NFD names.
+        (root / nfd("8. Playlists/Café")).rename(root / nfd("8. Playlists/Thé"))
+        assert {p.name for p in (unicode_source_dir / "!playlists").iterdir()} == {"Thé.toml", "Thé.jpg"}
+
+
+@pytest.mark.usefixtures("unicode_source_dir")
+def test_virtual_filesystem_nfd_operations(config: Config) -> None:
+    """
+    Test NFD names against the FUSE operations without a mount. MacOS CI cannot mount a FUSE
+    filesystem, and the host filesystem there treats names differently than on Linux.
+    """
+    fs = VirtualFS(config)
+
+    def walk(path: str) -> int:
+        inode: int = llfuse.ROOT_INODE
+        for name in path.split("/"):
+            inode = fs.lookup(inode, name.encode(), None).st_ino
+        return inode
+
+    def ls(path: str) -> dict[str, int]:
+        entries = fs.readdir(fs.opendir(walk(path), None))
+        return {name.decode(): attrs.st_ino for name, attrs, _ in entries if name not in [b".", b".."]}
+
+    release = "Hallé - 1990. Ænima é [NEW]"
+    for parent in ["1. Releases", "2. Artists/Hallé", "5. Labels/Édition"]:
+        # Look up before listing, so that the lookup is not served from the readdir cache.
+        inode = walk(nfd(f"{parent}/{release}"))
+        assert ls(nfd(parent))[release] == inode
+        fh = fs.open(walk(nfd(f"{parent}/{release}/01. Track 1.m4a")), os.O_RDONLY, None)
+        assert fs.read(fh, 0, 256) != b"\x00" * 256
+        fs.release(fh)
+
+    collages = walk("7. Collages")
+    playlists = walk("8. Playlists")
+    fs.mkdir(collages, nfd("Olé").encode(), 0o755, None)
+    fs.rename(collages, nfd("Olé").encode(), collages, nfd("Voilà").encode(), None)
+    fs.rename(playlists, nfd("Café").encode(), playlists, nfd("Thé").encode(), None)
+    assert set(ls("7. Collages")) == {"Rosé", "Voilà"} == set(list_collages(config))
+    assert set(ls("8. Playlists")) == {"Thé"} == set(list_playlists(config))
+    assert "cover.jpg" in ls(nfd("8. Playlists/Thé"))
+    fs.rmdir(collages, nfd("Rosé").encode(), None)
+    fs.rmdir(collages, nfd("Voilà").encode(), None)
+    assert ls("7. Collages") == {}
 
 
 def test_virtual_filesystem_release_cover_art_actions(

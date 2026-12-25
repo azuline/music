@@ -106,7 +106,47 @@ def uniq[T](xs: list[T]) -> list[T]:
     return rv
 
 
+def normalize_unicode(x: str) -> str:
+    """
+    Normalize to NFC. Unicode can encode the same text in multiple ways: "é" is one codepoint in NFC
+    and an "e" plus a combining accent in NFD. They look identical but compare unequal, so normalize
+    all text that is compared against metadata.
+    """
+    return unicodedata.normalize("NFC", x)
+
+
 ILLEGAL_FS_CHARS_REGEX = re.compile(r'[:\?<>\\*\|"\/]+')
+
+
+def find_normalized_path(path: Path) -> Path:
+    """
+    Find the file whose name equals the passed in path's name after Unicode normalization. If there are
+    several, prefer the exact name, and then the normalized name. If there is none, return the path with
+    its name normalized.
+
+    Some filesystems (ext4) treat the NFC and NFD forms of a name as two files, and MacOS programs often
+    create files with NFD names, so a file is not always stored under its normalized name.
+    """
+    if path.exists():
+        return path
+    path = path.with_name(normalize_unicode(path.name))
+    if not path.exists() and path.parent.is_dir():
+        for f in path.parent.iterdir():
+            if normalize_unicode(f.name) == path.name:
+                return f
+    return path
+
+
+def is_adjacent_file(f: Path, source_path: Path) -> bool:
+    """
+    Whether a file (e.g. cover art) belongs to the collage/playlist file at source_path, meaning that
+    they have the same stem after Unicode normalization. If another collage/playlist file has the exact
+    stem of the file, then the file belongs to that one instead.
+    """
+    if normalize_unicode(f.stem) != normalize_unicode(source_path.stem):
+        return False
+    owner = f.with_suffix(source_path.suffix)
+    return not owner.exists() or owner.samefile(source_path)
 
 
 def sanitize_dirname(
@@ -129,9 +169,9 @@ def sanitize_dirname(
     if sanitize_diacritics:
         # Normalize to non-combined characters to strip the combination characters.
         name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    # Normalize to combined characters (Linux standard) for remaining special characters. MacOS
-    # won't be happy. Bummer.
-    return unicodedata.normalize("NFC", name)
+    # Normalize to combined characters for remaining special characters. MacOS programs tend to pass
+    # decomposed names instead, so the virtual filesystem normalizes the names it receives.
+    return normalize_unicode(name)
 
 
 def sanitize_filename(
@@ -154,9 +194,9 @@ def sanitize_filename(
     if sanitize_diacritics:
         # Normalize to non-combined characters to strip the combination characters.
         name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    # Normalize to combined characters (Linux standard) for remaining special characters. MacOS
-    # won't be happy. Bummer.
-    return unicodedata.normalize("NFC", name)
+    # Normalize to combined characters for remaining special characters. MacOS programs tend to pass
+    # decomposed names instead, so the virtual filesystem normalizes the names it receives.
+    return normalize_unicode(name)
 
 
 def sha256_dataclass(dc: Any) -> str:

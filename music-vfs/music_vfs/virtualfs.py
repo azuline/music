@@ -101,6 +101,7 @@ from music import (
     list_tracks,
     make_release_logtext,
     make_track_logtext,
+    normalize_unicode,
     release_within_collage,
     remove_release_from_collage,
     remove_track_from_playlist,
@@ -1618,6 +1619,9 @@ class INodeMapper:
         """
         Raises ENOENT if the inode doesn't exist. If the inode is of a directory, you can optionally
         pass `name`, which will be concatenated to the directory.
+
+        We normalize `name` to NFC, the form of every name in the read cache and in our readdir output.
+        MacOS programs such as Finder pass NFD names, even for files that readdir listed in NFC.
         """
         try:
             path = self._inode_to_path_map[inode]
@@ -1625,7 +1629,7 @@ class INodeMapper:
                 return path
             if name == b"..":
                 return path.parent
-            return path / name.decode()
+            return path / normalize_unicode(name.decode())
         except KeyError as e:
             raise llfuse.FUSEError(errno.ENOENT) from e
         except UnicodeDecodeError as e:
@@ -1780,12 +1784,12 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         # lookup for `:` and after we ENOENT it re-errors in an infinite loop, consuming a core.
         if name in (b":", b".", b"..", b""):
             raise llfuse.FUSEError(errno.ENOENT)
+        spath = self.inodes.get_path(parent_inode, name)
         # For performance, pull from the lookup cache if possible.
         with contextlib.suppress(KeyError):
-            attrs = self.lookup_cache[(parent_inode, name)]
+            attrs = self.lookup_cache[(parent_inode, spath.name.encode())]
             logger.debug(f"FUSE: Resolved lookup {parent_inode=}/{name=} to {attrs.__getstate__()=}")
             return attrs
-        spath = self.inodes.get_path(parent_inode, name)
         inode = self.inodes.calc_inode(spath)
         logger.debug(f"FUSE: Resolved lookup {parent_inode=}/{name=} to {spath=}")
         # If this path is a ghost file path; pretend here!

@@ -1,5 +1,6 @@
 import base64
 import shutil
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from typing import no_type_check
@@ -149,6 +150,31 @@ def test_write_parent_genres(config: Config, isolated_dir: Path) -> None:
     af = AudioTags.from_file(fpath)
     assert af.genre == ["Electronic", "House"]
     assert af.secondarygenre == ["Minimal", "Ambient"]
+
+
+@pytest.mark.parametrize(
+    "filename", ["track1.flac", "track2.m4a", "track3.mp3", "track4.vorbis.ogg", "track5.opus.ogg"]
+)
+def test_unicode_normalization(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that tags encoded in NFD are read in NFC."""
+    nfc, nfd = "Hallé", unicodedata.normalize("NFD", "Hallé")
+    assert nfc != nfd
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    af = AudioTags.from_file(fpath)
+    af.tracktitle = nfd
+    af.releasetitle = nfd
+    af.label = [nfd]
+    af.edition = nfd
+    af.trackartists = ArtistMapping(main=[Artist(nfd)], producer=[Artist(nfd)])
+    af.flush(config)
+
+    af = AudioTags.from_file(fpath)
+    assert af.tracktitle == nfc
+    assert af.releasetitle == nfc
+    assert af.label == [nfc]
+    assert af.edition == nfc
+    assert af.trackartists == ArtistMapping(main=[Artist(nfc)], producer=[Artist(nfc)])
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,7 @@ from typing import Literal
 
 import click
 
-from music.common import MusicError, MusicExpectedError, uniq
+from music.common import MusicError, MusicExpectedError, normalize_unicode, uniq
 
 logger = logging.getLogger(__name__)
 
@@ -395,6 +395,7 @@ class Matcher:
 
     @classmethod
     def parse(cls, raw: str, *, rule_name: str = "matcher") -> Matcher:
+        raw = normalize_unicode(raw)
         idx = 0
         # Common arguments to feed into Syntax Error.
         err = {"rule_name": rule_name, "rule": raw}
@@ -537,6 +538,7 @@ class Action:
         # If there is a matcher for the action, pass it here to set the defaults.
         matcher: Matcher | None = None,
     ) -> Action:
+        raw = normalize_unicode(raw)
         idx = 0
         # Common arguments to feed into Syntax Error.
         err = {"rule": raw, "rule_name": "action"}

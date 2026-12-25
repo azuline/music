@@ -20,7 +20,7 @@ from typing import Any
 
 import appdirs
 
-from music.common import MusicExpectedError
+from music.common import MusicExpectedError, normalize_unicode
 from music.rule_parser import Rule, RuleSyntaxError
 from music.templates import (
     DEFAULT_TEMPLATE_PAIR,
@@ -106,7 +106,7 @@ class VirtualFSConfig:
                 raise InvalidConfigValueError(
                     f"Invalid value for vfs.{key} in configuration file ({cfgpath}): {e}"
                 ) from e
-            return names
+            return [normalize_unicode(s) for s in names]
 
         artists_whitelist = parse_names("artists_whitelist", "artist")
         genres_whitelist = parse_names("genres_whitelist", "genre")
@@ -274,13 +274,15 @@ class Config:
             for entry in data.get("artist_aliases", []):
                 if not isinstance(entry["artist"], str):
                     raise ValueError(f"Artists must be of type str: got {type(entry['artist'])}")
-                artist_aliases_map[entry["artist"]] = entry["aliases"]
+                artist = normalize_unicode(entry["artist"])
                 if not isinstance(entry["aliases"], list):
                     raise ValueError(f"Aliases must be of type list[str]: got {type(entry['aliases'])}")
                 for s in entry["aliases"]:
                     if not isinstance(s, str):
                         raise ValueError(f"Each alias must be of type str: got {type(s)}")
-                    artist_aliases_parents_map[s].append(entry["artist"])
+                artist_aliases_map[artist] = [normalize_unicode(s) for s in entry["aliases"]]
+                for s in artist_aliases_map[artist]:
+                    artist_aliases_parents_map[s].append(artist)
             with contextlib.suppress(KeyError):
                 del data["artist_aliases"]
         except (ValueError, TypeError, KeyError) as e:
@@ -294,13 +296,15 @@ class Config:
             for entry in data.get("label_aliases", []):
                 if not isinstance(entry["label"], str):
                     raise ValueError(f"Labels must be of type str: got {type(entry['label'])}")
-                label_aliases_map[entry["label"]] = entry["aliases"]
+                label = normalize_unicode(entry["label"])
                 if not isinstance(entry["aliases"], list):
                     raise ValueError(f"Aliases must be of type list[str]: got {type(entry['aliases'])}")
                 for s in entry["aliases"]:
                     if not isinstance(s, str):
                         raise ValueError(f"Each alias must be of type str: got {type(s)}")
-                    label_aliases_parents_map[s].append(entry["label"])
+                label_aliases_map[label] = [normalize_unicode(s) for s in entry["aliases"]]
+                for s in label_aliases_map[label]:
+                    label_aliases_parents_map[s].append(label)
             with contextlib.suppress(KeyError):
                 del data["label_aliases"]
         except (ValueError, TypeError, KeyError) as e:

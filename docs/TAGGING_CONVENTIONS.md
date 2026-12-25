@@ -39,6 +39,20 @@ belong in the audio tags, such as the rating, is stored in the release's datafil
 For the specific field names used in each tag container format, see
 [Tag Field Mappings](#tag-field-mappings).
 
+# Unicode Normalization
+
+Unicode can encode the same text in multiple ways. For example, `é` can be a single character (NFC)
+or an `e` followed by a combining accent (NFD). Every tag is normalized to NFC when it is read, so
+that an artist whose name is encoded differently across files is still one artist. Files are written
+in NFC the next time their tags are written; `music releases reflush` rewrites them all at once.
+
+Rules, collage and playlist names, and the artist, genre, descriptor, and label names in the
+configuration file, are normalized the same way. The virtual filesystem lists every name in NFC and
+accepts either form, because macOS programs such as Finder open files by their NFD names.
+
+If two collage files (or two playlist files) have names that differ only in normalization, which is
+possible on Linux, only one is used and a warning is logged. Rename the other to use both.
+
 # Multi-Valued Tags
 
 The artist, genre, secondary genre, descriptor, and label tags can have multiple values. The values
