@@ -443,6 +443,43 @@ def _track_rows(config: Config) -> list[tuple[str, str]]:
         return [(r["id"], r["source_path"]) for r in conn.execute("SELECT id, source_path FROM tracks ORDER BY id")]
 
 
+def test_update_cache_releases_source_path_taken_over(config: Config) -> None:
+    """Test that a release can move to a path that the cache still has for another release."""
+    dir_a = config.music_source_dir / "a"
+    dir_b = config.music_source_dir / "b"
+    dir_c = config.music_source_dir / "c"
+    shutil.copytree(TEST_RELEASE_1, dir_a)
+    shutil.copytree(TEST_RELEASE_3, dir_b)
+    update_cache(config)
+    (id_a, _), (id_b, _) = sorted(_release_rows(config), key=lambda r: r[1])
+    tracks_a = {tid: Path(p).name for tid, p in _track_rows(config) if Path(p).parent == dir_a}
+    tracks_b = {tid: Path(p).name for tid, p in _track_rows(config) if Path(p).parent == dir_b}
+
+    def track_rows(paths: dict[Path, dict[str, str]]) -> list[tuple[str, str]]:
+        return sorted((tid, str(d / name)) for d, tracks in paths.items() for tid, name in tracks.items())
+
+    # The first release moves away and the second release takes its path. Only the second release
+    # is updated, so the cache still has the first release at that path. The second release evicts
+    # it.
+    dir_a.rename(dir_c)
+    dir_b.rename(dir_a)
+    update_cache_for_releases(config, [dir_a])
+    assert _release_rows(config) == [(id_b, str(dir_a))]
+    assert _track_rows(config) == track_rows({dir_a: tracks_b})
+    # And the first release comes back once its new path is updated.
+    update_cache_for_releases(config, [dir_c])
+    assert sorted(_release_rows(config)) == sorted([(id_a, str(dir_c)), (id_b, str(dir_a))])
+    assert _track_rows(config) == track_rows({dir_c: tracks_a, dir_a: tracks_b})
+
+    # The two releases swap paths, so that each one moves to the cached path of the other.
+    dir_a.rename(dir_b)
+    dir_c.rename(dir_a)
+    dir_b.rename(dir_c)
+    update_cache(config)
+    assert sorted(_release_rows(config)) == sorted([(id_a, str(dir_a)), (id_b, str(dir_c))])
+    assert _track_rows(config) == track_rows({dir_a: tracks_a, dir_c: tracks_b})
+
+
 def test_update_cache_releases_multiple_datafiles(config: Config, caplog: pytest.LogCaptureFixture) -> None:
     """Test that the alphanumerically first datafile wins and that the other one is ignored."""
     release_dir = config.music_source_dir / TEST_RELEASE_1.name
