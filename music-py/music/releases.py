@@ -43,9 +43,10 @@ from music.common import (
     MusicExpectedError,
     sanitize_dirname,
     sanitize_filename,
+    uniq,
 )
 from music.config import Config
-from music.rule_parser import ALL_TAGS, Action, Matcher
+from music.rule_parser import ALL_TAGS, RELEASE_TAGS, Action, Matcher
 from music.rules import (
     ChangesConfirmer,
     ChangesPreviewer,
@@ -54,6 +55,7 @@ from music.rules import (
     filter_release_false_positives_using_read_cache,
 )
 from music.templates import artistsfmt, evaluate_release_template, evaluate_track_template
+from music.tracks import expand_case_insensitive_matcher, find_tracks_matching_rule
 
 logger = logging.getLogger(__name__)
 
@@ -655,9 +657,11 @@ You can reattempt the release edit and fix the metadata file with the command:
 
 
 def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tracks: bool = True) -> list[Release]:
-    # Implement optimizations for common lookups. Only applies to strict lookups.
+    # Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
+    # are case sensitive, and ignore an empty needle (`^$`).
     # TODO: Morning
-    if matcher.pattern.strict_start and matcher.pattern.strict_end:
+    pattern = matcher.pattern
+    if pattern.strict_start and pattern.strict_end and pattern.needle and not pattern.case_insensitive:
         if matcher.tags == ALL_TAGS["artist"]:
             return filter_releases(
                 c,
@@ -695,11 +699,60 @@ def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tr
                 include_loose_tracks=include_loose_tracks,
             )
 
+    exact_matchers = expand_case_insensitive_matcher(c, matcher)
+    if exact_matchers:
+        found = [
+            r.id
+            for m in exact_matchers
+            for r in find_releases_matching_rule(c, m, include_loose_tracks=include_loose_tracks)
+        ]
+        return list_releases(c, uniq(found), include_loose_tracks=include_loose_tracks)
+
     release_ids = [
         x.id for x in fast_search_for_matching_releases(c, matcher, include_loose_tracks=include_loose_tracks)
     ]
     releases = list_releases(c, release_ids, include_loose_tracks=include_loose_tracks)
     return filter_release_false_positives_using_read_cache(matcher, releases, include_loose_tracks=include_loose_tracks)
+
+
+def find_releases_with_matching_track(c: Config, matcher: Matcher) -> list[Release]:
+    """
+    Find the releases that have at least one track that matches. Unlike find_releases_matching_rule,
+    this supports matchers on track tags.
+    """
+    if all(t in RELEASE_TAGS for t in matcher.tags):
+        return find_releases_matching_rule(c, matcher)
+    return list({t.release.id: t.release for t in find_tracks_matching_rule(c, matcher)}.values())
+
+
+TagEntity = Literal["artist", "genre", "descriptor", "label"]
+
+
+def list_tag_entities_of_releases(c: Config, entity: TagEntity, releases: list[Release]) -> set[str]:
+    """
+    List the artists, genres, descriptors, or labels that at least one of the releases belongs to.
+
+    This is the inverse of finding the releases of an entity with a strict matcher in
+    find_releases_matching_rule: a release also belongs to the main artists and labels that its
+    artists and labels are aliases of, and to the parent genres of its genres.
+    """
+    rval: set[str] = set()
+    for r in releases:
+        if entity == "artist":
+            # This already includes the main artists.
+            rval.update(a.name for a in r.releaseartists.all)
+        elif entity == "genre":
+            rval.update(r.genres, r.parent_genres, r.secondary_genres, r.parent_secondary_genres)
+        elif entity == "descriptor":
+            rval.update(r.descriptors)
+        elif entity == "label":
+            unvisited = [la for la in r.labels if la not in rval]
+            while unvisited:
+                cur = unvisited.pop()
+                if cur not in rval:
+                    rval.add(cur)
+                    unvisited.extend(c.label_aliases_parents_map.get(cur, []))
+    return rval
 
 
 def run_actions_on_release(

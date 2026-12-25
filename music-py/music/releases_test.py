@@ -32,6 +32,8 @@ from music.releases import (
     delete_release,
     delete_release_cover_art,
     find_releases_matching_rule,
+    find_releases_with_matching_track,
+    list_tag_entities_of_releases,
     reflush_releases,
     run_actions_on_release,
     serialize_release_metadata,
@@ -41,7 +43,8 @@ from music.releases import (
     toggle_release_new,
     upsert_release_metadata,
 )
-from music.rule_parser import Action, Matcher
+from music.rule_parser import Action, Matcher, Pattern
+from music.rules import TrackTagNotAllowedError
 from music.templates import PathTemplate
 
 
@@ -1100,3 +1103,67 @@ def test_find_matching_releases(config: Config) -> None:
     assert {r.id for r in results} == {"r2"}
     results = find_releases_matching_rule(config, Matcher.parse("label:Native State"))
     assert {r.id for r in results} == {"r2"}
+    # Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
+    results = find_releases_matching_rule(config, Matcher.parse("label:^native state$:i"))
+    assert {r.id for r in results} == {"r2"}
+    # They also match child genres and aliases, like the case sensitive ones do.
+    aliased = dataclasses.replace(
+        config,
+        artist_aliases_map={"Abakus": ["Techno Man"]},
+        label_aliases_map={"Group": ["Native State"]},
+    )
+    for matcher, ids in [
+        ("genre:^electronic$", {"r1"}),
+        ("artist:^abakus$", {"r1"}),
+        ("releaseartist:^abakus$", {"r1"}),
+        ("label:^group$", {"r2"}),
+    ]:
+        assert find_releases_matching_rule(aliased, Matcher.parse(matcher)) == []
+        results = find_releases_matching_rule(aliased, Matcher.parse(f"{matcher}:i"))
+        assert {r.id for r in results} == ids
+    # Track tags are rejected, whether or not the artist exists.
+    for artist in ["techno man", "lalala"]:
+        with pytest.raises(TrackTagNotAllowedError):
+            find_releases_matching_rule(config, Matcher.parse(f"trackartist:^{artist}$:i"))
+    results = find_releases_matching_rule(config, Matcher.parse("label:^native state$"))
+    assert results == []
+    results = find_releases_matching_rule(config, Matcher.parse("label:^$"))
+    assert results == []
+
+
+@pytest.mark.usefixtures("seeded_cache")
+def test_find_releases_with_matching_track(config: Config) -> None:
+    def find(matcher: str) -> set[str]:
+        return {r.id for r in find_releases_with_matching_track(config, Matcher.parse(matcher))}
+
+    # A single matching track is enough.
+    assert find("tracktitle:^Track 2$") == {"r1"}
+    assert find("trackartist[guest]:Conductor") == {"r2"}
+    assert find("tracktitle:lalala") == set()
+    # Release tags, also when they are mixed with track tags.
+    assert find("genre:^Techno$") == {"r1"}
+    assert find("releasetitle,tracktitle:2") == {"r1", "r2"}
+    # Loose tracks are included.
+    assert find("tracknumber:^01$") == {"r1", "r2", "r3", "r4"}
+
+
+@pytest.mark.usefixtures("seeded_cache")
+def test_list_tag_entities_of_releases(config: Config) -> None:
+    config = dataclasses.replace(
+        config,
+        artist_aliases_map={"Abakus": ["Techno Man"]},
+        artist_aliases_parents_map={"Techno Man": ["Abakus"]},
+        label_aliases_map={"Group": ["Silk"], "Silk": ["Silk Music"]},
+        label_aliases_parents_map={"Silk Music": ["Silk"], "Silk": ["Group"]},
+    )
+    r1 = [r for r in list_releases(config) if r.id == "r1"]
+    assert list_tag_entities_of_releases(config, "artist", r1) == {"Techno Man", "Bass Man", "Abakus"}
+    assert list_tag_entities_of_releases(config, "descriptor", r1) == {"Warm", "Hot"}
+    assert list_tag_entities_of_releases(config, "label", r1) == {"Silk Music", "Silk", "Group"}
+    genres = list_tag_entities_of_releases(config, "genre", r1)
+    assert genres >= {"Techno", "Deep House", "House", "Electronic", "Rominimal", "Ambient"}
+    assert "Modern Classical" not in genres
+    # Every listed genre finds the release again.
+    for g in genres:
+        assert "r1" in {r.id for r in find_releases_matching_rule(config, Matcher(["genre"], Pattern(g, strict=True)))}
+    assert list_tag_entities_of_releases(config, "artist", []) == set()

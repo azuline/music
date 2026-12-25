@@ -17,7 +17,8 @@ is in use.
 
 # Directory Structure
 
-The virtual filesystem has 12 top-level directories. Each one is a different view of the library:
+Each top-level directory of the virtual filesystem is a different view of the library. By default, the
+views are:
 
 - `1. Releases`
 - `1. Releases - New`
@@ -33,6 +34,8 @@ The virtual filesystem has 12 top-level directories. Each one is a different vie
 - `8. Playlists`
 
 The names are numbered so that the directories sort in a deliberate order.
+
+You can replace these views with your own. See [Custom Views](#custom-views).
 
 Most of the views are self-explanatory. The sections below describe the ones that are not.
 
@@ -93,9 +96,167 @@ release's `.rose.{uuid}.toml` datafile is also visible in the release's virtual 
 # Hiding Artists, Genres, Descriptors, and Labels
 
 Individual artists, genres, descriptors, and labels can be hidden from their view directories
-(`Artists`, `Genres`, `Descriptors`, and `Labels`) with the `vfs.x_blacklist` and `vfs.x_whitelist`
-configuration options. See [Configuration](./CONFIGURATION.md) for how to set a blacklist or a
-whitelist.
+(by default, `Artists`, `Genres`, `Descriptors`, and `Labels`) with the `vfs.x_blacklist` and
+`vfs.x_whitelist` configuration options. See [Configuration](./CONFIGURATION.md) for how to set a
+blacklist or a whitelist.
+
+# Custom Views
+
+The views are configurable. To define your own, add `[[vfs.views]]` entries to the configuration
+file:
+
+```toml
+# All releases.
+[[vfs.views]]
+name = "Releases"
+entity = "release"
+
+# The artists that have a K-Pop release, and their K-Pop releases.
+[[vfs.views]]
+name = "K-Pop Artists"
+entity = "artist"
+matcher = "genre:^K-Pop$"
+
+# All tracks produced by SOPHIE, as a flat list.
+[[vfs.views]]
+name = "Produced by SOPHIE"
+entity = "track"
+matcher = "trackartist[producer]:^SOPHIE$"
+path_templates.track = "{{ trackartists | artistsfmt }} - {{ tracktitle }}"
+
+[[vfs.views]]
+name = "Playlists"
+entity = "playlist"
+```
+
+As soon as one view is defined, **the configured views replace all of the default views**. To keep
+some of the default views, copy them from [Default Views](#default-views). Views appear under their
+exact `name`; include a number in it to control how they sort. Remount the virtual filesystem to
+apply a change.
+
+Each view has the following options:
+
+- `name`: The name of the top-level directory. Must be unique.
+- `entity`: What the view lists. This sets the shape of the directory tree:
+
+  | `entity`     | Directory tree             |
+  | ------------ | -------------------------- |
+  | `release`    | `release/track`            |
+  | `track`      | `track`                    |
+  | `artist`     | `artist/release/track`     |
+  | `genre`      | `genre/release/track`      |
+  | `descriptor` | `descriptor/release/track` |
+  | `label`      | `label/release/track`      |
+  | `collage`    | `collage/release/track`    |
+  | `playlist`   | `playlist/track`           |
+
+- `matcher`: Optional. Only show what matches this rules engine matcher. See
+  [Matchers](#matchers). Not supported for `collage` and `playlist` views, which always list all
+  collages or playlists.
+- `path_templates.release`, `path_templates.track`, and `path_templates.all_tracks`: Optional. The
+  templates for the names in this view. See [Directory & Filename Templates](./TEMPLATES.md) for the
+  defaults.
+
+## Matchers
+
+The `matcher` option takes a matcher of the rules engine, such as `genre:^K-Pop$` or
+`trackartist[guest]:SOPHIE`. Both release tags and track tags are supported. See
+[Improving Your Music Metadata](./METADATA_TOOLS.md#track-matchers) for the syntax.
+
+A view with a matcher is a filtered version of the same view without one:
+
+- A release is shown if at least one of its tracks matches. Its directory contains all of its tracks.
+- An artist, genre, descriptor, or label is shown if at least one of its releases matches. Its
+  directory only contains those releases.
+- `track` views and `!All Tracks` directories only contain the matching tracks.
+
+A few details to keep in mind:
+
+- An exact genre matcher, like `genre:^Electronic$`, also matches the releases of its child genres
+  (e.g. Techno), and releases that have the genre as a secondary genre. Other genre matchers, like
+  `genre:Electronic`, only test the primary genres that are tagged on the release.
+- Loose tracks are left out of the lists of releases, unless the matcher matches on their release type,
+  like `releasetype:^loosetrack$`. Their tracks still appear in `track` views and `!All Tracks`.
+- The `vfs.x_blacklist` and `vfs.x_whitelist` options apply to all views. The
+  `vfs.hide_x_with_only_new_releases` options only apply to views without a matcher.
+
+## Default Views
+
+These are the views that are used when the configuration file does not define any. Defining them
+yourself like this has the same result, so you can use this as a starting point. The one difference is
+that the `path_templates.releases_xxx` and `path_templates.loose_tracks` options only apply to the
+built-in default views; set `path_templates` on the view instead.
+
+```toml
+# The default views.
+
+[[vfs.views]]
+name = "1. Releases"
+entity = "release"
+
+[[vfs.views]]
+name = "1. Releases - New"
+entity = "release"
+matcher = "new:^true$"
+
+[[vfs.views]]
+name = "1. Releases - Favorites"
+entity = "release"
+matcher = "favorite:^true$"
+
+[[vfs.views]]
+name = "1. Releases - Added On"
+entity = "release"
+path_templates.release = """
+[{{ added_at[:10] }}]
+{{ releaseartists | artistsfmt }} -
+{% if releasedate %}{{ releasedate.year }}.{% endif %}
+{{ releasetitle }}
+{% if releasetype == "single" %}- {{ releasetype | releasetypefmt }}{% endif %}
+{% if favorite %} [FAVORITE]{% endif %}{% if new %} [NEW]{% endif %}
+"""
+
+[[vfs.views]]
+name = "1. Releases - Released On"
+entity = "release"
+path_templates.release = """
+[{{ originaldate or releasedate or '0000-00-00' }}]
+{{ releaseartists | artistsfmt }} -
+{% if releasedate %}{{ releasedate.year }}.{% endif %}
+{{ releasetitle }}
+{% if releasetype == "single" %}- {{ releasetype | releasetypefmt }}{% endif %}
+{% if favorite %} [FAVORITE]{% endif %}{% if new %} [NEW]{% endif %}
+"""
+
+[[vfs.views]]
+name = "2. Artists"
+entity = "artist"
+
+[[vfs.views]]
+name = "3. Genres"
+entity = "genre"
+
+[[vfs.views]]
+name = "4. Descriptors"
+entity = "descriptor"
+
+[[vfs.views]]
+name = "5. Labels"
+entity = "label"
+
+[[vfs.views]]
+name = "6. Loose Tracks"
+entity = "release"
+matcher = "releasetype:^loosetrack$"
+
+[[vfs.views]]
+name = "7. Collages"
+entity = "collage"
+
+[[vfs.views]]
+name = "8. Playlists"
+entity = "playlist"
+```
 
 # Pinning Artists, Genres, Descriptors, and Labels
 

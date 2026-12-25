@@ -25,6 +25,7 @@ from music import (
     MetadataMutationPlan,
     Rule,
     UnsupportedFiletypeError,
+    VirtualViewEntity,
     add_release_to_collage,
     add_track_to_playlist,
     create_collage,
@@ -39,6 +40,7 @@ from music import (
     execute_stored_metadata_rules,
     get_release,
     maybe_invalidate_cache_database,
+    normalize_unicode,
     reflush_releases,
     remove_release_from_collage,
     remove_track_from_playlist,
@@ -532,7 +534,7 @@ def create(ctx: Context, name: str) -> None:
 @click.pass_obj
 def rename(ctx: Context, old_name: str, new_name: str) -> None:
     """Rename a collage. Accepts a collage's name/path."""
-    old_name = parse_collage_argument(old_name)
+    old_name = parse_collage_argument(ctx.config, old_name)
     rename_collage(ctx.config, old_name, new_name)
 
 
@@ -541,7 +543,7 @@ def rename(ctx: Context, old_name: str, new_name: str) -> None:
 @click.pass_obj
 def delete(ctx: Context, collage: str) -> None:
     """Delete a collage. Accepts a collage's name/path."""
-    collage = parse_collage_argument(collage)
+    collage = parse_collage_argument(ctx.config, collage)
     delete_collage(ctx.config, collage)
 
 
@@ -551,7 +553,7 @@ def delete(ctx: Context, collage: str) -> None:
 @click.pass_obj
 def add_release(ctx: Context, collage: str, release: str) -> None:
     """Add a release to a collage. Accepts a collage's name/path and a release's UUID/path."""
-    collage = parse_collage_argument(collage)
+    collage = parse_collage_argument(ctx.config, collage)
     release = parse_release_argument(release, c=ctx.config)
     add_release_to_collage(ctx.config, collage, release)
 
@@ -562,7 +564,7 @@ def add_release(ctx: Context, collage: str, release: str) -> None:
 @click.pass_obj
 def remove_release(ctx: Context, collage: str, release: str) -> None:
     """Remove a release from a collage. Accepts a collage's name/path and a release's UUID/path."""
-    collage = parse_collage_argument(collage)
+    collage = parse_collage_argument(ctx.config, collage)
     release = parse_release_argument(release, c=ctx.config)
     remove_release_from_collage(ctx.config, collage, release)
 
@@ -579,7 +581,7 @@ def edit(ctx: Context, collage: str, print_only: bool, apply_from: TextIO | None
     For non-interactive use, --print writes the collage's release lines to stdout, and --apply
     submits the edited lines from a file or stdin.
     """
-    collage = parse_collage_argument(collage)
+    collage = parse_collage_argument(ctx.config, collage)
     original_descriptions = serialize_collage(ctx.config, collage)
     edited_descriptions = _edit_text(original_descriptions, print_only=print_only, apply_from=apply_from)
     if print_only:
@@ -602,7 +604,7 @@ def edit(ctx: Context, collage: str, print_only: bool, apply_from: TextIO | None
 @click.pass_obj
 def print_collage(ctx: Context, collage: str) -> None:
     """Print a collage (in JSON). Accepts a collage's name/path."""
-    collage = parse_collage_argument(collage)
+    collage = parse_collage_argument(ctx.config, collage)
     click.echo(dump_collage(ctx.config, collage))
 
 
@@ -632,7 +634,7 @@ def create_playlist_cmd(ctx: Context, name: str) -> None:
 @click.pass_obj
 def rename_playlist_cmd(ctx: Context, old_name: str, new_name: str) -> None:
     """Rename a playlist. Accepts a playlist's name/path."""
-    old_name = parse_playlist_argument(old_name)
+    old_name = parse_playlist_argument(ctx.config, old_name)
     rename_playlist(ctx.config, old_name, new_name)
 
 
@@ -641,7 +643,7 @@ def rename_playlist_cmd(ctx: Context, old_name: str, new_name: str) -> None:
 @click.pass_obj
 def delete_playlist_cmd(ctx: Context, playlist: str) -> None:
     """Delete a playlist. Accepts a playlist's name/path."""
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     delete_playlist(ctx.config, playlist)
 
 
@@ -651,7 +653,7 @@ def delete_playlist_cmd(ctx: Context, playlist: str) -> None:
 @click.pass_obj
 def add_track(ctx: Context, playlist: str, track: str) -> None:
     """Add a track to a playlist. Accepts a playlist's name/path and a track's UUID/path."""
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     track = parse_track_argument(track)
     add_track_to_playlist(ctx.config, playlist, track)
 
@@ -662,7 +664,7 @@ def add_track(ctx: Context, playlist: str, track: str) -> None:
 @click.pass_obj
 def remove_track(ctx: Context, playlist: str, track: str) -> None:
     """Remove a track from a playlist. Accepts a playlist's name/path and a track's UUID/path."""
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     track = parse_track_argument(track)
     remove_track_from_playlist(ctx.config, playlist, track)
 
@@ -680,7 +682,7 @@ def edit_playlist(ctx: Context, playlist: str, print_only: bool, apply_from: Tex
     For non-interactive use, --print writes the playlist's track lines to stdout, and --apply
     submits the edited lines from a file or stdin.
     """
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     original_descriptions = serialize_playlist(ctx.config, playlist)
     edited_descriptions = _edit_text(original_descriptions, print_only=print_only, apply_from=apply_from)
     if print_only:
@@ -703,7 +705,7 @@ def edit_playlist(ctx: Context, playlist: str, print_only: bool, apply_from: Tex
 @click.pass_obj
 def print_playlist(ctx: Context, playlist: str) -> None:
     """Print a playlist (in JSON). Accepts a playlist's name/path."""
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     click.echo(dump_playlist(ctx.config, playlist))
 
 
@@ -722,7 +724,7 @@ def set_cover_playlist(ctx: Context, playlist: str, cover: Path) -> None:
     """
     Set the cover art of a playlist. Accepts a playlist's name/path and a path to an image.
     """
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     set_playlist_cover_art(ctx.config, playlist, cover)
 
 
@@ -731,7 +733,7 @@ def set_cover_playlist(ctx: Context, playlist: str, cover: Path) -> None:
 @click.pass_obj
 def delete_cover_playlist(ctx: Context, playlist: str) -> None:
     """Delete the cover art of a playlist. Accepts a playlist's name/path."""
-    playlist = parse_playlist_argument(playlist)
+    playlist = parse_playlist_argument(ctx.config, playlist)
     delete_playlist_cover_art(ctx.config, playlist)
 
 
@@ -925,34 +927,43 @@ Track arguments must be one of:
     )
 
 
-def parse_collage_argument(c: str) -> str:
+def _is_view_of(c: Config, path: Path, entity: VirtualViewEntity) -> bool:
+    """Whether a resolved path is the directory of a view of the given entity in the virtual filesystem."""
+    if path.parent != c.vfs.mount_dir.resolve():
+        return False
+    # The virtual filesystem also accepts paths that are not in NFC.
+    name = normalize_unicode(path.name)
+    return any(v.entity == entity and v.name == name for v in c.vfs.views)
+
+
+def parse_collage_argument(c: Config, collage: str) -> str:
     """Takes in a collage argument and normalizes it to the collage name."""
-    path = Path(c).resolve()
+    path = Path(collage).resolve()
     # Handle the case where the argument is a path to a directory in the virtual filesystem. Other
     # directories are not accepted, so that a path to something else is never mistaken for a
     # collage that happens to have the same name.
-    if path.exists() and path.is_dir() and path.parent.name == "7. Collages":
+    if path.exists() and path.is_dir() and _is_view_of(c, path.parent, "collage"):
         return path.name
     # Then handle the case where the argument is a path to the TOML file.
     if path.exists() and path.is_file() and path.parent.name == "!collages":
         return path.stem
     # Then handle the case where the argument is a collage name (aka everything else).
-    return c
+    return collage
 
 
-def parse_playlist_argument(p: str) -> str:
+def parse_playlist_argument(c: Config, playlist: str) -> str:
     """Takes in a playlist argument and normalizes it to the playlist name."""
-    path = Path(p).resolve()
+    path = Path(playlist).resolve()
     # Handle the case where the argument is a path to a directory in the virtual filesystem. Other
     # directories are not accepted, so that a path to something else is never mistaken for a
     # playlist that happens to have the same name.
-    if path.exists() and path.is_dir() and path.parent.name == "8. Playlists":
+    if path.exists() and path.is_dir() and _is_view_of(c, path.parent, "playlist"):
         return path.name
     # Then handle the case where the argument is a path to the TOML file.
     if path.exists() and path.is_file() and path.parent.name == "!playlists":
         return path.stem
     # Then handle the case where the argument is a playlist name (aka everything else).
-    return p
+    return playlist
 
 
 def daemonize(pid_path: Path | None = None) -> None:

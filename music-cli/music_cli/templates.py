@@ -9,39 +9,13 @@ from music import (
 
 
 def preview_path_templates(c: Config) -> None:
-    # fmt: off
     _preview_release_template(c, "Source Directory - Release", c.path_templates.source.release)
     _preview_track_template(c, "Source Directory - Track", c.path_templates.source.track)
-    click.echo()
-    _preview_release_template(c, "1. Releases - Release", c.path_templates.releases.release)
-    _preview_track_template(c, "1. Releases - Track", c.path_templates.releases.track)
-    click.echo()
-    _preview_release_template(c, "1. Releases (New) - Release", c.path_templates.releases_new.release)
-    _preview_track_template(c, "1. Releases (New) - Track", c.path_templates.releases_new.track)
-    click.echo()
-    _preview_release_template(c, "1. Releases (Added On) - Release", c.path_templates.releases_added_on.release)
-    _preview_track_template(c, "1. Releases (Added On) - Track", c.path_templates.releases_added_on.track)
-    click.echo()
-    _preview_release_template(c, "1. Releases (Released On) - Release", c.path_templates.releases_added_on.release)
-    _preview_track_template(c, "1. Releases (Released On) - Track", c.path_templates.releases_added_on.track)
-    click.echo()
-    _preview_release_template(c, "2. Artists - Release", c.path_templates.artists.release)
-    _preview_track_template(c, "2. Artists - Track", c.path_templates.artists.track)
-    click.echo()
-    _preview_release_template(c, "3. Genres - Release", c.path_templates.genres.release)
-    _preview_track_template(c, "3. Genres - Track", c.path_templates.genres.track)
-    click.echo()
-    _preview_release_template(c, "4. Descriptors - Release", c.path_templates.genres.release)
-    _preview_track_template(c, "4. Descriptors - Track", c.path_templates.genres.track)
-    click.echo()
-    _preview_release_template(c, "5. Labels - Release", c.path_templates.labels.release)
-    _preview_track_template(c, "5. Labels - Track", c.path_templates.labels.track)
-    click.echo()
-    _preview_release_template(c, "7. Collages - Release", c.path_templates.collages.release)
-    _preview_track_template(c, "7. Collages - Track", c.path_templates.collages.track)
-    click.echo()
-    _preview_track_template(c, "8. Playlists - Track", c.path_templates.playlists)
-    # fmt: on
+    for view in c.vfs.views:
+        click.echo()
+        if view.entity not in ["track", "playlist"]:
+            _preview_release_template(c, f"{view.name} - Release", view.path_templates.release)
+        _preview_track_template(c, f"{view.name} - Track", view.path_templates.track)
 
 
 def _preview_release_template(c: Config, label: str, template: PathTemplate) -> None:

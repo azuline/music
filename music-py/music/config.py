@@ -14,19 +14,20 @@ import multiprocessing
 import tomllib
 from collections import defaultdict, deque
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 import appdirs
 
 from music.common import MusicExpectedError, normalize_unicode
-from music.rule_parser import Rule, RuleSyntaxError
+from music.rule_parser import Matcher, Pattern, Rule, RuleSyntaxError
 from music.templates import (
     DEFAULT_TEMPLATE_PAIR,
     InvalidPathTemplateError,
     PathTemplate,
     PathTemplateConfig,
+    PathTemplateTriad,
 )
 
 XDG_CONFIG_MUSIC = Path(appdirs.user_config_dir("rose"))
@@ -55,9 +56,132 @@ class InvalidConfigValueError(MusicExpectedError, ValueError):
     pass
 
 
+VirtualViewEntity = Literal["release", "track", "artist", "genre", "descriptor", "label", "collage", "playlist"]
+
+# The path templates that can be set on a view. Tracks and playlists are flat lists of tracks.
+VIEW_TEMPLATE_KEYS: dict[VirtualViewEntity, list[str]] = {
+    "release": ["release", "track", "all_tracks"],
+    "track": ["track"],
+    "artist": ["release", "track", "all_tracks"],
+    "genre": ["release", "track", "all_tracks"],
+    "descriptor": ["release", "track", "all_tracks"],
+    "label": ["release", "track", "all_tracks"],
+    "collage": ["release", "track", "all_tracks"],
+    "playlist": ["track"],
+}
+
+
+@dataclass(frozen=True)
+class VirtualViewConfig:
+    """
+    A top-level directory of the virtual filesystem.
+
+    A view lists every entity of one kind. If it has a matcher, it only lists the releases and tracks
+    that match, and the entities that have at least one of them. Collage and playlist views cannot
+    have a matcher.
+    """
+
+    # The name of the directory.
+    name: str
+    entity: VirtualViewEntity
+    # Views are part of the virtual filesystem's cache keys, so they must be hashable. Names are
+    # unique, so we can exclude the unhashable fields.
+    matcher: Matcher | None = field(hash=False)
+    # Views without release directories only use the `track` template. See VIEW_TEMPLATE_KEYS.
+    path_templates: PathTemplateTriad = field(hash=False, repr=False)
+
+    @classmethod
+    def defaults(cls, t: PathTemplateConfig) -> list[VirtualViewConfig]:
+        """The views to use when none are configured. They are documented in VIRTUAL_FILESYSTEM.md."""
+
+        def strict(tag: Literal["new", "favorite", "releasetype"], value: str) -> Matcher:
+            return Matcher([tag], Pattern(value, strict=True))
+
+        return [
+            cls("1. Releases", "release", None, t.releases),
+            cls("1. Releases - New", "release", strict("new", "true"), t.releases_new),
+            cls("1. Releases - Favorites", "release", strict("favorite", "true"), t.releases_favorite),
+            cls("1. Releases - Added On", "release", None, t.releases_added_on),
+            cls("1. Releases - Released On", "release", None, t.releases_released_on),
+            cls("2. Artists", "artist", None, t.artists),
+            cls("3. Genres", "genre", None, t.genres),
+            cls("4. Descriptors", "descriptor", None, t.descriptors),
+            cls("5. Labels", "label", None, t.labels),
+            cls("6. Loose Tracks", "release", strict("releasetype", "loosetrack"), t.loose_tracks),
+            cls("7. Collages", "collage", None, t.collages),
+            cls("8. Playlists", "playlist", None, cls.default_templates("playlist", t)),
+        ]
+
+    @staticmethod
+    def default_templates(entity: VirtualViewEntity, t: PathTemplateConfig) -> PathTemplateTriad:
+        """The templates of a configured view that does not set its own."""
+        if entity == "track":
+            return PathTemplateTriad(t.releases.release, t.releases.all_tracks, t.releases.all_tracks)
+        if entity == "playlist":
+            return PathTemplateTriad(t.collages.release, t.playlists, t.playlists)
+        return {
+            "release": t.releases,
+            "artist": t.artists,
+            "genre": t.genres,
+            "descriptor": t.descriptors,
+            "label": t.labels,
+            "collage": t.collages,
+        }[entity]
+
+    @classmethod
+    def parse(cls, data: dict[str, Any], path_templates: PathTemplateConfig) -> VirtualViewConfig:
+        """
+        Modifies `data` by deleting any keys read. Raises a ValueError or RuleSyntaxError if the view
+        is invalid.
+        """
+        for key in ["name", "entity"]:
+            if key not in data:
+                raise ValueError(f"Missing key `{key}`")
+
+        name = data.pop("name")
+        if not isinstance(name, str):
+            raise ValueError(f"`name` must be a str: got {type(name)}")
+        if name in ["", ".", ".."] or "/" in name or "\0" in name:
+            raise ValueError(f"`name` must be a valid directory name: got {name!r}")
+        # The virtual filesystem looks up names in NFC.
+        name = normalize_unicode(name)
+
+        entity = data.pop("entity")
+        if entity not in get_args(VirtualViewEntity):
+            raise ValueError(f"`entity` must be one of {', '.join(get_args(VirtualViewEntity))}: got {entity!r}")
+
+        matcher = None
+        if "matcher" in data:
+            rawmatcher = data.pop("matcher")
+            if not isinstance(rawmatcher, str):
+                raise ValueError(f"`matcher` must be a str: got {type(rawmatcher)}")
+            if entity in ["collage", "playlist"]:
+                raise ValueError(f"`matcher` is not supported for {entity} views")
+            matcher = Matcher.parse(rawmatcher)
+
+        templates = deepcopy(cls.default_templates(entity, path_templates))
+        overrides = data.get("path_templates", {})
+        if not isinstance(overrides, dict):
+            raise ValueError(f"`path_templates` must be a table: got {type(overrides)}")
+        for key in VIEW_TEMPLATE_KEYS[entity]:
+            if key not in overrides:
+                continue
+            text = overrides.pop(key)
+            if not isinstance(text, str):
+                raise ValueError(f"`path_templates.{key}` must be a str: got {type(text)}")
+            setattr(templates, key, PathTemplate(text))
+        if not overrides:
+            data.pop("path_templates", None)
+
+        return cls(name=name, entity=entity, matcher=matcher, path_templates=templates)
+
+
 @dataclass(frozen=True)
 class VirtualFSConfig:
     mount_dir: Path
+
+    # The top-level directories, in order.
+    views: list[VirtualViewConfig]
 
     artists_whitelist: list[str] | None
     genres_whitelist: list[str] | None
@@ -78,7 +202,7 @@ class VirtualFSConfig:
     hide_labels_with_only_new_releases: bool
 
     @classmethod
-    def parse(cls, cfgpath: Path, data: dict[str, Any]) -> VirtualFSConfig:
+    def parse(cls, cfgpath: Path, data: dict[str, Any], path_templates: PathTemplateConfig) -> VirtualFSConfig:
         """Modifies `config` by deleting any keys read."""
         try:
             mount_dir = Path(data["mount_dir"]).expanduser()
@@ -89,6 +213,31 @@ class VirtualFSConfig:
             raise InvalidConfigValueError(
                 f"Invalid value for vfs.mount_dir in configuration file ({cfgpath}): must be a path"
             ) from e
+
+        views: list[VirtualViewConfig] = []
+        rawviews = data.pop("views", [])
+        if not isinstance(rawviews, list):
+            raise InvalidConfigValueError(
+                f"Invalid value for vfs.views in configuration file ({cfgpath}): Must be a list of views: got {type(rawviews)}"
+            )
+        for i, rawview in enumerate(rawviews):
+            try:
+                if not isinstance(rawview, dict):
+                    raise ValueError(f"Each view must be a table: got {type(rawview)}")
+                view = VirtualViewConfig.parse(rawview, path_templates)
+                if any(v.name == view.name for v in views):
+                    raise ValueError(f"`name` must be unique: got multiple views named {view.name!r}")
+            except (ValueError, RuleSyntaxError) as e:
+                raise InvalidConfigValueError(
+                    f"Invalid value for vfs.views in configuration file ({cfgpath}): view {i + 1}: {e}"
+                ) from e
+            views.append(view)
+            # Put the unrecognized keys back, so that we warn about them.
+            if rawview:
+                data[f"views[{i + 1}]"] = rawview
+        # The configured views replace the default ones instead of extending them.
+        if not views:
+            views = VirtualViewConfig.defaults(path_templates)
 
         def parse_names(key: str, entity: str) -> list[str] | None:
             try:
@@ -172,6 +321,7 @@ class VirtualFSConfig:
 
         return VirtualFSConfig(
             mount_dir=mount_dir,
+            views=views,
             artists_whitelist=artists_whitelist,
             genres_whitelist=genres_whitelist,
             descriptors_whitelist=descriptors_whitelist,
@@ -513,7 +663,7 @@ class Config:
             if not data["path_templates"]:
                 del data["path_templates"]
 
-        vfs_config = VirtualFSConfig.parse(cfgpath, data.get("vfs", {}))
+        vfs_config = VirtualFSConfig.parse(cfgpath, data.get("vfs", {}), path_templates)
 
         if data:
             unrecognized_accessors: list[str] = []
@@ -572,3 +722,10 @@ class Config:
             self.path_templates.parse()
         except InvalidPathTemplateError as e:
             raise InvalidConfigValueError(f"Invalid path template in for template {e.key}: {e}") from e
+        for i, view in enumerate(self.vfs.views):
+            try:
+                view.path_templates.parse()
+            except InvalidPathTemplateError as e:
+                raise InvalidConfigValueError(
+                    f"Invalid path template in vfs.views: view {i + 1} ({view.name}): template {e.key}: {e}"
+                ) from e

@@ -1,6 +1,8 @@
+import dataclasses
 import os
 import shutil
 import tomllib
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -121,34 +123,50 @@ def test_parse_collage_name_from_path(config: Config, source_dir: Path) -> None:
     with start_virtual_fs(config):
         # Directory path is resolved.
         path = str(config.vfs.mount_dir / "7. Collages" / "Rose Gold")
-        assert parse_collage_argument(path) == "Rose Gold"
+        assert parse_collage_argument(config, path) == "Rose Gold"
         # File path is resolved.
         path = str(source_dir / "!collages" / "Rose Gold.toml")
-        assert parse_collage_argument(path) == "Rose Gold"
+        assert parse_collage_argument(config, path) == "Rose Gold"
         # Name is no-opped.
-        assert parse_collage_argument("Rose Gold") == "Rose Gold"
+        assert parse_collage_argument(config, "Rose Gold") == "Rose Gold"
         # Directories that are not collages are not resolved to a collage name.
         path = str(config.vfs.mount_dir / "8. Playlists" / "Lala Lisa")
-        assert parse_collage_argument(path) == path
+        assert parse_collage_argument(config, path) == path
         path = str(source_dir / "Test Release 1")
-        assert parse_collage_argument(path) == path
+        assert parse_collage_argument(config, path) == path
+
+
+def test_parse_argument_from_path_in_decomposed_view(config: Config, source_dir: Path) -> None:
+    """Paths may have decomposed names, e.g. on MacOS, while view names are always composed."""
+    assert source_dir
+    views = [
+        dataclasses.replace(v, name={"collage": "Été", "playlist": "Thé"}[v.entity])
+        for v in config.vfs.views
+        if v.entity in ["collage", "playlist"]
+    ]
+    config = dataclasses.replace(config, vfs=dataclasses.replace(config.vfs, views=views))
+    with start_virtual_fs(config):
+        path = config.vfs.mount_dir / unicodedata.normalize("NFD", "Été") / "Rose Gold"
+        assert parse_collage_argument(config, str(path)) == "Rose Gold"
+        path = config.vfs.mount_dir / unicodedata.normalize("NFD", "Thé") / "Lala Lisa"
+        assert parse_playlist_argument(config, str(path)) == "Lala Lisa"
 
 
 def test_parse_playlist_name_from_path(config: Config, source_dir: Path) -> None:
     with start_virtual_fs(config):
         # Directory path is resolved.
         path = str(config.vfs.mount_dir / "8. Playlists" / "Lala Lisa")
-        assert parse_playlist_argument(path) == "Lala Lisa"
+        assert parse_playlist_argument(config, path) == "Lala Lisa"
         # File path is resolved.
         path = str(source_dir / "!playlists" / "Lala Lisa.toml")
-        assert parse_playlist_argument(path) == "Lala Lisa"
+        assert parse_playlist_argument(config, path) == "Lala Lisa"
         # Name is no-opped.
-        assert parse_playlist_argument("Lala Lisa") == "Lala Lisa"
+        assert parse_playlist_argument(config, "Lala Lisa") == "Lala Lisa"
         # Directories that are not playlists are not resolved to a playlist name.
         path = str(config.vfs.mount_dir / "7. Collages" / "Rose Gold")
-        assert parse_playlist_argument(path) == path
+        assert parse_playlist_argument(config, path) == path
         path = str(source_dir / "Test Release 1")
-        assert parse_playlist_argument(path) == path
+        assert parse_playlist_argument(config, path) == path
 
 
 def test_release_cover_command_names() -> None:

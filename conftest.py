@@ -13,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 from music.cache import CACHE_SCHEMA_PATH, process_string_for_fts, update_cache
 from music.common import VERSION, initialize_logging
-from music.config import Config, VirtualFSConfig
+from music.config import Config, VirtualFSConfig, VirtualViewConfig
 from music.templates import PathTemplateConfig
 
 logger = logging.getLogger(__name__)
@@ -101,6 +101,7 @@ def config(isolated_dir: Path) -> Config:
         stored_metadata_rules=[],
         vfs=VirtualFSConfig(
             mount_dir=mount_dir,
+            views=VirtualViewConfig.defaults(PathTemplateConfig.with_defaults()),
             artists_whitelist=None,
             genres_whitelist=None,
             descriptors_whitelist=None,

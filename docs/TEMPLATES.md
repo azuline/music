@@ -106,6 +106,15 @@ And the `playlists` template defaults to:
 {{ tracktitle }}
 ```
 
+If you define [custom views](./VIRTUAL_FILESYSTEM.md#custom-views), each view can set its own
+templates with its `path_templates.release`, `path_templates.track`, and `path_templates.all_tracks`
+options. The templates that a view does not set fall back to the templates in `[path_templates]` for
+its `entity`: a `release` view uses `releases.xxx`, an `artist` view uses `artists.xxx`, a `collage`
+view uses `collages.xxx`, and so on. A `playlist` view only has a `track` template, which falls back to
+`playlists`, and a `track` view only has a `track` template, which falls back to `releases.all_tracks`.
+The `releases_new`, `releases_favorite`, `releases_added_on`, `releases_released_on`, and
+`loose_tracks` templates are only used by the default views.
+
 # Template Language
 
 Templates are written in the Jinja templating language. See [Jinja's Template Designer
