@@ -309,16 +309,11 @@ class VirtualNameGenerator:
         self,
         release_parent: VirtualPath,
         releases: list[Release],
-        *,
-        only: set[str] | None = None,
     ) -> Iterator[tuple[Release, str]]:
         """
         Given a parent directory and a list of releases, calculates the virtual directory names
         for those releases, and returns a zipped iterator of the releases and their virtual
         directory names.
-
-        If `only` is passed, releases whose IDs are not in it are skipped, but still count towards
-        the positions of the other releases.
         """
         assert release_parent.view is not None
         template = release_parent.view.path_templates.release
@@ -326,9 +321,6 @@ class VirtualNameGenerator:
         seen: set[str] = {ALL_TRACKS}
         prefix_pad_size = len(str(len(releases)))
         for idx, release in enumerate(releases):
-            if only is not None and release.id not in only:
-                continue
-
             logtext = make_release_logtext(
                 title=release.releasetitle,
                 releasedate=release.releasedate,
@@ -410,15 +402,10 @@ class VirtualNameGenerator:
         self,
         track_parent: VirtualPath,
         tracks: list[Track],
-        *,
-        only: set[str] | None = None,
     ) -> Iterator[tuple[Track, str]]:
         """
         Given a parent directory and a list of tracks, calculates the virtual filenames for those
         tracks, and returns a zipped iterator of the tracks and their virtual filenames.
-
-        If `only` is passed, tracks whose IDs are not in it are skipped, but still count towards the
-        positions of the other tracks.
         """
         assert track_parent.view is not None
         templates = track_parent.view.path_templates
@@ -427,9 +414,6 @@ class VirtualNameGenerator:
         seen: set[str] = set()
         prefix_pad_size = len(str(len(tracks)))
         for idx, track in enumerate(tracks):
-            if only is not None and track.id not in only:
-                continue
-
             logtext = make_track_logtext(
                 title=track.tracktitle,
                 artists=track.trackartists,
@@ -820,11 +804,6 @@ class MusicLogicalCore:
         if p.view is None:
             return self.stat("dir")
 
-        # Whether this is the directory of an artist, playlist, etc., or its `!All Tracks` directory.
-        # Only then do we test the entity against the view's matcher. Releases below resolve through the
-        # name stores, which only contain names that were listed in this view.
-        is_entity_dir = not p.file and (p.release is None or p.release == ALL_TRACKS)
-
         # Playlists
         if p.playlist:
             playlist = get_playlist(self.config, p.playlist)
@@ -837,21 +816,11 @@ class MusicLogicalCore:
                 if not track_within_playlist(self.config, track_id, p.playlist):
                     raise llfuse.FUSEError(errno.ENOENT)
                 return self._getattr_track_outside_release(p)
-            track_ids = self._matching_track_ids(p.view)
-            if track_ids is not None and not any(
-                t.id in track_ids for t in get_playlist_tracks(self.config, p.playlist)
-            ):
-                raise llfuse.FUSEError(errno.ENOENT)
             return self.stat("dir")
 
         # Collages
         if p.collage:
             if not get_collage(self.config, p.collage):
-                raise llfuse.FUSEError(errno.ENOENT)
-            release_ids = self._matching_release_ids(p.view) if is_entity_dir else None
-            if release_ids is not None and not any(
-                r.id in release_ids for r in get_collage_releases(self.config, p.collage)
-            ):
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release == ALL_TRACKS and p.file:
                 track = get_track(self.config, self._get_track_id(p))
@@ -863,6 +832,10 @@ class MusicLogicalCore:
             tag, name = entity
             if not self._tag_entity_exists(tag, name):
                 raise llfuse.FUSEError(errno.ENOENT)
+            # Test the entity against the view's matcher for its own directory and its `!All Tracks`
+            # directory. Releases resolve through the name stores, which only contain names that were
+            # listed in this view.
+            is_entity_dir = not p.file and (p.release is None or p.release == ALL_TRACKS)
             release_ids = self._matching_release_ids(p.view) if is_entity_dir else None
             if release_ids is not None and not any(
                 r.id in release_ids
@@ -911,12 +884,6 @@ class MusicLogicalCore:
             return None
         return {r.id for r in find_releases_with_matching_track(self.config, view.matcher)}
 
-    def _matching_track_ids(self, view: VirtualViewConfig) -> set[str] | None:
-        """The tracks that match the view's matcher, or None if there is no matcher."""
-        if view.matcher is None:
-            return None
-        return {t.id for t in find_tracks_matching_rule(self.config, view.matcher)}
-
     @staticmethod
     def _includes_loose_tracks(view: VirtualViewConfig) -> bool:
         """Whether the release listings of a view include loose tracks: only if its matcher matches their type."""
@@ -929,19 +896,12 @@ class MusicLogicalCore:
     def _list_view_entities(self, view: VirtualViewConfig) -> list[str]:
         """
         List the unsanitized names of the artists, genres, collages, etc. in the root of a view. If
-        the view has a matcher, only the entities that have a matching release or track are listed.
+        the view has a matcher, only the entities that have a matching release are listed.
         """
         if view.entity == "playlist":
-            playlists = list_playlists(self.config)
-            if (track_ids := self._matching_track_ids(view)) is None:
-                return playlists
-            return [x for x in playlists if any(t.id in track_ids for t in get_playlist_tracks(self.config, x))]
-
+            return list_playlists(self.config)
         if view.entity == "collage":
-            collages = list_collages(self.config)
-            if (release_ids := self._matching_release_ids(view)) is None:
-                return collages
-            return [x for x in collages if any(r.id in release_ids for r in get_collage_releases(self.config, x))]
+            return list_collages(self.config)
 
         # A view with a matcher decides for itself which releases count, so the options that hide
         # entities which only have new releases do not apply to it.
@@ -980,36 +940,34 @@ class MusicLogicalCore:
     def _readdir_tracks(self, p: VirtualPath) -> Iterator[tuple[str, dict[str, Any]]]:
         """List a flat directory of tracks: a playlist, a track view, or an `!All Tracks` directory."""
         assert p.view is not None
-        only: set[str] | None = None
         if p.playlist:
             tracks = get_playlist_tracks(self.config, p.playlist)
-            only = self._matching_track_ids(p.view)
         elif p.collage:
             releases = get_collage_releases(self.config, p.collage)
             tracks = [t for _, ts in get_tracks_of_releases(self.config, releases) for t in ts]
-            only = self._matching_track_ids(p.view)
         elif entity := self._get_tag_entity(p):
             tag, name = entity
             tracks = find_tracks_matching_rule(self.config, Matcher([tag], Pattern(name, strict=True)))
-            only = self._matching_track_ids(p.view)
+            if p.view.matcher:
+                track_ids = [t.id for t in tracks]
+                tracks = find_tracks_matching_rule(self.config, p.view.matcher, track_ids=track_ids)
         elif p.view.matcher:
             tracks = find_tracks_matching_rule(self.config, p.view.matcher)
         else:
             tracks = list_tracks(self.config)
-        for trk, vname in self.vnames.list_track_paths(p, tracks, only=only):
+        for trk, vname in self.vnames.list_track_paths(p, tracks):
             yield vname, self.stat("file", trk.source_path)
 
     def _readdir_releases(self, p: VirtualPath) -> Iterator[tuple[str, dict[str, Any]]]:
         """List a directory of releases: a release view, or an artist, genre, collage, etc."""
         assert p.view is not None
-        only: set[str] | None = None
         if p.collage:
             releases = get_collage_releases(self.config, p.collage)
-            only = self._matching_release_ids(p.view)
         else:
             if entity := self._get_tag_entity(p):
                 releases = find_releases_matching_rule(self.config, self._release_matcher_for_tag_entity(*entity))
-                only = self._matching_release_ids(p.view)
+                if (release_ids := self._matching_release_ids(p.view)) is not None:
+                    releases = [r for r in releases if r.id in release_ids]
             elif p.view.matcher:
                 releases = find_releases_with_matching_track(self.config, p.view.matcher)
             else:
@@ -1018,7 +976,7 @@ class MusicLogicalCore:
             if not self._includes_loose_tracks(p.view):
                 releases = [r for r in releases if r.releasetype != "loosetrack"]
         yield ALL_TRACKS, self.stat("dir")
-        for rls, vname in self.vnames.list_release_paths(p, releases, only=only):
+        for rls, vname in self.vnames.list_release_paths(p, releases):
             yield vname, self.stat("dir", rls.source_path)
 
     def readdir(self, p: VirtualPath) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -1113,24 +1071,13 @@ class MusicLogicalCore:
         # 1. Create a new collage.
         # 2. Create a new playlist.
         if p.collage and p.release is None:
-            self._validate_is_unfiltered(p)
             create_collage(self.config, p.collage)
             return
         if p.playlist and p.file is None:
-            self._validate_is_unfiltered(p)
             create_playlist(self.config, p.playlist)
             return
 
         raise llfuse.FUSEError(errno.EACCES)
-
-    @staticmethod
-    def _validate_is_unfiltered(p: VirtualPath) -> None:
-        """
-        Collages and playlists cannot be created or deleted in a view that has a matcher. A new one
-        would not be visible in the view, and an existing one may have entries that are not visible.
-        """
-        if p.view and p.view.matcher:
-            raise llfuse.FUSEError(errno.EACCES)
 
     def rmdir(self, p: VirtualPath) -> None:
         logger.debug(f"LOGICAL: Received rmdir for {p=}")
@@ -1141,14 +1088,12 @@ class MusicLogicalCore:
         # 3. Delete a playlist.
         # 4. Delete a release.
         if p.collage and p.release is None:
-            self._validate_is_unfiltered(p)
             delete_collage(self.config, p.collage)
             return
         if p.collage and p.release and (release_id := self.vnames.lookup_release(p)):
             remove_release_from_collage(self.config, p.collage, release_id)
             return
         if p.playlist and p.file is None:
-            self._validate_is_unfiltered(p)
             delete_playlist(self.config, p.playlist)
             return
         if not p.collage and p.release and (release_id := self.vnames.lookup_release(p)):

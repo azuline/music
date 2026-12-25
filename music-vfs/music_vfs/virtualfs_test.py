@@ -283,8 +283,7 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
                 view("Favorite Artists", "artist", "favorite:^true$"),
                 view("Second Genres", "genre", "tracktitle:^Track 2$"),
                 view("New Labels", "label", "new:^true$"),
-                view("New Collages", "collage", "new:^true$"),
-                view("New Playlists", "playlist", "new:^true$"),
+                view("My Collages", "collage"),
                 view("My Playlists", "playlist"),
                 # Shells probe for files with this name, which we ignore inside of the views.
                 view("HEAD", "playlist"),
@@ -342,23 +341,10 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
         assert ls("Second Genres", "House", ALL_TRACKS) == {r1_track2}
         assert ls("New Labels") == {"Native State"}
 
-        # Collages and playlists keep the positions of their matching entries.
-        assert ls("New Collages") == {"Rose Gold"}
-        assert ls("New Collages", "Rose Gold") == {ALL_TRACKS, f"2. {R2_VNAME}"}
-        assert ls("New Collages", "Rose Gold", ALL_TRACKS) == {r2_track1}
-        assert not (root / "New Collages" / "Ruby Red").exists()
-        lala_lisa_t2 = "2. Violin Woman (feat. Conductor Woman) - Track 1.m4a"
-        assert ls("New Playlists") == {"Lala Lisa"}
-        assert ls("New Playlists", "Lala Lisa") == {"cover.jpg", lala_lisa_t2}
-        assert not (root / "New Playlists" / "Turtle Rabbit").exists()
-
-        # Collages and playlists cannot be created or deleted if some of them are filtered out.
-        for path in [root / "New Collages" / "New Tee", root / "New Playlists" / "New Tee"]:
-            with pytest.raises(PermissionError):
-                path.mkdir()
-        for path in [root / "New Collages" / "Rose Gold", root / "New Playlists" / "Lala Lisa"]:
-            with pytest.raises(PermissionError):
-                path.rmdir()
+        # Collage and playlist views list all of them, and are editable.
+        assert ls("My Collages") == {"Rose Gold", "Ruby Red"}
+        assert ls("My Collages", "Rose Gold") == {ALL_TRACKS, f"1. {R1_VNAME}", f"2. {R2_VNAME}"}
+        assert ls("My Playlists") == {"Lala Lisa", "Turtle Rabbit"}
         (root / "My Playlists" / "New Tee").mkdir()
         assert (config.music_source_dir / "!playlists" / "New Tee.toml").is_file()
 

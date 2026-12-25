@@ -76,8 +76,9 @@ class VirtualViewConfig:
     """
     A top-level directory of the virtual filesystem.
 
-    A view lists every entity of one kind. If it has a matcher, it only lists the releases, tracks,
-    and playlist/collage entries that match, and the entities that have at least one of them.
+    A view lists every entity of one kind. If it has a matcher, it only lists the releases and tracks
+    that match, and the entities that have at least one of them. Collage and playlist views cannot
+    have a matcher.
     """
 
     # The name of the directory.
@@ -154,6 +155,8 @@ class VirtualViewConfig:
             rawmatcher = data.pop("matcher")
             if not isinstance(rawmatcher, str):
                 raise ValueError(f"`matcher` must be a str: got {type(rawmatcher)}")
+            if entity in ["collage", "playlist"]:
+                raise ValueError(f"`matcher` is not supported for {entity} views")
             matcher = Matcher.parse(rawmatcher)
 
         templates = deepcopy(cls.default_templates(entity, path_templates))

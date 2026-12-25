@@ -416,6 +416,9 @@ def test_config_views_validation(tmp_path: Path, caplog: pytest.LogCaptureFixtur
         "view 1: `entity` must be one of release, track, artist, genre, descriptor, label, collage, playlist: got 'lalala'"
     )
     assert "view 1: Failed to parse matcher, invalid syntax" in error(ok + 'matcher = "lalala:x"')
+    for entity in ["collage", "playlist"]:
+        view = f'[[vfs.views]]\nname = "x"\nentity = "{entity}"\nmatcher = "new:^true$"'
+        assert error(view) == f"view 1: `matcher` is not supported for {entity} views"
     assert error(ok + "path_templates.track = 1") == "view 1: `path_templates.track` must be a str: got <class 'int'>"
 
     # Templates are only validated on demand.

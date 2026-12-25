@@ -151,7 +151,8 @@ Each view has the following options:
   | `playlist`   | `playlist/track`           |
 
 - `matcher`: Optional. Only show what matches this rules engine matcher. See
-  [Matchers](#matchers).
+  [Matchers](#matchers). Not supported for `collage` and `playlist` views, which always list all
+  collages or playlists.
 - `path_templates.release`, `path_templates.track`, and `path_templates.all_tracks`: Optional. The
   templates for the names in this view. See [Directory & Filename Templates](./TEMPLATES.md) for the
   defaults.
@@ -167,8 +168,6 @@ A view with a matcher is a filtered version of the same view without one:
 - A release is shown if at least one of its tracks matches. Its directory contains all of its tracks.
 - An artist, genre, descriptor, or label is shown if at least one of its releases matches. Its
   directory only contains those releases.
-- A collage or playlist is shown if at least one of its releases or tracks matches. Its directory only
-  contains the matching ones, which keep their position numbers.
 - `track` views and `!All Tracks` directories only contain the matching tracks.
 
 A few details to keep in mind:
@@ -180,9 +179,6 @@ A few details to keep in mind:
   like `releasetype:^loosetrack$`. Their tracks still appear in `track` views and `!All Tracks`.
 - The `vfs.x_blacklist` and `vfs.x_whitelist` options apply to all views. The
   `vfs.hide_x_with_only_new_releases` options only apply to views without a matcher.
-- Collages and playlists cannot be created or deleted from a view with a matcher, because the view may
-  not show all of them or all of their contents. Their releases and tracks can be added, removed, and
-  edited as usual.
 
 ## Default Views
 

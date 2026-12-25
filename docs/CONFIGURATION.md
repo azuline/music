@@ -202,7 +202,7 @@ default.track = """
 #   `genre`, `descriptor`, `label`, `collage`, or `playlist`.
 # - `matcher` is optional. It is a rules engine matcher; only the releases and
 #   tracks that match, and the artists, genres, etc. that have at least one of
-#   them, are shown.
+#   them, are shown. `collage` and `playlist` views do not support it.
 # - `path_templates.release`, `path_templates.track`, and
 #   `path_templates.all_tracks` are optional. They override the templates in
 #   `[path_templates]` for this view.
