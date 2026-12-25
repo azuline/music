@@ -64,6 +64,7 @@ def test_config_full() -> None:
                 max_filename_bytes = 255
                 ignore_release_directories = [ "dummy boy" ]
                 rename_source_files = true
+                extract_embedded_cover_arts = true
 
                 [[stored_metadata_rules]]
                 matcher = "tracktitle:lala"
@@ -114,6 +115,10 @@ def test_config_full() -> None:
                 genres_blacklist = [ "xxx" ]
                 descriptors_blacklist = [ "yyy" ]
                 labels_blacklist = [ "zzz" ]
+                artists_pinned = [ "aaa" ]
+                genres_pinned = [ "bbb" ]
+                descriptors_pinned = [ "ccc" ]
+                labels_pinned = [ "ddd" ]
                 hide_genres_with_only_new_releases = true
                 hide_descriptors_with_only_new_releases = true
                 hide_labels_with_only_new_releases = true
@@ -157,6 +162,7 @@ def test_config_full() -> None:
             write_parent_genres=True,
             max_filename_bytes=255,
             rename_source_files=True,
+            extract_embedded_cover_arts=True,
             path_templates=PathTemplateConfig(
                 source=PathTemplateTriad(
                     release=PathTemplate("{{ title }}"),
@@ -263,6 +269,10 @@ def test_config_full() -> None:
                 genres_blacklist=["xxx"],
                 descriptors_blacklist=["yyy"],
                 labels_blacklist=["zzz"],
+                artists_pinned=["aaa"],
+                genres_pinned=["bbb"],
+                descriptors_pinned=["ccc"],
+                labels_pinned=["ddd"],
             ),
         )
 
@@ -280,6 +290,7 @@ def test_config_normalizes_unicode() -> None:
             vfs.mount_dir = "~/music"
             vfs.artists_whitelist = ["{nfd}"]
             vfs.labels_blacklist = ["{nfd}"]
+            vfs.artists_pinned = ["{nfd}"]
             """
         )
         c = Config.parse(config_path_override=path)
@@ -289,6 +300,7 @@ def test_config_normalizes_unicode() -> None:
     assert c.label_aliases_parents_map == {f"{nfc} 2": [nfc]}
     assert c.vfs.artists_whitelist == [nfc]
     assert c.vfs.labels_blacklist == [nfc]
+    assert c.vfs.artists_pinned == [nfc]
 
 
 def test_config_whitelist() -> None:
@@ -316,6 +328,10 @@ def test_config_whitelist() -> None:
         assert c.vfs.genres_blacklist is None
         assert c.vfs.descriptors_blacklist is None
         assert c.vfs.labels_blacklist is None
+        assert c.vfs.artists_pinned == []
+        assert c.vfs.genres_pinned == []
+        assert c.vfs.descriptors_pinned == []
+        assert c.vfs.labels_pinned == []
 
 
 def test_config_not_found() -> None:
@@ -570,6 +586,15 @@ Failed to parse stored_metadata_rules in configuration file ({path}): rule {{'ma
             == f"Invalid value for rename_source_files in configuration file ({path}): Must be a bool: got <class 'str'>"
         )
 
+        # extract_embedded_cover_arts
+        write(config + '\nextract_embedded_cover_arts = "lalala"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for extract_embedded_cover_arts in configuration file ({path}): Must be a bool: got <class 'str'>"
+        )
+
 
 def test_vfs_config_value_validation() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -700,6 +725,22 @@ def test_vfs_config_value_validation() -> None:
         assert (
             str(excinfo.value)
             == f"Invalid value for vfs.labels_blacklist in configuration file ({path}): Each label must be of type str: got <class 'int'>"
+        )
+
+        # labels_pinned
+        write(config + '\nlabels_pinned = "lalala"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.labels_pinned in configuration file ({path}): Must be a list[str]: got <class 'str'>"
+        )
+        write(config + "\nlabels_pinned = [123]")
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.labels_pinned in configuration file ({path}): Each label must be of type str: got <class 'int'>"
         )
 
         # artists_whitelist + artists_blacklist

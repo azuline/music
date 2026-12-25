@@ -1,16 +1,17 @@
-For an introduction to Music, please visit the [README](../README.md).
+# Documentation
 
-For more detailed documentation, please visit the following files:
+Start with the [README](../README.md) for an introduction, installation instructions, and a
+quickstart. The documents below cover each topic in more depth:
 
 - [Configuration](./CONFIGURATION.md)
 - [Available Commands](./AVAILABLE_COMMANDS.md)
 - [Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md)
-- [Managing Playlists & Collages](./PLAYLISTS_COLLAGES.md)
 - [Managing Releases](./RELEASES.md)
+- [Managing Playlists & Collages](./PLAYLISTS_COLLAGES.md)
 - [Improving Your Music Metadata](./METADATA_TOOLS.md)
 - [Maintaining the Cache](./CACHE_MAINTENANCE.md)
 - [Directory & Filename Templates](./TEMPLATES.md)
 - [Tagging Conventions](./TAGGING_CONVENTIONS.md)
 - [Architecture](./ARCHITECTURE.md)
 
-The code is also commented somewhat decently, if you'd like to read the source.
+The source code is commented as well, if you would like to read it.

@@ -67,6 +67,11 @@ class VirtualFSConfig:
     genres_blacklist: list[str] | None
     descriptors_blacklist: list[str] | None
     labels_blacklist: list[str] | None
+    # Names prefixed with `!` in their virtual filesystem views so that they sort first.
+    artists_pinned: list[str]
+    genres_pinned: list[str]
+    descriptors_pinned: list[str]
+    labels_pinned: list[str]
 
     hide_genres_with_only_new_releases: bool
     hide_descriptors_with_only_new_releases: bool
@@ -85,133 +90,36 @@ class VirtualFSConfig:
                 f"Invalid value for vfs.mount_dir in configuration file ({cfgpath}): must be a path"
             ) from e
 
-        try:
-            artists_whitelist = data["artists_whitelist"]
-            del data["artists_whitelist"]
-            if not isinstance(artists_whitelist, list):
-                raise ValueError(f"Must be a list[str]: got {type(artists_whitelist)}")
-            for s in artists_whitelist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each artist must be of type str: got {type(s)}")
-            artists_whitelist = [normalize_unicode(s) for s in artists_whitelist]
-        except KeyError:
-            artists_whitelist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.artists_whitelist in configuration file ({cfgpath}): {e}"
-            ) from e
+        def parse_names(key: str, entity: str) -> list[str] | None:
+            try:
+                names = data[key]
+                del data[key]
+            except KeyError:
+                return None
+            try:
+                if not isinstance(names, list):
+                    raise ValueError(f"Must be a list[str]: got {type(names)}")
+                for s in names:
+                    if not isinstance(s, str):
+                        raise ValueError(f"Each {entity} must be of type str: got {type(s)}")
+            except ValueError as e:
+                raise InvalidConfigValueError(
+                    f"Invalid value for vfs.{key} in configuration file ({cfgpath}): {e}"
+                ) from e
+            return [normalize_unicode(s) for s in names]
 
-        try:
-            genres_whitelist = data["genres_whitelist"]
-            del data["genres_whitelist"]
-            if not isinstance(genres_whitelist, list):
-                raise ValueError(f"Must be a list[str]: got {type(genres_whitelist)}")
-            for s in genres_whitelist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each genre must be of type str: got {type(s)}")
-            genres_whitelist = [normalize_unicode(s) for s in genres_whitelist]
-        except KeyError:
-            genres_whitelist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.genres_whitelist in configuration file ({cfgpath}): {e}"
-            ) from e
-
-        try:
-            descriptors_whitelist = data["descriptors_whitelist"]
-            del data["descriptors_whitelist"]
-            if not isinstance(descriptors_whitelist, list):
-                raise ValueError(f"Must be a list[str]: got {type(descriptors_whitelist)}")
-            for s in descriptors_whitelist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each descriptor must be of type str: got {type(s)}")
-            descriptors_whitelist = [normalize_unicode(s) for s in descriptors_whitelist]
-        except KeyError:
-            descriptors_whitelist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.descriptors_whitelist in configuration file ({cfgpath}): {e}"
-            ) from e
-
-        try:
-            labels_whitelist = data["labels_whitelist"]
-            del data["labels_whitelist"]
-            if not isinstance(labels_whitelist, list):
-                raise ValueError(f"Must be a list[str]: got {type(labels_whitelist)}")
-            for s in labels_whitelist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each label must be of type str: got {type(s)}")
-            labels_whitelist = [normalize_unicode(s) for s in labels_whitelist]
-        except KeyError:
-            labels_whitelist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.labels_whitelist in configuration file ({cfgpath}): {e}"
-            ) from e
-
-        try:
-            artists_blacklist = data["artists_blacklist"]
-            del data["artists_blacklist"]
-            if not isinstance(artists_blacklist, list):
-                raise ValueError(f"Must be a list[str]: got {type(artists_blacklist)}")
-            for s in artists_blacklist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each artist must be of type str: got {type(s)}")
-            artists_blacklist = [normalize_unicode(s) for s in artists_blacklist]
-        except KeyError:
-            artists_blacklist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.artists_blacklist in configuration file ({cfgpath}): {e}"
-            ) from e
-
-        try:
-            genres_blacklist = data["genres_blacklist"]
-            del data["genres_blacklist"]
-            if not isinstance(genres_blacklist, list):
-                raise ValueError(f"Must be a list[str]: got {type(genres_blacklist)}")
-            for s in genres_blacklist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each genre must be of type str: got {type(s)}")
-            genres_blacklist = [normalize_unicode(s) for s in genres_blacklist]
-        except KeyError:
-            genres_blacklist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.genres_blacklist in configuration file ({cfgpath}): {e}"
-            ) from e
-
-        try:
-            descriptors_blacklist = data["descriptors_blacklist"]
-            del data["descriptors_blacklist"]
-            if not isinstance(descriptors_blacklist, list):
-                raise ValueError(f"Must be a list[str]: got {type(descriptors_blacklist)}")
-            for s in descriptors_blacklist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each descriptor must be of type str: got {type(s)}")
-            descriptors_blacklist = [normalize_unicode(s) for s in descriptors_blacklist]
-        except KeyError:
-            descriptors_blacklist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.descriptors_blacklist in configuration file ({cfgpath}): {e}"
-            ) from e
-
-        try:
-            labels_blacklist = data["labels_blacklist"]
-            del data["labels_blacklist"]
-            if not isinstance(labels_blacklist, list):
-                raise ValueError(f"Must be a list[str]: got {type(labels_blacklist)}")
-            for s in labels_blacklist:
-                if not isinstance(s, str):
-                    raise ValueError(f"Each label must be of type str: got {type(s)}")
-            labels_blacklist = [normalize_unicode(s) for s in labels_blacklist]
-        except KeyError:
-            labels_blacklist = None
-        except ValueError as e:
-            raise InvalidConfigValueError(
-                f"Invalid value for vfs.labels_blacklist in configuration file ({cfgpath}): {e}"
-            ) from e
+        artists_whitelist = parse_names("artists_whitelist", "artist")
+        genres_whitelist = parse_names("genres_whitelist", "genre")
+        descriptors_whitelist = parse_names("descriptors_whitelist", "descriptor")
+        labels_whitelist = parse_names("labels_whitelist", "label")
+        artists_blacklist = parse_names("artists_blacklist", "artist")
+        genres_blacklist = parse_names("genres_blacklist", "genre")
+        descriptors_blacklist = parse_names("descriptors_blacklist", "descriptor")
+        labels_blacklist = parse_names("labels_blacklist", "label")
+        artists_pinned = parse_names("artists_pinned", "artist") or []
+        genres_pinned = parse_names("genres_pinned", "genre") or []
+        descriptors_pinned = parse_names("descriptors_pinned", "descriptor") or []
+        labels_pinned = parse_names("labels_pinned", "label") or []
 
         if artists_whitelist and artists_blacklist:
             raise InvalidConfigValueError(
@@ -272,6 +180,10 @@ class VirtualFSConfig:
             genres_blacklist=genres_blacklist,
             descriptors_blacklist=descriptors_blacklist,
             labels_blacklist=labels_blacklist,
+            artists_pinned=artists_pinned,
+            genres_pinned=genres_pinned,
+            descriptors_pinned=descriptors_pinned,
+            labels_pinned=labels_pinned,
             hide_genres_with_only_new_releases=hide_genres_with_only_new_releases,
             hide_descriptors_with_only_new_releases=hide_descriptors_with_only_new_releases,
             hide_labels_with_only_new_releases=hide_labels_with_only_new_releases,
@@ -287,6 +199,7 @@ class Config:
     ignore_release_directories: list[str]
 
     rename_source_files: bool
+    extract_embedded_cover_arts: bool
     max_filename_bytes: int
     cover_art_stems: list[str]
     valid_art_exts: list[str]
@@ -469,6 +382,18 @@ class Config:
             ) from e
 
         try:
+            extract_embedded_cover_arts = data["extract_embedded_cover_arts"]
+            del data["extract_embedded_cover_arts"]
+            if not isinstance(extract_embedded_cover_arts, bool):
+                raise ValueError(f"Must be a bool: got {type(extract_embedded_cover_arts)}")
+        except KeyError:
+            extract_embedded_cover_arts = False
+        except ValueError as e:
+            raise InvalidConfigValueError(
+                f"Invalid value for extract_embedded_cover_arts in configuration file ({cfgpath}): {e}"
+            ) from e
+
+        try:
             ignore_release_directories = data["ignore_release_directories"]
             del data["ignore_release_directories"]
             if not isinstance(ignore_release_directories, list):
@@ -620,6 +545,7 @@ class Config:
             max_filename_bytes=max_filename_bytes,
             path_templates=path_templates,
             rename_source_files=rename_source_files,
+            extract_embedded_cover_arts=extract_embedded_cover_arts,
             ignore_release_directories=ignore_release_directories,
             stored_metadata_rules=stored_metadata_rules,
             vfs=vfs_config,

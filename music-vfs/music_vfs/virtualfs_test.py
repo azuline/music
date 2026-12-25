@@ -616,6 +616,42 @@ def test_virtual_filesystem_whitelist(config: Config) -> None:
 
 
 @pytest.mark.usefixtures("seeded_cache")
+def test_virtual_filesystem_pinned(config: Config) -> None:
+    new_config = dataclasses.replace(
+        config,
+        vfs=dataclasses.replace(
+            config.vfs,
+            artists_pinned=["Techno Man"],
+            genres_pinned=["Techno"],
+            descriptors_pinned=["Warm"],
+            labels_pinned=["Silk Music"],
+        ),
+    )
+    root = config.vfs.mount_dir
+    with start_virtual_fs(new_config):
+        # Pinned entries are prefixed with `!`, so they sort first. Unpinned entries are unchanged.
+        assert sorted(f.name for f in (root / "2. Artists").iterdir())[0] == "!Techno Man"
+        assert sorted(f.name for f in (root / "3. Genres").iterdir())[0] == "!Techno"
+        assert sorted(f.name for f in (root / "4. Descriptors").iterdir())[0] == "!Warm"
+        assert sorted(f.name for f in (root / "5. Labels").iterdir())[0] == "!Silk Music"
+        assert (root / "2. Artists" / "Bass Man").is_dir()
+        # The unprefixed names of the pinned entries no longer exist.
+        assert not (root / "2. Artists" / "Techno Man").exists()
+        assert not (root / "3. Genres" / "Techno").exists()
+        assert not (root / "4. Descriptors" / "Warm").exists()
+        assert not (root / "5. Labels" / "Silk Music").exists()
+        # The pinned directories contain the same releases and tracks as they would unpinned.
+        for pinned in [
+            root / "2. Artists" / "!Techno Man",
+            root / "3. Genres" / "!Techno",
+            root / "4. Descriptors" / "!Warm",
+            root / "5. Labels" / "!Silk Music",
+        ]:
+            assert (pinned / R1_VNAME / "01. Track 1.m4a").is_file()
+            assert (pinned / ALL_TRACKS / "Techno Man & Bass Man - 2023. Release 1 - Track 1.m4a").is_file()
+
+
+@pytest.mark.usefixtures("seeded_cache")
 def test_virtual_filesystem_hide_new_release_classifiers(config: Config) -> None:
     new_config = dataclasses.replace(
         config,

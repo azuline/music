@@ -96,6 +96,7 @@ def config(isolated_dir: Path) -> Config:
         max_filename_bytes=180,
         path_templates=PathTemplateConfig.with_defaults(),
         rename_source_files=False,
+        extract_embedded_cover_arts=False,
         ignore_release_directories=[],
         stored_metadata_rules=[],
         vfs=VirtualFSConfig(
@@ -108,6 +109,10 @@ def config(isolated_dir: Path) -> Config:
             genres_blacklist=None,
             descriptors_blacklist=None,
             labels_blacklist=None,
+            artists_pinned=[],
+            genres_pinned=[],
+            descriptors_pinned=[],
+            labels_pinned=[],
             hide_genres_with_only_new_releases=False,
             hide_descriptors_with_only_new_releases=False,
             hide_labels_with_only_new_releases=False,

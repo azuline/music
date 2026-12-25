@@ -1,34 +1,34 @@
 # Improving Your Music Metadata
 
-Music relies on the metadata embedded in your music files to organize your music into a useful
-virtual filesystem. This means that the quality of the music tags is important for getting the most
-out of Music.
+The virtual filesystem is organized entirely by the metadata embedded in your music files, so the
+library is only as useful as its tags are good.
 
-Therefore, Music also provides a text-based interface for manually modifying metadata and a rules
-engine for bulk updating metadata to improve the tags of your music library.
+This project therefore comes with two tools for improving the tags of your library: a text-based
+editor for modifying the metadata of one release by hand, and a rules engine for updating metadata
+in bulk.
 
 > [!NOTE]
-> Music has opinionated conventions for how metadata is stored in audio tags. See
+> Metadata is stored in audio tags following a set of opinionated conventions. See
 > [Tagging Conventions](./TAGGING_CONVENTIONS.md) for documentation.
 
 # Text-Based Release Editing
 
-Music supports editing a release's metadata as a text file via the `music releases edit` command. This
-command accepts a Release ID or a Release's virtual filesystem directory name.
+The `music releases edit` command edits a release's metadata as a text file. The command accepts a
+release's UUID or its path, in either the source directory or the virtual filesystem.
 
-So for example:
+For example:
 
 ```bash
 $ music releases edit "$vfs_mount_dir/1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP"
 $ music releases edit "018b4ff1-acdf-7ff1-bcd6-67757aea0fed"
 ```
 
-This command opens up a TOML representation of the release's metadata in your `$EDITOR`. Upon save
-and exit, the TOML's metadata is written to the file tags.
+The command opens a TOML representation of the release's metadata in your `$EDITOR`. When you save
+and exit, the metadata in the TOML is written to the audio tags and the release's datafile.
 
 > [!NOTE]
-> The Artist Role and Release Type fields must be one of the supported enum values. The supported
-> values are documented in [Tagging Conventions](./TAGGING_CONVENTIONS.md).
+> The artist `role` and the `releasetype` fields must be one of the supported values, which are
+> listed in [Tagging Conventions](./TAGGING_CONVENTIONS.md).
 
 An example of the release's TOML representation:
 
@@ -126,7 +126,7 @@ unrated. See [Managing Releases](./RELEASES.md) for more on ratings.
 ## Resuming a Failed Edit
 
 If the edited TOML cannot be applied (for example, because of a syntax error or an invalid value),
-Music does not discard your edits. The submitted TOML is saved to
+your edits are not discarded. The submitted TOML is saved to
 `$cache_dir/failed-release-edit.{release_id}.toml`, and the error message prints a command to resume
 the edit:
 
@@ -144,8 +144,8 @@ anyway.
 
 ## Without an Editor
 
-For scripts and agent harnesses that cannot drive an interactive `$EDITOR`, the same edit can be
-done in two steps. `--print` writes the release's TOML to stdout, and `--apply` submits an edited
+Scripts and agent harnesses that cannot drive an interactive `$EDITOR` can do the same edit in two
+steps. `--print` writes the release's TOML to stdout, and `--apply` submits an edited
 TOML from a file (or from stdin with `-`).
 
 ```bash
@@ -161,22 +161,22 @@ The rules engine commands also prompt for confirmation; pass `--yes` to skip the
 
 # Rules Engine
 
-Music's rule engine allows you to update metadata in bulk across your library.
+The rules engine updates metadata in bulk across your library.
 
-Rules consist of a _track matcher_, which matches against tracks in your library, and one or more
-_actions_, which modify the metadata of the matched tracks. The 6 available actions let you
+A rule consists of a _track matcher_, which selects tracks in your library, and one or more
+_actions_, which modify the metadata of the matched tracks. The six available actions let you
 _replace_ values, apply a regex substitution (_sed_), _split_ one value into multiple values,
 _delete_ values, _add_ new values, and _copy_ values from one tag to another.
 
-To run an ad hoc rule from the command line, use the following command:
+Run an ad hoc rule from the command line with:
 
 ```bash
 # Accepts one or more actions.
 $ music rules run [trackmatcher] [action]...
 ```
 
-Rules can also be stored in the configuration file to be ran on future additions to the library. Add
-one instance of the following block to the configuration file for each rule:
+Rules can also be stored in the configuration file, so that they can be run again as music is added
+to the library. Add one of the following blocks to the configuration file for each rule:
 
 ```toml
 [[stored_metadata_rules]]
@@ -184,18 +184,17 @@ matcher = "genre:^Kpop$"  # An example track matcher.
 actions = ["replace:K-Pop"]  # Example actions.
 ```
 
-The `music rules run-stored` command runs all stored rules. Note that Music runs rules and actions in
-the order they're defined in. So if multiple rules would modify one track, the earliest defined rule
-will be applied first, and later rules applied on the output of the first rule.
+The `music rules run-stored` command runs all stored rules. Rules and actions run in the order that
+they are defined in. If multiple rules modify the same track, the earliest rule is applied first,
+and each later rule is applied to the output of the rules before it.
 
 ## Demo
 
-Before diving into the mechanics and language of the rules engine, let's begin with a quick demo of
-how the rule engine works.
+Before diving into the mechanics and language of the rules engine, let's begin with a quick demo.
 
-Let's say that I am a LOOΠΔ fan (I mean, who isn't?). In my library, I have two of Chuu's releases,
-but the first is tagged as `CHUU`, and the second as `Chuu`. I want to normalize the former to
-`Chuu`. The following rule expresses this change:
+Let's say that I am a LOOΠΔ fan (I mean, who isn't?). My library has two of Chuu's releases, but the
+first is tagged as `CHUU`, and the second as `Chuu`. I want to normalize the former to `Chuu`. The
+following rule expresses this change:
 
 ```bash
 $ music rules run 'artist:^CHUU$' 'replace:Chuu'
@@ -213,25 +212,24 @@ CHUU - 2023. Howl/04. Aliens.opus
 CHUU - 2023. Howl/05. Hitchhiker.opus
       trackartist[main]: ['CHUU'] -> ['Chuu']
 
-Write changes to 5 tracks?  [Y/n] y
+Write changes to 5 tracks? [Y/n] y
 
-[01:10:58] INFO: Writing tag changes for rule matcher=trackartist,releaseartist:CHUU action=matched:CHUU/replace:Chuu
+[01:10:58] INFO: Writing tag changes for actions 'artist:^CHUU$/replace:Chuu'
 [01:10:58] INFO: Wrote tag changes to CHUU - 2023. Howl/01. Howl.opus
 [01:10:58] INFO: Wrote tag changes to CHUU - 2023. Howl/02. Underwater.opus
 [01:10:58] INFO: Wrote tag changes to CHUU - 2023. Howl/03. My Palace.opus
 [01:10:58] INFO: Wrote tag changes to CHUU - 2023. Howl/04. Aliens.opus
 [01:10:58] INFO: Wrote tag changes to CHUU - 2023. Howl/05. Hitchhiker.opus
-
-Applied tag changes to 5 tracks!
+[01:10:58] INFO: Applied tag changes to 5 tracks!
+[01:10:58] INFO: Updating cache for release CHUU - 2023. Howl
 ```
 
-And we now have only one Chuu in our library! Notice that the release artist, which is a tag of the
+There is now only one Chuu in the library! Notice that the release artist, which is a tag of the
 release, was changed once for the release and written to all of its tracks, while the track artist
 was changed on each track.
 
-Let's go through one more example. I want all of Chuu's releases to have the K-Pop genre. The
-following rule expresses that: for all releases with the releaseartist `Chuu`, add the `K-Pop` genre
-tag.
+Next, I want all of Chuu's releases to have the K-Pop genre. The following rule expresses that: for
+all releases with the release artist `Chuu`, add the `K-Pop` genre.
 
 ```bash
 $ music rules run 'releaseartist:^Chuu$' 'genre/add:K-Pop'
@@ -243,7 +241,7 @@ LOOΠΔ - 2017. Chuu
 
 Write changes to 7 tracks? [Y/n] y
 
-[01:14:57] INFO: Writing tag changes for rule matcher=artist:Chuu action=genre/replace-all:K-Pop
+[01:14:57] INFO: Writing tag changes for actions genre/add
 [01:14:57] INFO: Wrote tag changes to CHUU - 2023. Howl/01. Howl.opus
 [01:14:57] INFO: Wrote tag changes to CHUU - 2023. Howl/02. Underwater.opus
 [01:14:57] INFO: Wrote tag changes to CHUU - 2023. Howl/03. My Palace.opus
@@ -251,12 +249,13 @@ Write changes to 7 tracks? [Y/n] y
 [01:14:57] INFO: Wrote tag changes to CHUU - 2023. Howl/05. Hitchhiker.opus
 [01:14:57] INFO: Wrote tag changes to LOOΠΔ - 2017. Chuu/01. Heart Attack.opus
 [01:14:57] INFO: Wrote tag changes to LOOΠΔ - 2017. Chuu/02. Girl's Talk.opus
-
-Applied tag changes to 7 tracks!
+[01:14:57] INFO: Applied tag changes to 7 tracks!
+[01:14:57] INFO: Updating cache for release CHUU - 2023. Howl
+[01:14:57] INFO: Updating cache for release LOOΠΔ - 2017. Chuu
 ```
 
-Success! However, notice that one of Chuu's releases has the genre tag `Kpop`. Let's convert that
-`Kpop` tag to `K-Pop`, across the board.
+Success! However, one of Chuu's releases also has the genre `Kpop`. Let's convert every `Kpop` genre
+to `K-Pop`, across the whole library.
 
 ```bash
 $ music rules run 'genre:^Kpop$' 'replace:K-Pop'
@@ -268,7 +267,7 @@ LOOΠΔ - 2017. Chuu
 
 Write changes to 9 tracks? [Y/n] y
 
-[14:47:26] INFO: Writing tag changes for rule matcher=genre:Kpop action=matched:Kpop/replace:K-Pop
+[14:47:26] INFO: Writing tag changes for actions 'genre:^Kpop$/replace:K-Pop'
 [14:47:26] INFO: Wrote tag changes to G‐Dragon - 2012. ONE OF A KIND/01. One Of A Kind.opus
 [14:47:26] INFO: Wrote tag changes to G‐Dragon - 2012. ONE OF A KIND/02. 크레용 (Crayon).opus
 [14:47:26] INFO: Wrote tag changes to G‐Dragon - 2012. ONE OF A KIND/03. 결국.opus
@@ -278,14 +277,15 @@ Write changes to 9 tracks? [Y/n] y
 [14:47:26] INFO: Wrote tag changes to G‐Dragon - 2012. ONE OF A KIND/07. 불 붙여봐라.opus
 [14:47:26] INFO: Wrote tag changes to LOOΠΔ - 2017. Chuu/01. Heart Attack.opus
 [14:47:26] INFO: Wrote tag changes to LOOΠΔ - 2017. Chuu/02. Girl's Talk.opus
-
-Applied tag changes to 9 tracks!
+[14:47:26] INFO: Applied tag changes to 9 tracks!
+[14:47:26] INFO: Updating cache for release G‐Dragon - 2012. ONE OF A KIND
+[14:47:26] INFO: Updating cache for release LOOΠΔ - 2017. Chuu
 ```
 
-And we also normalized a G-Dragon release on the way!
+A G-Dragon release was normalized along the way!
 
-These rules were quite useful, so I'd like to store them, so that I can run them again in the future
-when new music is added to the library. To do so, I add the following text to my configuration file:
+These rules are worth keeping, so that I can run them again when new music is added to the library.
+To store them, I add the following text to my configuration file:
 
 ```toml
 [[stored_metadata_rules]]
@@ -299,21 +299,22 @@ matcher = "genre:^Kpop$"
 actions = ["replace:K-Pop"]
 ```
 
-The `music rules run-stored` command will run the above three rules, along with any other rules I
-have in my configuration file, on the entire library.
+The `music rules run-stored` command now runs these three rules, along with any other rules in my
+configuration file, on the entire library.
 
 ## Mechanics
 
-Now that we've seen a bit of what the rules engine is capable of, let's explore its mechanics.
+Now that we have seen some of what the rules engine can do, let's explore its mechanics.
 
-The rules engine runs in two steps: it first _matches_ tracks, and then _actions_ on those tracks.
-Each rule has one single track matcher and one or more actions. If multiple actions are specified,
-they are run in order of specification.
+The rules engine runs a rule in two steps: it first _matches_ tracks, and then runs the _actions_ on
+the matched tracks. Each rule has exactly one track matcher and one or more actions. Multiple
+actions run in the order that they are specified in.
 
 Tags belong either to a track or to a release. The _release tags_ are the `releasetitle`,
 `releaseartist[*]`, `releasetype`, `releasedate`, `originaldate`, `compositiondate`, `edition`,
-`catalognumber`, `genre`, `secondarygenre`, `descriptor`, `label`, `disctotal`, `new`, `favorite`,
-and `rating` tags. All other tags are _track tags_. The rules engine treats the two differently:
+`catalognumber`, `media`, `genre`, `secondarygenre`, `descriptor`, `label`, `disctotal`, `new`,
+`favorite`, and `rating` tags. All other tags are _track tags_. The rules engine treats the two
+differently:
 
 - A release tag is matched once per release. If a release matches, all of its tracks match.
 - An action on a release tag runs once per release, for every release that has at least one matched
@@ -365,74 +366,71 @@ The rules engine supports matching and acting on the following tags:
 - `favorite`
 - `rating`
 
-The `trackartist[*]`, `releaseartist[*]`, `genre`, `secondarygenre`,
-`descriptor`, and `label` tags are _multi-value_ tags, which have a slightly different behavior from
-single-value tags for some of the actions. We'll explore this difference in the [Actions](#actions)
-section.
+The `trackartist[*]`, `releaseartist[*]`, `genre`, `secondarygenre`, `descriptor`, and `label` tags
+are _multi-value_ tags. Some actions behave slightly differently on multi-value tags than on
+single-value tags; see [Multi-Value Tags](#multi-value-tags).
 
-The `new` and `favorite` tags will always be the string `true` or `false`.
+The value of the `new` and `favorite` tags is always the string `true` or `false`.
 
 The `rating` tag is the release's rating as a string (e.g. `90`), or the empty string if the release
 is unrated. Ratings are matched as strings, not compared as numbers: `rating:^90$` matches releases
 rated exactly 90. Setting the rating to an empty value or deleting it clears the rating.
 
-For convenience, the rules parser also allows you to specify _tag aliases_ in
-place of the above tags, which expand to multiple tags when matching. The
-supported aliases are:
+For convenience, _tag aliases_ can be used in place of the above tags. An alias expands to multiple
+tags. The supported aliases are:
 
 - `trackartist`: Expands to all the `trackartist[*]` tags.
 - `releaseartist`: Expands to all the `releaseartist[*]` tags.
 - `artist`: Expands to all `trackartist[*]` and `releaseartist[*]` tags.
 
-The specific `artist[role]`-style tags are only needed when you want to match on a specific role.
-The aliases provide a more convenient shorthand for most typical queries.
+The role-specific tags, such as `trackartist[guest]`, are only needed to match on a specific role.
+The aliases are a more convenient shorthand for most rules.
 
 ### Track Matchers
 
-Track matchers are a tuple of `(tags, pattern, flags)`.
+A track matcher is a tuple of `(tags, pattern, flags)`.
 
-The tags are a list of [supported tags](#tags). The pattern is a string. Tracks _match_ the track
-matcher if the `pattern` is a substring of one or more of the values in the given `tags`. Pattern
-matching is case sensitive.
+`tags` is a list of [supported tags](#tags), and `pattern` is a string. A track _matches_ the track
+matcher if the `pattern` is a substring of at least one value of the given `tags`. Matching is case
+sensitive. The pattern is a plain string, not a regex.
 
 The pattern supports strict prefix and suffix matching with the `^` and `$` characters,
-respectively. If the pattern starts with `^`, then the tag value must start with the pattern in
-order to match. If the pattern ends with `$`, then the tag value must end with the pattern in order
-to match.
+respectively. If the pattern starts with `^`, the tag value must start with the pattern in order to
+match. If the pattern ends with `$`, the tag value must end with the pattern in order to match.
 
-Use both `^` and `$` for a string equality match. Favor using strict equality patterns if possible,
-as they are less likely to match unrelated tags. For example, the pattern `^Chuu$` matches only the
-value `Chuu`,
+Use both `^` and `$` for a string equality match. Favor strict equality patterns where possible, as
+they are less likely to match unrelated values. For example, the pattern `Chuu` also matches the
+value `Chuu's Friends`, while the pattern `^Chuu$` matches only the value `Chuu`.
 
-If your pattern actually starts with `^` or ends with `$`, you can escape them with backslashes. For
-example, the pattern `\^.\$` matches the value `=^.$=`.
+If your pattern really does start with `^` or end with `$`, escape the character with a backslash.
+For example, the pattern `\^.\$` matches the value `=^.$=`.
 
-The flags allow you to configure the matching logic. The only available flag is `i`, which enables
-case-insensitive matching.
+`flags` modifies the matching logic. The only available flag is `i`, which makes the match case
+insensitive.
 
 ### Actions
 
-Actions are a tuple of `(tags, pattern, flags, kind, *kind_specific_args)`.
+An action is a tuple of `(tags, pattern, flags, kind, *kind_specific_args)`.
 
-`tags`, `pattern`, and `flags` together consist the tag matcher. The tag matcher determines which
-tags and values to modify on the matched track and has essentially the same semantics as the track
-matcher. The tag matcher may differ from the `tags` and `pattern` of the track matcher. For example,
-you can match tracks on `label:^SUNSEASKY$`, and modify their `genre` tags.
+`tags`, `pattern`, and `flags` together make up the _tag matcher_. The tag matcher determines which
+tags and values of a matched track are modified, and has the same semantics as the track matcher.
+The tag matcher may differ from the track matcher. For example, you can match tracks on
+`label:^SUNSEASKY$`, and modify their `genre` tags.
 
-By default, `tags` is set to `matched`, which means "action on the tags of the track matcher." And
-by default, `pattern` and `flags` are set to the `pattern` and `flags` of the track matcher, which
-restricts the modified tags to those matched by the track matcher. However, `pattern` does not
-default to the track matcher's pattern if `tags != matched`. In those cases, `pattern` defaults to
-null, which matches all values.
+By default, `tags` is `matched`, which means "act on the tags of the track matcher," and `pattern`
+and `flags` are those of the track matcher. An action with the default tag matcher therefore only
+modifies the values that the track matcher matched. If `tags` is set to anything other than
+`matched`, the `pattern` no longer defaults to the track matcher's pattern. It defaults to null,
+which matches all values.
 
-`kind` determines which action is taken on the pattern-matched tags. There are six kinds of
+`kind` determines what is done to the values that the tag matcher matched. There are six kinds of
 actions, each of which has _kind-specific args_:
 
-- `replace`: Replace the tag value. Has one argument: `replacement`. For
-- `sed`: Executes a regex substitution (via Python's `re.sub`) on the tag
-  value. Has two arguments: `pattern` and `replacement`.
-- `split`: Splits a tag value into multiple values. Has one argument:
-  `delimiter`, which is used to split the value. This action is only applicable to multi-value tags.
+- `replace`: Replaces the tag value. Has one argument: `replacement`.
+- `sed`: Executes a regex substitution (via Python's `re.sub`) on the tag value. Has two arguments:
+  `pattern` and `replacement`.
+- `split`: Splits a tag value into multiple values. Has one argument: `delimiter`, which is used to
+  split the value. This action is only applicable to multi-value tags.
 - `add`: Adds a value to the tag. Has one argument: `value`. This action is only applicable to
   multi-value tags.
 - `delete`: Deletes the matched tag value. Takes no arguments.
@@ -478,43 +476,42 @@ by file path.
 
 ### Multi-Value Tags
 
-Single-valued tags are pretty straightforward: if the tag value matches, either replace the value,
-sed the value, or delete the value.
+Single-value tags are straightforward: if the tag value matches the pattern, the value is replaced,
+substituted, or deleted.
 
-Multi-valued tags are more complicated. In multi-value tags, only values matching the pattern are
-acted upon. So, for example, given the genre tags `[K-Pop, Dance-Pop, Contemporary R&B]` and the
-action `genre:Pop/sed:p:b`, the result will be `[K-Pob, Dance-Pob, Contemporary R&B]`
-(`Contemporary R&B` is left untouched).
+Multi-value tags are more complicated. In a multi-value tag, only the values that match the pattern
+are acted upon. For example, given the genres `[K-Pop, Dance-Pop, Contemporary R&B]` and the action
+`genre:Pop/sed:p:b`, the result is `[K-Pob, Dance-Pob, Contemporary R&B]`: `Contemporary R&B` does
+not contain `Pop` and is left untouched.
 
-In order to act on all the values, the pattern can be set to null. Then the action will run over all
-values in the tag. This can be used to, for example, fully replace a tag. For example, given the
-above three genre tags, the action `genre:/replace:Hi;High` will result in `[Hi, High]`.
+To act on all the values, set the pattern to null. The action then runs over every value in the
+tag. This can be used to replace a tag entirely. For example, given the above three genres, the
+action `genre:/replace:Hi;High` results in `[Hi, High]`.
 
-There are three additional mechanics affecting multi-value tags:
+Three more mechanics apply to multi-value tags:
 
-- If the new value in a multi-valued tag contains a `;`, the value will be split into multiple
-  values, with `;` as the delimiter. This allows you to create multiple values from a single value
-  (e.g. `[Hi, High]`!).
-- If the new value is an empty string, it is removed from the result. This can be used, for example,
-  in the `sed` action to remove values based on a regex pattern.
-- The values in the tag are deduplicated. If this were not the case, we would have gotten
-  `[Hi, High, Hi, High, Hi, High]` in the previous example. Instead, we got `[Hi, High]`.
+- If a new value contains a `;`, it is split into multiple values, with `;` as the delimiter. This
+  is how one value became the two values `[Hi, High]` above.
+- If a new value is an empty string, it is removed from the result. Use this with the `sed` action
+  to remove values based on a regex.
+- The values in the tag are deduplicated. Without this, the previous example would have resulted in
+  `[Hi, High, Hi, High, Hi, High]` instead of `[Hi, High]`.
 
 ## Rule Language
 
-Music provides a Domain Specific Language (DSL) for defining rules. The DSL is the only way to
-specify a rule.
+Rules are written in a small Domain Specific Language (DSL). The DSL is the only way to specify a
+rule.
 
-Matchers are specified as `tags:pattern`. `tags` is a comma-delimited array of tags, and `pattern`
-is a string. For example:
+A matcher is written as `tags:pattern` or `tags:pattern:flags`. `tags` is a comma-delimited list of
+tags, and `pattern` is a string. For example:
 
 - `tracktitle:Hello`
 - `tracktitle,releasetitle:^Hello`
 - `tracktitle:Hello:i`
 
-Actions are specified as `tags:pattern/kind:{kind_args}`. `tags` and `pattern` are optional, as
-they default to the matcher's `tags` and `pattern`. `kind` is one of the six supported action
-kinds. And `kind_args` are colon-delimited arguments for the specific kind of action. For example:
+An action is written as `tags:pattern/kind:{kind_args}`. `tags` and `pattern` are optional, as they
+default to the `tags` and `pattern` of the matcher. `kind` is one of the six action kinds, and
+`kind_args` are the colon-delimited arguments of that kind of action. For example:
 
 - `replace:Hi`
 - `sed:.*:hi`
@@ -528,12 +525,12 @@ kinds. And `kind_args` are colon-delimited arguments for the specific kind of ac
 - `matched:new-pattern:i/replace:Hi`
 - `label:/delete` _(null pattern)_
 
-Any colon and slash characters that are not delimiters must be escaped. Colons and slashes can be
-escaped by doubling them. For example: `sed:::://` replaces the `:` character with `/`.
+Colons and slashes that are not delimiters must be escaped by doubling them. For example,
+`sed:::://` replaces the `:` character with `/`.
 
 > [!NOTE]
-> When writing sed rules in the Shell and in TOML, carefully escape your backslashes. You may need
-> to double-escape them, once for the shell/TOML, and another time for Music's sed.
+> When writing `sed` actions in the shell or in TOML, escape your backslashes carefully. You may
+> need to escape them twice: once for the shell or TOML, and once more for the regex.
 
 The formal syntax is defined by the following grammar:
 
@@ -556,10 +553,10 @@ The formal syntax is defined by the following grammar:
 
 ## Ignoring Tracks
 
-Tracks can be excluded from a specific rule by specifying an ignore matcher. Tracks which match an
-ignore matcher are excluded from the rule even if they match the track matcher.
+Tracks can be excluded from a rule with an _ignore matcher_. A track that matches an ignore matcher
+is excluded from the rule even if it matches the track matcher.
 
-On the command line, ignore matchers may be specified via the `--ignore/-i` option:
+On the command line, ignore matchers are specified with the `--ignore/-i` option:
 
 ```bash
 $ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Eli & Fur$'
@@ -567,7 +564,7 @@ $ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Eli & Fur$'
 $ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Eli & Fur$' --ignore 'artist:^Above & Beyond$'
 ```
 
-And in stored rules, ignore matchers may be specified with the `ignore` key:
+In stored rules, ignore matchers are specified with the `ignore` key:
 
 ```toml
 [[stored_metadata_rules]]
@@ -576,13 +573,9 @@ actions = ["split: & "]
 ignore = ["artist:^Eli & Fur$"]
 ```
 
-## Examples
-
-_TODO_
-
 ## Dry Runs
 
-You can preview a rule's changes with the `--dry-run` flag. For example:
+Preview the changes of a rule without writing them with the `--dry-run/-d` flag. For example:
 
 ```bash
 $ music rules run --dry-run 'releaseartist:^Chuu$' 'genre/add:K-Pop'
@@ -591,6 +584,77 @@ CHUU - 2023. Howl
       genre: [] -> ['K-Pop']
 LOOΠΔ - 2017. Chuu
       genre: ['Kpop'] -> ['Kpop', 'K-Pop']
+[01:14:57] INFO: This is a dry run, aborting. 7 tracks would have been modified.
+```
 
-This is a dry run, aborting. 7 tracks would have been modified.
+Without `--dry-run`, the rules engine commands print the same preview and then ask for confirmation
+before writing anything. Pass `--yes/-y` to skip the confirmation.
+
+## Examples
+
+The following rules show the rules engine applied to common cleanup tasks. Each is written as the
+arguments of `music rules run`: a matcher followed by one or more actions.
+
+Rename a genre everywhere:
+
+```bash
+$ music rules run 'genre:^Hip-Hop$' 'replace:Hip Hop'
+```
+
+Replace one genre with multiple genres. A `;` in the replacement splits it into multiple values:
+
+```bash
+$ music rules run 'genre:^Alternative Pop/Rock$' 'replace:Alternative Rock;Pop Rock'
+```
+
+Remove a placeholder label from every release that has it. Only the matched value is deleted; other
+labels on the release are kept:
+
+```bash
+$ music rules run 'label:^[no label]$' 'delete'
+```
+
+Remove all labels from the releases of one artist. The null pattern in `label:` selects every label:
+
+```bash
+$ music rules run 'releaseartist:^Chuu$' 'label:/delete'
+```
+
+Split artists that were tagged as a single name, except for the duos that really are one artist:
+
+```bash
+$ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Above & Beyond$'
+```
+
+Set the release type of every release by "Various Artists". The matcher and the action use
+different tags:
+
+```bash
+$ music rules run 'releaseartist:^Various Artists$' 'releasetype/replace:compilation'
+```
+
+Strip a suffix from track titles with a regex. The `i` flag makes the matcher case insensitive, and
+`(?i)` does the same for the regex:
+
+```bash
+$ music rules run 'tracktitle: - remastered$:i' 'sed:(?i) - remastered$:'
+```
+
+Move edition information from the release title into the `edition` tag. The two actions run in
+order on the same matched releases:
+
+```bash
+$ music rules run 'releasetitle: (Deluxe Edition)$' 'sed: \(Deluxe Edition\)$:' 'edition/replace:Deluxe'
+```
+
+Tag every release that you have not listened to yet:
+
+```bash
+$ music rules run 'new:^true$' 'descriptor/add:unheard'
+```
+
+Mark every release rated 100 as a favorite:
+
+```bash
+$ music rules run 'rating:^100$' 'favorite/replace:true'
 ```

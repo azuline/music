@@ -1,46 +1,58 @@
 # Browsing the Virtual Filesystem
 
-The virtual filesystem is the primary "User Interface" of Music. It exposes a meaningful music
-library organization as the filesystem. Since the filesystem is a foundational API, other programs
-can trivially integrate with Music. For example, Music can used with a file manager like
-[nnn](https://github.com/jarun/nnn) and a media player like [mpv](https://mpv.io/).
+The virtual filesystem is the primary user interface of this project. It presents the music library
+as a directory tree organized by the library's metadata. Because every program can read files, other
+programs integrate with the library for free: browse it with a file manager like
+[nnn](https://github.com/jarun/nnn) and play it with a media player like [mpv](https://mpv.io/).
 
 # Mounting & Unmounting
 
-You can mount the virtual filesystem `music fs mount` command. By default, this starts a backgrounded
-daemon. You can run the filesystem in the foreground with the `--foreground/-f` flag.
+Mount the virtual filesystem with the `music fs mount` command. By default, the command starts a
+daemon in the background. Pass the `--foreground/-f` flag to run the filesystem in the foreground
+instead.
 
-You can unmount the virtual filesystem with the `music fs unmount` command. This command simply calls
-`umount` under the hood. Thus, this command is subject to the restrictions of `umount`. Including:
-if the virtual filesystem is currently in use, unmounting command will fail.
+Unmount the virtual filesystem with the `music fs unmount` command. This command calls `umount`, so
+it has the same restrictions as `umount`: for example, unmounting fails while the virtual filesystem
+is in use.
 
 # Directory Structure
 
-Music has 12 top-level directories, each of which is a different view into the library. They are:
+The virtual filesystem has 12 top-level directories. Each one is a different view of the library:
 
-1. `Releases`
-2. `Releases - New`
-3. `Releases - Favorites`
-4. `Releases - Added On`
-5. `Releases - Released On`
-6. `Artists`
-7. `Genres`
-8. `Descriptors`
-9. `Labels`
-10. `Loose Tracks`
-11. `Collages`
-12. `Playlists`
+- `1. Releases`
+- `1. Releases - New`
+- `1. Releases - Favorites`
+- `1. Releases - Added On`
+- `1. Releases - Released On`
+- `2. Artists`
+- `3. Genres`
+- `4. Descriptors`
+- `5. Labels`
+- `6. Loose Tracks`
+- `7. Collages`
+- `8. Playlists`
 
-Most directories should be fairly intuitive. They are numbered in the filesystem to create an
-intentional ordering.
+The names are numbered so that the directories sort in a deliberate order.
+
+Most of the views are self-explanatory. The sections below describe the ones that are not.
+
+## Added On and Released On
+
+These two views list the same releases as `1. Releases`, sorted by date. By default, each release
+name is prefixed with the date the release was added to the library (`Added On`) or the date the
+release came out (`Released On`), so that a plain `ls` sorts the releases chronologically:
+
+```bash
+$ ls -1 "1. Releases - Added On/"
+'[2023-10-23] BLACKPINK - 2016. SQUARE ONE - Single'
+'[2023-10-25] NewJeans - 2022. Ditto - Single'
+```
 
 ## Loose Tracks
 
-The only one that may not be intuitive is Loose Tracks. These are releases with the release type set
-to `loosetrack`. Releases with the release type `loosetrack` are excluded from the standard release
-views' release directory listings; as releases, they are only listed in the Loose Tracks view. This
-feature is intended to allow storing random one-off tracks for the sake of playlisting without
-polluting the releases list with many small entries.
+The Loose Tracks view lists the releases whose release type is `loosetrack`. These releases are
+left out of every other view's list of releases. This lets you keep one-off tracks for playlists
+without filling the release views with many single-track entries.
 
 Loose tracks can still be added to playlists and collages, and their tracks still appear in the flat
 `!All Tracks` directories described below (for example, `1. Releases/!All Tracks`).
@@ -49,8 +61,8 @@ Loose tracks can still be added to playlists and collages, and their tracks stil
 
 Every release view, every individual artist, genre, descriptor, and label, the Loose Tracks view,
 and every collage contains a special `!All Tracks` directory. This directory contains all the tracks
-of the releases in that view, flattened into a single directory. This is useful for shuffling
-everything by an artist or in a genre without descending into each release. For example:
+of the releases in that view, flattened into a single directory. Use it to shuffle everything by an
+artist or in a genre without descending into each release. For example:
 
 ```bash
 $ cd $vfs_mount_dir
@@ -63,36 +75,53 @@ $ ls -1 "2. Artists/LOOΠΔ/!All Tracks/"
 $ mpv --shuffle "3. Genres/K-Pop/!All Tracks/"
 ```
 
-The names of the tracks in an `!All Tracks` directory are configured by the `xxx.all_tracks` path
+The names of the tracks in an `!All Tracks` directory are set by the `xxx.all_tracks` path
 templates.
 
 # Directory and File Names
 
-Music constructs a "virtual" directory name for each release and "virtual" file name for each track.
-These filenames are different from the release's filenames in the source directory. Music uses the
-source directory's metadata tags to generate the virtual names. Therefore, when the music tags
-change, the virtual names auto-update in response.
+Each release has a virtual directory name and each track has a virtual file name. These names differ
+from the names in the source directory: they are generated from the audio tags, so they change
+whenever the tags change.
 
 The directory and file names are configurable. See [Directory & Filename Templates](./TEMPLATES.md)
 for details.
 
-Music also exposes all cover art under the filename `cover.{ext}`, regardless of the filename in the
-source directory. Music also exposes the `.rose.{uuid}.toml` datafile in the virtual filesystem.
+Cover art always appears as `cover.{ext}`, regardless of its filename in the source directory. The
+release's `.rose.{uuid}.toml` datafile is also visible in the release's virtual directory.
 
-# Hiding Artists, Genres, and Labels
+# Hiding Artists, Genres, Descriptors, and Labels
 
-Music supports hiding individual artists, genres, and labels in their view directories (`Artists`,
-`Genres`, and `Labels`) with the `vfs.x_blacklist` and `vfs.x_whitelist` configuration parameters.
-See [Configuration](./CONFIGURATION.md) for additional documentation on configuring the blacklist or
+Individual artists, genres, descriptors, and labels can be hidden from their view directories
+(`Artists`, `Genres`, `Descriptors`, and `Labels`) with the `vfs.x_blacklist` and `vfs.x_whitelist`
+configuration options. See [Configuration](./CONFIGURATION.md) for how to set a blacklist or a
 whitelist.
+
+# Pinning Artists, Genres, Descriptors, and Labels
+
+Favorite artists, genres, descriptors, and labels can be pinned to the top of their view directories
+with the `vfs.x_pinned` configuration parameters. The directory name of a pinned entry is prefixed
+with `!`, so that file managers sort it before the unpinned entries. For example, with
+`vfs.artists_pinned = ["LOOΠΔ"]`:
+
+```bash
+$ ls -1 "2. Artists/"
+'!LOOΠΔ'
+'BLACKPINK'
+'NewJeans'
+...
+```
+
+A pinned entry is only available under its prefixed name. See [Configuration](./CONFIGURATION.md)
+for additional documentation.
 
 # Operations
 
-Music allows you to modify the library through the virtual filesystem.
+The library can be modified through the virtual filesystem.
 
-Modifying files in the virtual filesystem is passed through to the underlying file. Other
-operations, such as creating files and directories, renaming them, and deleting them translate into
-specific Music actions.
+Writes to a file in the virtual filesystem are passed through to the underlying source file. Other
+operations, such as creating, renaming, and deleting files and directories, are translated into
+specific actions on the library. For example, deleting a release's directory deletes the release.
 
 See [Managing Releases](./RELEASES.md) and [Managing Playlists & Collages](./PLAYLISTS_COLLAGES.md)
-for documentation on the supported virtual filesystem operations.
+for the supported virtual filesystem operations.
