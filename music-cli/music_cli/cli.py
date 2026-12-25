@@ -320,6 +320,21 @@ def unmount(ctx: Context) -> None:
     unmount_virtualfs(ctx.config)
 
 
+@cli.command()
+@click.argument("release", type=click.Path(), nargs=1, required=False)
+@click.option("--rename/--no-rename", default=None, help="Rename the source directories and files per the source path templates (default: the rename_source_files configuration option).")  # fmt: skip
+@click.option("--extract-covers/--no-extract-covers", default=None, help="Move the cover arts embedded in the tracks into external cover art files (default: the extract_embedded_cover_arts configuration option).")  # fmt: skip
+@click.pass_obj
+def reflush(ctx: Context, release: str | None, rename: bool | None, extract_covers: bool | None) -> None:
+    """
+    Rewrite the tags of a release's tracks in Music's canonical format, move its embedded cover arts
+    into an external cover art file, and rename its source directory and files per the source path
+    templates. Accepts a release's UUID/path. If no release is specified, all releases are reflushed.
+    """
+    release_ids = [parse_release_argument(release, c=ctx.config)] if release is not None else None
+    reflush_releases(ctx.config, release_ids, rename=rename, extract_covers=extract_covers)
+
+
 @cli.group()
 def releases() -> None:
     """Manage releases."""
@@ -427,21 +442,6 @@ def delete_release_cmd(ctx: Context, release: str) -> None:
     """
     release = parse_release_argument(release, c=ctx.config)
     delete_release(ctx.config, release)
-
-
-@releases.command()
-@click.argument("release", type=click.Path(), nargs=1, required=False)
-@click.option("--rename/--no-rename", default=None, help="Rename the source directories and files per the source path templates (default: the rename_source_files configuration option).")  # fmt: skip
-@click.option("--extract-covers/--no-extract-covers", default=None, help="Move the cover arts embedded in the tracks into external cover art files (default: the extract_embedded_cover_arts configuration option).")  # fmt: skip
-@click.pass_obj
-def reflush(ctx: Context, release: str | None, rename: bool | None, extract_covers: bool | None) -> None:
-    """
-    Rewrite the tags of a release's tracks in Music's canonical format, move its embedded cover arts
-    into an external cover art file, and rename its source directory and files per the source path
-    templates. Accepts a release's UUID/path. If no release is specified, all releases are reflushed.
-    """
-    release_ids = [parse_release_argument(release, c=ctx.config)] if release is not None else None
-    reflush_releases(ctx.config, release_ids, rename=rename, extract_covers=extract_covers)
 
 
 @releases.command(name="set-cover")

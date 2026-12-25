@@ -38,7 +38,7 @@ All other release metadata is stored in the audio tags. See
 [Tagging Conventions](./TAGGING_CONVENTIONS.md).
 
 The release directories and track files in `$music_source_dir` can be renamed to match their tags
-with the `music releases reflush` command. See
+with the `music reflush` command. See
 [Reflush Tags and Rename Source Files](#reflush-tags-and-rename-source-files).
 
 # "New" Releases
@@ -335,7 +335,7 @@ Write changes to 1 tracks? [Y/n] y
 ## Reflush Tags and Rename Source Files
 
 The cache update only ever writes the release and track IDs to your audio files, and it never moves
-or renames anything in the source directory. The `music releases reflush` command is the on-demand
+or renames anything in the source directory. The `music reflush` command is the on-demand
 way to rewrite every tag in the canonical format (see
 [Tagging Conventions](./TAGGING_CONVENTIONS.md)) and to rename the source directories and files.
 
@@ -346,9 +346,9 @@ configuration option is true, it then renames the release directory and track fi
 every release in the library.
 
 ```bash
-$ music releases reflush "$music_source_dir/LOONA - 2017. Kim Lip"
+$ music reflush "$music_source_dir/LOONA - 2017. Kim Lip"
 
-$ music releases reflush --rename
+$ music reflush --rename
 ```
 
 ### Extract Embedded Cover Art
@@ -381,7 +381,7 @@ a different image. Only JPEG and PNG images are extracted, and only if the `cove
 other embedded images are left alone with a warning.
 
 ```bash
-$ music releases reflush --extract-covers "$music_source_dir/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match"
+$ music reflush --extract-covers "$music_source_dir/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match"
 [02:13:17] INFO: Extracted the embedded cover art of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to cover.jpg
 [02:13:17] INFO: Removed the embedded cover art from 01. LOOΠΔ ODD EYE CIRCLE - ODD.opus in release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
 ...
