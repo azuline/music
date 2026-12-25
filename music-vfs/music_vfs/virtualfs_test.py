@@ -372,6 +372,34 @@ def test_virtual_filesystem_all_tracks_of_aliases_and_guests(config: Config) -> 
                 assert f.read_bytes() == b""
 
 
+@pytest.mark.usefixtures("seeded_cache")
+def test_virtual_filesystem_colliding_names_in_different_views(config: Config) -> None:
+    """Names that are the same once sanitized must resolve to the one that is listed in the view."""
+    templates = config.path_templates.artists
+    config = dataclasses.replace(
+        config,
+        vfs=dataclasses.replace(
+            config.vfs,
+            views=[
+                VirtualViewConfig("One", "artist", Matcher.parse("releasetitle:^Release 1$"), templates),
+                VirtualViewConfig("Two", "artist", Matcher.parse("releasetitle:^Release 2$"), templates),
+            ],
+        ),
+    )
+    with sqlite3.connect(config.cache_database_path) as conn:
+        conn.execute("UPDATE releases_artists SET artist = 'AC/DC' WHERE artist = 'Techno Man'")
+        conn.execute("UPDATE releases_artists SET artist = 'AC_DC' WHERE artist = 'Violin Woman'")
+
+    root = config.vfs.mount_dir
+    with start_virtual_fs(config):
+        for view in ["One", "Two"]:
+            assert "AC_DC" in {x.name for x in (root / view).iterdir()}
+        for view, title in [("One", "Release 1"), ("Two", "Release 2")]:
+            releases = {x.name for x in (root / view / "AC_DC").iterdir()} - {ALL_TRACKS}
+            assert len(releases) == 1
+            assert title in releases.pop()
+
+
 def test_virtual_filesystem_write_files(
     config: Config,
     source_dir: Path,  # noqa: ARG001

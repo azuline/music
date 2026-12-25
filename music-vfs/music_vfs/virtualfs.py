@@ -537,7 +537,8 @@ class Sanitizer:
     Converts artist/genre/descriptor/label names into their virtual directory names and back. The
     virtual directory name is the sanitized name, prefixed with `!` if the name is pinned in the
     configuration so that it sorts to the top of its view. The mappings are kept per entity type, as
-    the same name may be pinned as an artist but not as a label.
+    the same name may be pinned as an artist but not as a label. The inverse mapping is also kept per
+    view, as names that are the same once sanitized may each be listed in a different view.
     """
 
     def __init__(self, config: Config, music: MusicLogicalCore) -> None:
@@ -550,22 +551,22 @@ class Sanitizer:
             "label": set(config.vfs.labels_pinned),
         }
         self._to_sanitized: dict[tuple[TagEntity, str], str] = {}
-        self._to_unsanitized: dict[tuple[TagEntity, str], str] = {}
+        self._to_unsanitized: dict[tuple[VirtualPath, TagEntity, str], str] = {}
 
-    def sanitize(self, entity: TagEntity, unsanitized: str) -> str:
+    def sanitize(self, entity: TagEntity, unsanitized: str, parent: VirtualPath) -> str:
         try:
-            return self._to_sanitized[entity, unsanitized]
+            sanitized = self._to_sanitized[entity, unsanitized]
         except KeyError:
             sanitized = sanitize_dirname(self._config, unsanitized, enforce_maxlen=True)
             if unsanitized in self._pinned[entity]:
                 sanitized = PINNED_PREFIX + sanitized
             self._to_sanitized[entity, unsanitized] = sanitized
-            self._to_unsanitized[entity, sanitized] = unsanitized
-            return sanitized
+        self._to_unsanitized[parent, entity, sanitized] = unsanitized
+        return sanitized
 
     def unsanitize(self, entity: TagEntity, sanitized: str, parent: VirtualPath) -> str:
         with contextlib.suppress(KeyError):
-            return self._to_unsanitized[entity, sanitized]
+            return self._to_unsanitized[parent, entity, sanitized]
 
         # This should never happen for a valid path.
         logger.debug(f"SANITIZER: Failed to find corresponding unsanitized string for '{sanitized}'.")
@@ -574,7 +575,7 @@ class Sanitizer:
         collections.deque(self._music.readdir(parent), maxlen=0)
         logger.debug(f"SANITIZER: Finished readdir call: retrying file virtual name resolution on {sanitized}")
         try:
-            return self._to_unsanitized[entity, sanitized]
+            return self._to_unsanitized[parent, entity, sanitized]
         except KeyError as e:
             raise llfuse.FUSEError(errno.ENOENT) from e
 
@@ -1059,7 +1060,7 @@ class MusicLogicalCore:
             if p.view.entity in ["collage", "playlist"]:
                 yield name, self.stat("dir")
             else:
-                yield self.sanitizer.sanitize(cast(TagEntity, p.view.entity), name), self.stat("dir")
+                yield self.sanitizer.sanitize(cast(TagEntity, p.view.entity), name, p), self.stat("dir")
 
     def unlink(self, p: VirtualPath) -> None:
         logger.debug(f"LOGICAL: Received unlink for {p=}")
