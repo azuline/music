@@ -555,7 +555,8 @@ class Sanitizer:
         except KeyError:
             sanitized = sanitize_dirname(self._config, unsanitized, enforce_maxlen=True)
             if unsanitized in self._pinned[entity]:
-                sanitized = self._config.vfs.pinned_prefix + sanitized
+                # Normalize again, as the prefix may combine with the start of the name.
+                sanitized = normalize_unicode(self._config.vfs.pinned_prefix + sanitized)
             self._to_sanitized[entity, unsanitized] = sanitized
         self._to_unsanitized[parent, entity, sanitized] = unsanitized
         return sanitized

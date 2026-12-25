@@ -279,7 +279,7 @@ class VirtualFSConfig:
             pinned_prefix = normalize_unicode(pinned_prefix)
             if not pinned_prefix:
                 raise ValueError("Must not be empty")
-            if ILLEGAL_FS_CHARS_REGEX.search(pinned_prefix):
+            if ILLEGAL_FS_CHARS_REGEX.search(pinned_prefix) or "\0" in pinned_prefix:
                 raise ValueError(f"Must not contain characters that are illegal in filenames: got {pinned_prefix!r}")
         except KeyError:
             pinned_prefix = "!"

@@ -910,6 +910,14 @@ def test_vfs_config_value_validation() -> None:
             == f"Invalid value for vfs.pinned_prefix in configuration file ({path}): Must not contain characters that are illegal in filenames: got 'a/b'"
         )
 
+        write(config + '\npinned_prefix = "a\\u0000"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.pinned_prefix in configuration file ({path}): Must not contain characters that are illegal in filenames: got 'a\\x00'"
+        )
+
         # artists_whitelist + artists_blacklist
         write(config + '\nartists_whitelist = ["a"]\nartists_blacklist = ["b"]')
         with pytest.raises(InvalidConfigValueError) as excinfo:
