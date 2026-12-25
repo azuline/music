@@ -288,6 +288,7 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
                 view("My Playlists", "playlist"),
                 view("Rose Gold", "release", "collage:^Rose Gold$"),
                 view("Ruby Red", "release", "collage:^Ruby Red$"),
+                view("Red", "release", "collage,releasetitle:R"),
                 view("Lala Lisa", "track", "playlist:^Lala Lisa$"),
                 # Shells probe for files with this name, which we ignore inside of the views.
                 view("HEAD", "playlist"),
@@ -352,8 +353,10 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
         # A single collage or playlist as a view. A loose track is listed if it is in the collage.
         assert ls("Rose Gold") == {ALL_TRACKS, R1_VNAME, R2_VNAME}
         assert ls("Ruby Red") == {ALL_TRACKS}
+        assert R4_VNAME not in ls("Red")
         add_release_to_collage(config, "Ruby Red", "r4")
         assert ls("Ruby Red") == {ALL_TRACKS, R4_VNAME}
+        assert R4_VNAME in ls("Red")
         assert ls("Lala Lisa") == {r1_track1, r2_track1}
         (root / "My Playlists" / "New Tee").mkdir()
         assert (config.music_source_dir / "!playlists" / "New Tee.toml").is_file()
