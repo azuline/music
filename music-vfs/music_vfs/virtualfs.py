@@ -13,8 +13,9 @@ Since this is a pretty hefty module, we'll cover the organization. This module c
 3. VirtualNameGenerator: A class that generates virtual directory and filenames given releases and
    tracks, and maintains inverse mappings for resolving release IDs from virtual paths.
 
-4. Sanitizer: A class that sanitizes artist/genre/label names and maintains a mapping of
-   sanitized->unsanitized for core library calls.
+4. Sanitizer: A class that converts artist/genre/descriptor/label names into virtual directory names
+   (sanitized, and prefixed with `!` if pinned) and maintains the inverse mapping for core library
+   calls.
 
 5. "CanShow"er: An abstraction that encapsulates the logic of whether an artist, genre, or label
    should be shown in their respective virtual views, based on the whitelist/blacklist configuration
@@ -117,6 +118,10 @@ from music import (
 logger = logging.getLogger(__name__)
 
 STORED_DATA_FILE_REGEX = re.compile(r"\.rose\.([^.]+)\.toml")
+
+PINNED_PREFIX = "!"
+
+EntityType = Literal["artist", "genre", "descriptor", "label"]
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -500,24 +505,28 @@ class VirtualNameGenerator:
             except KeyError:
                 context = PathContext(
                     genre=self._sanitizer.unsanitize(
+                        "genre",
                         release_parent.genre,
                         release_parent.genre_parent,
                     )
                     if release_parent.genre
                     else None,
                     descriptor=self._sanitizer.unsanitize(
+                        "descriptor",
                         release_parent.descriptor,
                         release_parent.descriptor_parent,
                     )
                     if release_parent.descriptor
                     else None,
                     label=self._sanitizer.unsanitize(
+                        "label",
                         release_parent.label,
                         release_parent.label_parent,
                     )
                     if release_parent.label
                     else None,
                     artist=self._sanitizer.unsanitize(
+                        "artist",
                         release_parent.artist,
                         release_parent.artist_parent,
                     )
@@ -636,24 +645,28 @@ class VirtualNameGenerator:
             except KeyError:
                 context = PathContext(
                     genre=self._sanitizer.unsanitize(
+                        "genre",
                         track_parent.genre,
                         track_parent.genre_parent,
                     )
                     if track_parent.genre
                     else None,
                     descriptor=self._sanitizer.unsanitize(
+                        "descriptor",
                         track_parent.descriptor,
                         track_parent.descriptor_parent,
                     )
                     if track_parent.descriptor
                     else None,
                     label=self._sanitizer.unsanitize(
+                        "label",
                         track_parent.label,
                         track_parent.label_parent,
                     )
                     if track_parent.label
                     else None,
                     artist=self._sanitizer.unsanitize(
+                        "artist",
                         track_parent.artist,
                         track_parent.artist_parent,
                     )
@@ -718,28 +731,38 @@ class VirtualNameGenerator:
 
 class Sanitizer:
     """
-    Sanitizes artist/genre/label names and maintains a mapping of sanitized->unsanitized for core
-    library calls.
+    Converts artist/genre/descriptor/label names into their virtual directory names and back. The
+    virtual directory name is the sanitized name, prefixed with `!` if the name is pinned in the
+    configuration so that it sorts to the top of its view. The mappings are kept per entity type, as
+    the same name may be pinned as an artist but not as a label.
     """
 
     def __init__(self, config: Config, music: MusicLogicalCore) -> None:
         self._config = config
         self._music = music
-        self._to_sanitized: dict[str, str] = {}
-        self._to_unsanitized: dict[str, str] = {}
+        self._pinned: dict[EntityType, set[str]] = {
+            "artist": set(config.vfs.artists_pinned),
+            "genre": set(config.vfs.genres_pinned),
+            "descriptor": set(config.vfs.descriptors_pinned),
+            "label": set(config.vfs.labels_pinned),
+        }
+        self._to_sanitized: dict[tuple[EntityType, str], str] = {}
+        self._to_unsanitized: dict[tuple[EntityType, str], str] = {}
 
-    def sanitize(self, unsanitized: str) -> str:
+    def sanitize(self, entity: EntityType, unsanitized: str) -> str:
         try:
-            return self._to_sanitized[unsanitized]
+            return self._to_sanitized[entity, unsanitized]
         except KeyError:
             sanitized = sanitize_dirname(self._config, unsanitized, enforce_maxlen=True)
-            self._to_sanitized[unsanitized] = sanitized
-            self._to_unsanitized[sanitized] = unsanitized
+            if unsanitized in self._pinned[entity]:
+                sanitized = PINNED_PREFIX + sanitized
+            self._to_sanitized[entity, unsanitized] = sanitized
+            self._to_unsanitized[entity, sanitized] = unsanitized
             return sanitized
 
-    def unsanitize(self, sanitized: str, parent: VirtualPath) -> str:
+    def unsanitize(self, entity: EntityType, sanitized: str, parent: VirtualPath) -> str:
         with contextlib.suppress(KeyError):
-            return self._to_unsanitized[sanitized]
+            return self._to_unsanitized[entity, sanitized]
 
         # This should never happen for a valid path.
         logger.debug(f"SANITIZER: Failed to find corresponding unsanitized string for '{sanitized}'.")
@@ -748,7 +771,7 @@ class Sanitizer:
         collections.deque(self._music.readdir(parent), maxlen=0)
         logger.debug(f"SANITIZER: Finished readdir call: retrying file virtual name resolution on {sanitized}")
         try:
-            return self._to_unsanitized[sanitized]
+            return self._to_unsanitized[entity, sanitized]
         except KeyError as e:
             raise llfuse.FUSEError(errno.ENOENT) from e
 
@@ -1003,13 +1026,13 @@ class MusicLogicalCore:
 
         # 5. Labels
         if p.label:
-            la = self.sanitizer.unsanitize(p.label, p.label_parent)
+            la = self.sanitizer.unsanitize("label", p.label, p.label_parent)
             if not label_exists(self.config, la) or not self.can_show.label(la):
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release == ALL_TRACKS:
                 if not p.file:
                     return self.stat("dir")
-                if (track := get_track(self.config, self._get_track_id(p))) and (p.label in track.release.labels):
+                if (track := get_track(self.config, self._get_track_id(p))) and (la in track.release.labels):
                     return self.stat("file", track.source_path)
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release:
@@ -1018,15 +1041,13 @@ class MusicLogicalCore:
 
         # 4. Descriptors
         if p.descriptor:
-            d = self.sanitizer.unsanitize(p.descriptor, p.descriptor_parent)
+            d = self.sanitizer.unsanitize("descriptor", p.descriptor, p.descriptor_parent)
             if not descriptor_exists(self.config, d) or not self.can_show.descriptor(d):
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release == ALL_TRACKS:
                 if not p.file:
                     return self.stat("dir")
-                if (track := get_track(self.config, self._get_track_id(p))) and (
-                    p.descriptor in track.release.descriptors
-                ):
+                if (track := get_track(self.config, self._get_track_id(p))) and (d in track.release.descriptors):
                     return self.stat("file", track.source_path)
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release:
@@ -1035,17 +1056,17 @@ class MusicLogicalCore:
 
         # 3. Genres
         if p.genre:
-            g = self.sanitizer.unsanitize(p.genre, p.genre_parent)
+            g = self.sanitizer.unsanitize("genre", p.genre, p.genre_parent)
             if not genre_exists(self.config, g) or not self.can_show.genre(g):
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release == ALL_TRACKS:
                 if not p.file:
                     return self.stat("dir")
                 if (track := get_track(self.config, self._get_track_id(p))) and (
-                    p.genre in track.release.genres
-                    or p.genre in track.release.parent_genres
-                    or p.genre in track.release.secondary_genres
-                    or p.genre in track.release.parent_secondary_genres
+                    g in track.release.genres
+                    or g in track.release.parent_genres
+                    or g in track.release.secondary_genres
+                    or g in track.release.parent_secondary_genres
                 ):
                     return self.stat("file", track.source_path)
                 raise llfuse.FUSEError(errno.ENOENT)
@@ -1055,14 +1076,14 @@ class MusicLogicalCore:
 
         # 2. Artists
         if p.artist:
-            a = self.sanitizer.unsanitize(p.artist, p.artist_parent)
+            a = self.sanitizer.unsanitize("artist", p.artist, p.artist_parent)
             if not artist_exists(self.config, a) or not self.can_show.artist(a):
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release == ALL_TRACKS:
                 if not p.file:
                     return self.stat("dir")
                 if (track := get_track(self.config, self._get_track_id(p))) and any(
-                    p.artist == a.name for _, artists in track.release.releaseartists.items() for a in artists
+                    a == x.name for _, artists in track.release.releaseartists.items() for x in artists
                 ):
                     return self.stat("file", track.source_path)
                 raise llfuse.FUSEError(errno.ENOENT)
@@ -1100,6 +1121,14 @@ class MusicLogicalCore:
         logger.debug(f"LOGICAL: Invoking getattr in readdir to validate existence of {p}")
         self.getattr(p)
 
+        # The path contains virtual directory names; resolve them back to the real names.
+        artist = self.sanitizer.unsanitize("artist", p.artist, p.artist_parent) if p.artist else None
+        genre = self.sanitizer.unsanitize("genre", p.genre, p.genre_parent) if p.genre else None
+        descriptor = (
+            self.sanitizer.unsanitize("descriptor", p.descriptor, p.descriptor_parent) if p.descriptor else None
+        )
+        label = self.sanitizer.unsanitize("label", p.label, p.label_parent) if p.label else None
+
         yield from [
             (".", self.stat("dir")),
             ("..", self.stat("dir")),
@@ -1130,14 +1159,14 @@ class MusicLogicalCore:
             or p.view in ["Releases", "Released On", "Added On", "New", "Favorites", "Loose Tracks"]
         ):
             matcher = None
-            if p.artist:
-                matcher = Matcher(["artist"], Pattern(p.artist, strict=True))
-            elif p.genre:
-                matcher = Matcher(["genre"], Pattern(p.genre, strict=True))
-            elif p.descriptor:
-                matcher = Matcher(["descriptor"], Pattern(p.descriptor, strict=True))
-            elif p.label:
-                matcher = Matcher(["label"], Pattern(p.label, strict=True))
+            if artist:
+                matcher = Matcher(["artist"], Pattern(artist, strict=True))
+            elif genre:
+                matcher = Matcher(["genre"], Pattern(genre, strict=True))
+            elif descriptor:
+                matcher = Matcher(["descriptor"], Pattern(descriptor, strict=True))
+            elif label:
+                matcher = Matcher(["label"], Pattern(label, strict=True))
             elif p.view == "New":
                 matcher = Matcher(["new"], Pattern("true", strict=True))
             elif p.view == "Favorites":
@@ -1179,14 +1208,14 @@ class MusicLogicalCore:
             or p.view in ["Releases", "New", "Favorites", "Added On", "Released On"]
         ):
             matcher = None
-            if p.artist:
-                matcher = Matcher(["releaseartist"], Pattern(p.artist, strict=True))
-            if p.genre:
-                matcher = Matcher(["genre"], Pattern(p.genre, strict=True))
-            if p.descriptor:
-                matcher = Matcher(["descriptor"], Pattern(p.descriptor, strict=True))
-            if p.label:
-                matcher = Matcher(["label"], Pattern(p.label, strict=True))
+            if artist:
+                matcher = Matcher(["releaseartist"], Pattern(artist, strict=True))
+            if genre:
+                matcher = Matcher(["genre"], Pattern(genre, strict=True))
+            if descriptor:
+                matcher = Matcher(["descriptor"], Pattern(descriptor, strict=True))
+            if label:
+                matcher = Matcher(["label"], Pattern(label, strict=True))
             if p.view == "Favorites":
                 matcher = Matcher(["favorite"], Pattern("true", strict=True))
             if p.view == "New":
@@ -1207,7 +1236,7 @@ class MusicLogicalCore:
             for artist in list_artists(self.config):
                 if not self.can_show.artist(artist):
                     continue
-                yield self.sanitizer.sanitize(artist), self.stat("dir")
+                yield self.sanitizer.sanitize("artist", artist), self.stat("dir")
             return
 
         if p.view == "Genres":
@@ -1216,7 +1245,7 @@ class MusicLogicalCore:
                     continue
                 if self.config.vfs.hide_genres_with_only_new_releases and e1.only_new_releases:
                     continue
-                yield self.sanitizer.sanitize(e1.genre), self.stat("dir")
+                yield self.sanitizer.sanitize("genre", e1.genre), self.stat("dir")
             return
 
         if p.view == "Descriptors":
@@ -1225,7 +1254,7 @@ class MusicLogicalCore:
                     continue
                 if self.config.vfs.hide_descriptors_with_only_new_releases and e2.only_new_releases:
                     continue
-                yield self.sanitizer.sanitize(e2.descriptor), self.stat("dir")
+                yield self.sanitizer.sanitize("descriptor", e2.descriptor), self.stat("dir")
             return
 
         if p.view == "Labels":
@@ -1234,7 +1263,7 @@ class MusicLogicalCore:
                     continue
                 if self.config.vfs.hide_labels_with_only_new_releases and e3.only_new_releases:
                     continue
-                yield self.sanitizer.sanitize(e3.label), self.stat("dir")
+                yield self.sanitizer.sanitize("label", e3.label), self.stat("dir")
             return
 
         if p.view == "Loose Tracks":

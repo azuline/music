@@ -86,6 +86,24 @@ Music supports hiding individual artists, genres, and labels in their view direc
 See [Configuration](./CONFIGURATION.md) for additional documentation on configuring the blacklist or
 whitelist.
 
+# Pinning Artists, Genres, Descriptors, and Labels
+
+Favorite artists, genres, descriptors, and labels can be pinned to the top of their view directories
+with the `vfs.x_pinned` configuration parameters. The directory name of a pinned entry is prefixed
+with `!`, so that file managers sort it before the unpinned entries. For example, with
+`vfs.artists_pinned = ["LOOΠΔ"]`:
+
+```bash
+$ ls -1 "2. Artists/"
+'!LOOΠΔ'
+'BLACKPINK'
+'NewJeans'
+...
+```
+
+A pinned entry is only available under its prefixed name. See [Configuration](./CONFIGURATION.md)
+for additional documentation.
+
 # Operations
 
 Music allows you to modify the library through the virtual filesystem.

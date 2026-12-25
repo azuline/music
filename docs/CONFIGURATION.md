@@ -108,6 +108,19 @@ vfs.genres_blacklist = [ "xxx" ]
 vfs.descriptors_blacklist = [ "xxx" ]
 vfs.labels_blacklist = [ "xxx" ]
 
+# Artists, genres, descriptors, and labels to pin to the top of their
+# respective top-level virtual filesystem directories. The directory name of a
+# pinned entity is prefixed with `!`, so that it sorts before the others. For
+# example, the pinned artist "xxx" is shown as `2. Artists/!xxx`. This is
+# useful for quick access to your favorites.
+#
+# Pinning does not override the whitelist and blacklist options: a pinned
+# entity that they hide stays hidden.
+vfs.artists_pinned = [ "xxx" ]
+vfs.genres_pinned = [ "xxx" ]
+vfs.descriptors_pinned = [ "xxx" ]
+vfs.labels_pinned = [ "xxx" ]
+
 # Whether to hide the genres, descriptors, and labels from new releases from
 # being returned in when listing genres/descriptors/labels. This is useful new
 # releases are improperly tagged, as those tags tend to be very incorrect by
