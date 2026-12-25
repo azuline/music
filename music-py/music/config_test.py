@@ -63,6 +63,7 @@ def test_config_full() -> None:
                 max_filename_bytes = 255
                 ignore_release_directories = [ "dummy boy" ]
                 rename_source_files = true
+                extract_embedded_cover_arts = true
 
                 [[stored_metadata_rules]]
                 matcher = "tracktitle:lala"
@@ -156,6 +157,7 @@ def test_config_full() -> None:
             write_parent_genres=True,
             max_filename_bytes=255,
             rename_source_files=True,
+            extract_embedded_cover_arts=True,
             path_templates=PathTemplateConfig(
                 source=PathTemplateTriad(
                     release=PathTemplate("{{ title }}"),
@@ -543,6 +545,15 @@ Failed to parse stored_metadata_rules in configuration file ({path}): rule {{'ma
         assert (
             str(excinfo.value)
             == f"Invalid value for rename_source_files in configuration file ({path}): Must be a bool: got <class 'str'>"
+        )
+
+        # extract_embedded_cover_arts
+        write(config + '\nextract_embedded_cover_arts = "lalala"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for extract_embedded_cover_arts in configuration file ({path}): Must be a bool: got <class 'str'>"
         )
 
 
