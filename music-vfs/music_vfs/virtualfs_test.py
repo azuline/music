@@ -889,6 +889,7 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     track_fh = fs.open(track_inode, os.O_RDONLY, None)
     head = fs.read(track_fh, 0, 256)
     dir_fh = fs.opendir(walk(f"1. Releases/{release}"), None)
+    root_fh = fs.opendir(llfuse.ROOT_INODE, None)
     # And start writing a cover art.
     release_inode = walk(f"1. Releases/{release}")
     cover_fh = fs.create(release_inode, b"cover.png", 0o644, os.O_CREAT | os.O_WRONLY, None)[0]
@@ -913,6 +914,13 @@ def test_virtual_filesystem_reload(config: Config) -> None:
         )
     )
 
+    # A listing that was opened before the reload completes with the entries it was opened with, but
+    # those entries do not resolve anymore.
+    assert b"1. Releases" in [name for name, _, _ in fs.readdir(root_fh)]
+    fs.releasedir(root_fh)
+    with pytest.raises(llfuse.FUSEError) as exc:
+        walk("1. Releases")
+    assert exc.value.errno == errno.ENOENT
     # The new views, names, and blacklist are served, to old and new inodes alike.
     assert ls(llfuse.ROOT_INODE) == ["2. Artists", "Albums"]
     assert ls(artists_inode) == ["Carly Rae Jepsen", "NewJeans"]
