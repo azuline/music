@@ -155,6 +155,19 @@ class PathTemplateTriad:
     track: PathTemplate
     all_tracks: PathTemplate
 
+    def parse(self) -> None:
+        """
+        Attempt to parse the templates into Jinja templates (which will be cached on the cached
+        properties). This will raise an InvalidPathTemplateError if a template is invalid.
+        """
+        import jinja2
+
+        for key in ["release", "track", "all_tracks"]:
+            try:
+                _ = getattr(self, key).compiled
+            except jinja2.exceptions.TemplateSyntaxError as e:
+                raise InvalidPathTemplateError(f"Failed to compile template: {e}", key=key) from e
+
 
 DEFAULT_RELEASE_TEMPLATE = PathTemplate(
     """

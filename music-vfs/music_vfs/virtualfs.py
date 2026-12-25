@@ -65,7 +65,10 @@ from music import (
     PathTemplate,
     Pattern,
     Release,
+    TagEntity,
     Track,
+    VirtualViewConfig,
+    VirtualViewEntity,
     add_release_to_collage,
     add_track_to_playlist,
     artist_exists,
@@ -79,6 +82,7 @@ from music import (
     evaluate_release_template,
     evaluate_track_template,
     find_releases_matching_rule,
+    find_releases_with_matching_track,
     find_tracks_matching_rule,
     genre_exists,
     get_collage,
@@ -97,9 +101,11 @@ from music import (
     list_labels,
     list_playlists,
     list_releases,
+    list_tag_entities_of_releases,
     list_tracks,
     make_release_logtext,
     make_track_logtext,
+    matches_pattern,
     release_within_collage,
     remove_release_from_collage,
     remove_track_from_playlist,
@@ -167,27 +173,23 @@ class TTLCache[K, V]:
 
 ALL_TRACKS = "!All Tracks"
 
+# The levels of the directory tree inside of a view, as fields on VirtualPath.
+VIEW_LEVELS: dict[VirtualViewEntity, list[str]] = {
+    "release": ["release", "file"],
+    "track": ["file"],
+    "artist": ["artist", "release", "file"],
+    "genre": ["genre", "release", "file"],
+    "descriptor": ["descriptor", "release", "file"],
+    "label": ["label", "release", "file"],
+    "collage": ["collage", "release", "file"],
+    "playlist": ["playlist", "file"],
+}
+
 
 @dataclass(frozen=True, slots=True)
 class VirtualPath:
-    view: (
-        Literal[
-            "Root",
-            "Releases",
-            "Artists",
-            "Genres",
-            "Descriptors",
-            "Labels",
-            "Loose Tracks",
-            "Collages",
-            "Playlists",
-            "New",
-            "Favorites",
-            "Added On",
-            "Released On",
-        ]
-        | None
-    )
+    # The view that the path is in. None is the root directory, which lists the views.
+    view: VirtualViewConfig | None = None
     artist: str | None = None
     genre: str | None = None
     descriptor: str | None = None
@@ -227,41 +229,18 @@ class VirtualPath:
         )
 
     @property
-    def artist_parent(self) -> VirtualPath:
-        """Parent path of an artist: Used as an input to the Sanitizer."""
-        return VirtualPath(view=self.view)
-
-    @property
-    def genre_parent(self) -> VirtualPath:
-        """Parent path of a genre: Used as an input to the Sanitizer."""
-        return VirtualPath(view=self.view)
-
-    @property
-    def descriptor_parent(self) -> VirtualPath:
-        """Parent path of a descriptor: Used as an input to the Sanitizer."""
-        return VirtualPath(view=self.view)
-
-    @property
-    def label_parent(self) -> VirtualPath:
-        """Parent path of a label: Used as an input to the Sanitizer."""
-        return VirtualPath(view=self.view)
-
-    @property
-    def collage_parent(self) -> VirtualPath:
-        """Parent path of a collage: Used as an input to the Sanitizer."""
-        return VirtualPath(view=self.view)
-
-    @property
-    def playlist_parent(self) -> VirtualPath:
-        """Parent path of a playlist: Used as an input to the Sanitizer."""
+    def entity_parent(self) -> VirtualPath:
+        """Parent path of an artist, genre, descriptor, or label: Used as an input to the Sanitizer."""
         return VirtualPath(view=self.view)
 
     @classmethod
-    def parse(cls, path: Path) -> VirtualPath:
-        parts = str(path.resolve()).split("/")[1:]  # First part is always empty string.
+    def parse(cls, c: Config, path: Path) -> VirtualPath:
+        # Do not use `Path.resolve`: these are paths in the virtual filesystem, so they must not
+        # follow the symlinks of the host filesystem (e.g. for a view named `bin`).
+        parts = os.path.normpath(path).split("/")[1:]  # First part is always empty string.
 
         if len(parts) == 1 and parts[0] == "":
-            return VirtualPath(view="Root")
+            return VirtualPath()
 
         # Let's abort early if we recognize a path that we _know_ is not valid. This is because
         # invalid file accesses trigger a recalculation of virtual file paths, which we decided to
@@ -273,129 +252,13 @@ class VirtualPath:
             )
             raise llfuse.FUSEError(errno.ENOENT)
 
-        if parts[0] == "1. Releases":
-            if len(parts) == 1:
-                return VirtualPath(view="Releases")
-            if len(parts) == 2:
-                return VirtualPath(view="Releases", release=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Releases", release=parts[1], file=parts[2])
+        view = next((v for v in c.vfs.views if v.name == parts[0]), None)
+        if view is None:
             raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "1. Releases - New":
-            if len(parts) == 1:
-                return VirtualPath(view="New")
-            if len(parts) == 2:
-                return VirtualPath(view="New", release=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="New", release=parts[1], file=parts[2])
+        levels = VIEW_LEVELS[view.entity]
+        if len(parts) - 1 > len(levels):
             raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "1. Releases - Favorites":
-            if len(parts) == 1:
-                return VirtualPath(view="Favorites")
-            if len(parts) == 2:
-                return VirtualPath(view="Favorites", release=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Favorites", release=parts[1], file=parts[2])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "1. Releases - Added On":
-            if len(parts) == 1:
-                return VirtualPath(view="Added On")
-            if len(parts) == 2:
-                return VirtualPath(view="Added On", release=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Added On", release=parts[1], file=parts[2])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "1. Releases - Released On":
-            if len(parts) == 1:
-                return VirtualPath(view="Released On")
-            if len(parts) == 2:
-                return VirtualPath(view="Released On", release=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Released On", release=parts[1], file=parts[2])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "2. Artists":
-            if len(parts) == 1:
-                return VirtualPath(view="Artists")
-            if len(parts) == 2:
-                return VirtualPath(view="Artists", artist=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Artists", artist=parts[1], release=parts[2])
-            if len(parts) == 4:
-                return VirtualPath(view="Artists", artist=parts[1], release=parts[2], file=parts[3])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "3. Genres":
-            if len(parts) == 1:
-                return VirtualPath(view="Genres")
-            if len(parts) == 2:
-                return VirtualPath(view="Genres", genre=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Genres", genre=parts[1], release=parts[2])
-            if len(parts) == 4:
-                return VirtualPath(view="Genres", genre=parts[1], release=parts[2], file=parts[3])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "4. Descriptors":
-            if len(parts) == 1:
-                return VirtualPath(view="Descriptors")
-            if len(parts) == 2:
-                return VirtualPath(view="Descriptors", descriptor=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Descriptors", descriptor=parts[1], release=parts[2])
-            if len(parts) == 4:
-                return VirtualPath(view="Descriptors", descriptor=parts[1], release=parts[2], file=parts[3])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "5. Labels":
-            if len(parts) == 1:
-                return VirtualPath(view="Labels")
-            if len(parts) == 2:
-                return VirtualPath(view="Labels", label=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Labels", label=parts[1], release=parts[2])
-            if len(parts) == 4:
-                return VirtualPath(view="Labels", label=parts[1], release=parts[2], file=parts[3])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "6. Loose Tracks":
-            if len(parts) == 1:
-                return VirtualPath(view="Loose Tracks")
-            if len(parts) == 2:
-                return VirtualPath(view="Loose Tracks", release=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Loose Tracks", release=parts[1], file=parts[2])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "7. Collages":
-            if len(parts) == 1:
-                return VirtualPath(view="Collages")
-            if len(parts) == 2:
-                return VirtualPath(view="Collages", collage=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(view="Collages", collage=parts[1], release=parts[2])
-            if len(parts) == 4:
-                return VirtualPath(view="Collages", collage=parts[1], release=parts[2], file=parts[3])
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        if parts[0] == "8. Playlists":
-            if len(parts) == 1:
-                return VirtualPath(view="Playlists")
-            if len(parts) == 2:
-                return VirtualPath(view="Playlists", playlist=parts[1])
-            if len(parts) == 3:
-                return VirtualPath(
-                    view="Playlists",
-                    playlist=parts[1],
-                    file=parts[2],
-                )
-            raise llfuse.FUSEError(errno.ENOENT)
-
-        raise llfuse.FUSEError(errno.ENOENT)
+        return VirtualPath(view=view, **dict(zip(levels, parts[1:], strict=False)))
 
 
 class VirtualNameGenerator:
@@ -441,42 +304,25 @@ class VirtualNameGenerator:
         self,
         release_parent: VirtualPath,
         releases: list[Release],
+        *,
+        only: set[str] | None = None,
     ) -> Iterator[tuple[Release, str]]:
         """
         Given a parent directory and a list of releases, calculates the virtual directory names
         for those releases, and returns a zipped iterator of the releases and their virtual
         directory names.
+
+        If `only` is passed, releases whose IDs are not in it are skipped, but still count towards
+        the positions of the other releases.
         """
+        assert release_parent.view is not None
+        template = release_parent.view.path_templates.release
         # For collision number generation.
         seen: set[str] = {ALL_TRACKS}
         prefix_pad_size = len(str(len(releases)))
         for idx, release in enumerate(releases):
-            # Determine the proper template.
-            template = None
-            if release_parent.view == "Releases":
-                template = self._config.path_templates.releases.release
-            elif release_parent.view == "Favorites":
-                template = self._config.path_templates.releases_favorite.release
-            elif release_parent.view == "New":
-                template = self._config.path_templates.releases_new.release
-            elif release_parent.view == "Added On":
-                template = self._config.path_templates.releases_added_on.release
-            elif release_parent.view == "Released On":
-                template = self._config.path_templates.releases_released_on.release
-            elif release_parent.view == "Artists":
-                template = self._config.path_templates.artists.release
-            elif release_parent.view == "Genres":
-                template = self._config.path_templates.genres.release
-            elif release_parent.view == "Descriptors":
-                template = self._config.path_templates.descriptors.release
-            elif release_parent.view == "Labels":
-                template = self._config.path_templates.labels.release
-            elif release_parent.view == "Loose Tracks":
-                template = self._config.path_templates.loose_tracks.release
-            elif release_parent.view == "Collages":
-                template = self._config.path_templates.collages.release
-            else:
-                raise MusicError(f"VNAMES: No release template found for {release_parent=}.")
+            if only is not None and release.id not in only:
+                continue
 
             logtext = make_release_logtext(
                 title=release.releasetitle,
@@ -501,25 +347,25 @@ class VirtualNameGenerator:
                 context = PathContext(
                     genre=self._sanitizer.unsanitize(
                         release_parent.genre,
-                        release_parent.genre_parent,
+                        release_parent.entity_parent,
                     )
                     if release_parent.genre
                     else None,
                     descriptor=self._sanitizer.unsanitize(
                         release_parent.descriptor,
-                        release_parent.descriptor_parent,
+                        release_parent.entity_parent,
                     )
                     if release_parent.descriptor
                     else None,
                     label=self._sanitizer.unsanitize(
                         release_parent.label,
-                        release_parent.label_parent,
+                        release_parent.entity_parent,
                     )
                     if release_parent.label
                     else None,
                     artist=self._sanitizer.unsanitize(
                         release_parent.artist,
-                        release_parent.artist_parent,
+                        release_parent.entity_parent,
                     )
                     if release_parent.artist
                     else None,
@@ -555,67 +401,25 @@ class VirtualNameGenerator:
         self,
         track_parent: VirtualPath,
         tracks: list[Track],
+        *,
+        only: set[str] | None = None,
     ) -> Iterator[tuple[Track, str]]:
         """
         Given a parent directory and a list of tracks, calculates the virtual filenames for those
         tracks, and returns a zipped iterator of the tracks and their virtual filenames.
+
+        If `only` is passed, tracks whose IDs are not in it are skipped, but still count towards the
+        positions of the other tracks.
         """
+        assert track_parent.view is not None
+        templates = track_parent.view.path_templates
+        template = templates.all_tracks if track_parent.release == ALL_TRACKS else templates.track
         # For collision number generation.
         seen: set[str] = set()
         prefix_pad_size = len(str(len(tracks)))
         for idx, track in enumerate(tracks):
-            # Determine the proper template.
-            template = None
-            if track_parent.release == ALL_TRACKS:
-                if track_parent.view == "Releases":
-                    template = self._config.path_templates.releases.all_tracks
-                elif track_parent.view == "New":
-                    template = self._config.path_templates.releases_new.all_tracks
-                elif track_parent.view == "Favorites":
-                    template = self._config.path_templates.releases_favorite.all_tracks
-                elif track_parent.view == "Added On":
-                    template = self._config.path_templates.releases_added_on.all_tracks
-                elif track_parent.view == "Released On":
-                    template = self._config.path_templates.releases_released_on.all_tracks
-                elif track_parent.view == "Artists":
-                    template = self._config.path_templates.artists.all_tracks
-                elif track_parent.view == "Genres":
-                    template = self._config.path_templates.genres.all_tracks
-                elif track_parent.view == "Descriptors":
-                    template = self._config.path_templates.descriptors.all_tracks
-                elif track_parent.view == "Labels":
-                    template = self._config.path_templates.labels.all_tracks
-                elif track_parent.view == "Loose Tracks":
-                    template = self._config.path_templates.loose_tracks.all_tracks
-                elif track_parent.view == "Collages":
-                    template = self._config.path_templates.collages.all_tracks
-            else:
-                if track_parent.view == "Releases":
-                    template = self._config.path_templates.releases.track
-                elif track_parent.view == "New":
-                    template = self._config.path_templates.releases_new.track
-                elif track_parent.view == "Favorites":
-                    template = self._config.path_templates.releases_favorite.track
-                elif track_parent.view == "Added On":
-                    template = self._config.path_templates.releases_added_on.track
-                elif track_parent.view == "Released On":
-                    template = self._config.path_templates.releases_released_on.track
-                elif track_parent.view == "Artists":
-                    template = self._config.path_templates.artists.track
-                elif track_parent.view == "Genres":
-                    template = self._config.path_templates.genres.track
-                elif track_parent.view == "Descriptors":
-                    template = self._config.path_templates.descriptors.track
-                elif track_parent.view == "Labels":
-                    template = self._config.path_templates.labels.track
-                elif track_parent.view == "Loose Tracks":
-                    template = self._config.path_templates.loose_tracks.track
-                elif track_parent.view == "Collages":
-                    template = self._config.path_templates.collages.track
-                elif track_parent.view == "Playlists":
-                    template = self._config.path_templates.playlists
-            if not template:
-                raise MusicError(f"VNAMES: No track template found for {track_parent=}.")
+            if only is not None and track.id not in only:
+                continue
 
             logtext = make_track_logtext(
                 title=track.tracktitle,
@@ -637,25 +441,25 @@ class VirtualNameGenerator:
                 context = PathContext(
                     genre=self._sanitizer.unsanitize(
                         track_parent.genre,
-                        track_parent.genre_parent,
+                        track_parent.entity_parent,
                     )
                     if track_parent.genre
                     else None,
                     descriptor=self._sanitizer.unsanitize(
                         track_parent.descriptor,
-                        track_parent.descriptor_parent,
+                        track_parent.entity_parent,
                     )
                     if track_parent.descriptor
                     else None,
                     label=self._sanitizer.unsanitize(
                         track_parent.label,
-                        track_parent.label_parent,
+                        track_parent.entity_parent,
                     )
                     if track_parent.label
                     else None,
                     artist=self._sanitizer.unsanitize(
                         track_parent.artist,
-                        track_parent.artist_parent,
+                        track_parent.entity_parent,
                     )
                     if track_parent.artist
                     else None,
@@ -969,7 +773,16 @@ class MusicLogicalCore:
     def getattr(self, p: VirtualPath) -> dict[str, Any]:
         logger.debug(f"LOGICAL: Received getattr for {p=}")
 
-        # 8. Playlists
+        # Root
+        if p.view is None:
+            return self.stat("dir")
+
+        # Whether this is the directory of an artist, playlist, etc., or its `!All Tracks` directory.
+        # Only then do we test the entity against the view's matcher. Paths below resolve through the
+        # name stores, which only contain names that were listed in this view.
+        is_entity_dir = not p.file and (p.release is None or p.release == ALL_TRACKS)
+
+        # Playlists
         if p.playlist:
             playlist = get_playlist(self.config, p.playlist)
             if not playlist:
@@ -983,113 +796,193 @@ class MusicLogicalCore:
                 if track := get_track(self.config, track_id):
                     return self.stat("file", track.source_path)
                 raise MusicError("Impossible: Resolved track_id after track_within_playlist check does not exist")
+            track_ids = self._matching_track_ids(p.view)
+            if track_ids is not None and not any(
+                t.id in track_ids for t in get_playlist_tracks(self.config, p.playlist)
+            ):
+                raise llfuse.FUSEError(errno.ENOENT)
             return self.stat("dir")
 
-        # 7. Collages
+        # Collages
         if p.collage:
             if not get_collage(self.config, p.collage):
                 raise llfuse.FUSEError(errno.ENOENT)
-            if p.release == ALL_TRACKS:
-                if not p.file:
-                    return self.stat("dir")
+            release_ids = self._matching_release_ids(p.view) if is_entity_dir else None
+            if release_ids is not None and not any(
+                r.id in release_ids for r in get_collage_releases(self.config, p.collage)
+            ):
+                raise llfuse.FUSEError(errno.ENOENT)
+            if p.release == ALL_TRACKS and p.file:
                 if (track := get_track(self.config, self._get_track_id(p))) and (
                     release_within_collage(self.config, track.release.id, p.collage)
                 ):
                     return self.stat("file", track.source_path)
                 raise llfuse.FUSEError(errno.ENOENT)
-            if p.release:
-                return self._getattr_release(p)
-            return self.stat("dir")
 
-        # 5. Labels
-        if p.label:
-            la = self.sanitizer.unsanitize(p.label, p.label_parent)
-            if not label_exists(self.config, la) or not self.can_show.label(la):
+        # Artists, Genres, Descriptors, and Labels
+        if entity := self._get_tag_entity(p):
+            tag, name = entity
+            if not self._tag_entity_exists(tag, name):
                 raise llfuse.FUSEError(errno.ENOENT)
-            if p.release == ALL_TRACKS:
-                if not p.file:
-                    return self.stat("dir")
-                if (track := get_track(self.config, self._get_track_id(p))) and (p.label in track.release.labels):
-                    return self.stat("file", track.source_path)
+            release_ids = self._matching_release_ids(p.view) if is_entity_dir else None
+            if release_ids is not None and not any(
+                r.id in release_ids
+                for r in find_releases_matching_rule(self.config, self._release_matcher_for_tag_entity(tag, name))
+            ):
                 raise llfuse.FUSEError(errno.ENOENT)
-            if p.release:
-                return self._getattr_release(p)
-            return self.stat("dir")
 
-        # 4. Descriptors
-        if p.descriptor:
-            d = self.sanitizer.unsanitize(p.descriptor, p.descriptor_parent)
-            if not descriptor_exists(self.config, d) or not self.can_show.descriptor(d):
-                raise llfuse.FUSEError(errno.ENOENT)
-            if p.release == ALL_TRACKS:
-                if not p.file:
-                    return self.stat("dir")
-                if (track := get_track(self.config, self._get_track_id(p))) and (
-                    p.descriptor in track.release.descriptors
-                ):
-                    return self.stat("file", track.source_path)
-                raise llfuse.FUSEError(errno.ENOENT)
-            if p.release:
-                return self._getattr_release(p)
-            return self.stat("dir")
+        # Tracks that are listed outside of their release.
+        if p.file and (p.release == ALL_TRACKS or p.view.entity == "track"):
+            if track := get_track(self.config, self._get_track_id(p)):
+                return self.stat("file", track.source_path)
+            raise llfuse.FUSEError(errno.ENOENT)
 
-        # 3. Genres
-        if p.genre:
-            g = self.sanitizer.unsanitize(p.genre, p.genre_parent)
-            if not genre_exists(self.config, g) or not self.can_show.genre(g):
-                raise llfuse.FUSEError(errno.ENOENT)
-            if p.release == ALL_TRACKS:
-                if not p.file:
-                    return self.stat("dir")
-                if (track := get_track(self.config, self._get_track_id(p))) and (
-                    p.genre in track.release.genres
-                    or p.genre in track.release.parent_genres
-                    or p.genre in track.release.secondary_genres
-                    or p.genre in track.release.parent_secondary_genres
-                ):
-                    return self.stat("file", track.source_path)
-                raise llfuse.FUSEError(errno.ENOENT)
-            if p.release:
-                return self._getattr_release(p)
-            return self.stat("dir")
-
-        # 2. Artists
-        if p.artist:
-            a = self.sanitizer.unsanitize(p.artist, p.artist_parent)
-            if not artist_exists(self.config, a) or not self.can_show.artist(a):
-                raise llfuse.FUSEError(errno.ENOENT)
-            if p.release == ALL_TRACKS:
-                if not p.file:
-                    return self.stat("dir")
-                if (track := get_track(self.config, self._get_track_id(p))) and any(
-                    p.artist == a.name for _, artists in track.release.releaseartists.items() for a in artists
-                ):
-                    return self.stat("file", track.source_path)
-                raise llfuse.FUSEError(errno.ENOENT)
-            if p.release:
-                return self._getattr_release(p)
-            return self.stat("dir")
-
-        # 1. Releases
-        if p.release:
-            if p.release == ALL_TRACKS:
-                if not p.file:
-                    return self.stat("dir")
-                if (
-                    (track := get_track(self.config, self._get_track_id(p)))
-                    and (p.view != "New" or track.release.new)
-                    and (p.view != "Favorites" or track.release.favorite)
-                ):
-                    return self.stat("file", track.source_path)
-                raise llfuse.FUSEError(errno.ENOENT)
+        # Releases
+        if p.release and p.release != ALL_TRACKS:
             return self._getattr_release(p)
 
-        # 0. Root
-        elif p.view:
-            return self.stat("dir")
+        return self.stat("dir")
 
-        # -1. Wtf are you doing here?
-        raise llfuse.FUSEError(errno.ENOENT)
+    def _get_tag_entity(self, p: VirtualPath) -> tuple[TagEntity, str] | None:
+        """Get the kind and unsanitized name of the artist, genre, descriptor, or label that a path is in."""
+        if p.artist:
+            return "artist", self.sanitizer.unsanitize(p.artist, p.entity_parent)
+        if p.genre:
+            return "genre", self.sanitizer.unsanitize(p.genre, p.entity_parent)
+        if p.descriptor:
+            return "descriptor", self.sanitizer.unsanitize(p.descriptor, p.entity_parent)
+        if p.label:
+            return "label", self.sanitizer.unsanitize(p.label, p.entity_parent)
+        return None
+
+    def _tag_entity_exists(self, tag: TagEntity, name: str) -> bool:
+        if tag == "artist":
+            return artist_exists(self.config, name) and self.can_show.artist(name)
+        if tag == "genre":
+            return genre_exists(self.config, name) and self.can_show.genre(name)
+        if tag == "descriptor":
+            return descriptor_exists(self.config, name) and self.can_show.descriptor(name)
+        return label_exists(self.config, name) and self.can_show.label(name)
+
+    @staticmethod
+    def _release_matcher_for_tag_entity(tag: TagEntity, name: str) -> Matcher:
+        return Matcher(["releaseartist" if tag == "artist" else tag], Pattern(name, strict=True))
+
+    def _matching_release_ids(self, view: VirtualViewConfig) -> set[str] | None:
+        """The releases with a track that matches the view's matcher, or None if there is no matcher."""
+        if view.matcher is None:
+            return None
+        return {r.id for r in find_releases_with_matching_track(self.config, view.matcher)}
+
+    def _matching_track_ids(self, view: VirtualViewConfig) -> set[str] | None:
+        """The tracks that match the view's matcher, or None if there is no matcher."""
+        if view.matcher is None:
+            return None
+        return {t.id for t in find_tracks_matching_rule(self.config, view.matcher)}
+
+    @staticmethod
+    def _includes_loose_tracks(view: VirtualViewConfig) -> bool:
+        """Whether the release listings of a view include loose tracks: only if its matcher matches their type."""
+        return (
+            view.matcher is not None
+            and "releasetype" in view.matcher.tags
+            and matches_pattern(view.matcher.pattern, "loosetrack")
+        )
+
+    def _list_view_entities(self, view: VirtualViewConfig) -> list[str]:
+        """
+        List the unsanitized names of the artists, genres, collages, etc. in the root of a view. If
+        the view has a matcher, only the entities that have a matching release or track are listed.
+        """
+        if view.entity == "playlist":
+            playlists = list_playlists(self.config)
+            if (track_ids := self._matching_track_ids(view)) is None:
+                return playlists
+            return [x for x in playlists if any(t.id in track_ids for t in get_playlist_tracks(self.config, x))]
+
+        if view.entity == "collage":
+            collages = list_collages(self.config)
+            if (release_ids := self._matching_release_ids(view)) is None:
+                return collages
+            return [x for x in collages if any(r.id in release_ids for r in get_collage_releases(self.config, x))]
+
+        # A view with a matcher decides for itself which releases count, so the options that hide
+        # entities which only have new releases do not apply to it.
+        hide_new = view.matcher is None
+        if view.entity == "artist":
+            names = [a for a in list_artists(self.config) if self.can_show.artist(a)]
+        elif view.entity == "genre":
+            hide_new = hide_new and self.config.vfs.hide_genres_with_only_new_releases
+            names = [
+                g.genre
+                for g in list_genres(self.config)
+                if self.can_show.genre(g.genre) and not (hide_new and g.only_new_releases)
+            ]
+        elif view.entity == "descriptor":
+            hide_new = hide_new and self.config.vfs.hide_descriptors_with_only_new_releases
+            names = [
+                d.descriptor
+                for d in list_descriptors(self.config)
+                if self.can_show.descriptor(d.descriptor) and not (hide_new and d.only_new_releases)
+            ]
+        elif view.entity == "label":
+            hide_new = hide_new and self.config.vfs.hide_labels_with_only_new_releases
+            names = [
+                la.label
+                for la in list_labels(self.config)
+                if self.can_show.label(la.label) and not (hide_new and la.only_new_releases)
+            ]
+        else:
+            raise MusicError(f"Impossible: view {view.name} of {view.entity} entities has no entity directories")
+        if view.matcher is None:
+            return names
+        releases = find_releases_with_matching_track(self.config, view.matcher)
+        matching = list_tag_entities_of_releases(self.config, view.entity, releases)
+        return [x for x in names if x in matching]
+
+    def _readdir_tracks(self, p: VirtualPath) -> Iterator[tuple[str, dict[str, Any]]]:
+        """List a flat directory of tracks: a playlist, a track view, or an `!All Tracks` directory."""
+        assert p.view is not None
+        only: set[str] | None = None
+        if p.playlist:
+            tracks = get_playlist_tracks(self.config, p.playlist)
+            only = self._matching_track_ids(p.view)
+        elif p.collage:
+            releases = get_collage_releases(self.config, p.collage)
+            tracks = [t for _, ts in get_tracks_of_releases(self.config, releases) for t in ts]
+            only = self._matching_track_ids(p.view)
+        elif entity := self._get_tag_entity(p):
+            tag, name = entity
+            tracks = find_tracks_matching_rule(self.config, Matcher([tag], Pattern(name, strict=True)))
+            only = self._matching_track_ids(p.view)
+        elif p.view.matcher:
+            tracks = find_tracks_matching_rule(self.config, p.view.matcher)
+        else:
+            tracks = list_tracks(self.config)
+        for trk, vname in self.vnames.list_track_paths(p, tracks, only=only):
+            yield vname, self.stat("file", trk.source_path)
+
+    def _readdir_releases(self, p: VirtualPath) -> Iterator[tuple[str, dict[str, Any]]]:
+        """List a directory of releases: a release view, or an artist, genre, collage, etc."""
+        assert p.view is not None
+        only: set[str] | None = None
+        if p.collage:
+            releases = get_collage_releases(self.config, p.collage)
+            only = self._matching_release_ids(p.view)
+        else:
+            if entity := self._get_tag_entity(p):
+                releases = find_releases_matching_rule(self.config, self._release_matcher_for_tag_entity(*entity))
+                only = self._matching_release_ids(p.view)
+            elif p.view.matcher:
+                releases = find_releases_with_matching_track(self.config, p.view.matcher)
+            else:
+                releases = list_releases(self.config)
+            # Loose tracks are left out of the release listings, unless the view asks for them.
+            if not self._includes_loose_tracks(p.view):
+                releases = [r for r in releases if r.releasetype != "loosetrack"]
+        yield ALL_TRACKS, self.stat("dir")
+        for rls, vname in self.vnames.list_release_paths(p, releases, only=only):
+            yield vname, self.stat("dir", rls.source_path)
 
     def readdir(self, p: VirtualPath) -> Iterator[tuple[str, dict[str, Any]]]:
         logger.debug(f"LOGICAL: Received readdir for {p=}")
@@ -1105,59 +998,12 @@ class MusicLogicalCore:
             ("..", self.stat("dir")),
         ]
 
-        if p.view == "Root":
-            yield from [
-                ("1. Releases", self.stat("dir")),
-                ("1. Releases - New", self.stat("dir")),
-                ("1. Releases - Favorites", self.stat("dir")),
-                ("1. Releases - Added On", self.stat("dir")),
-                ("1. Releases - Released On", self.stat("dir")),
-                ("2. Artists", self.stat("dir")),
-                ("3. Genres", self.stat("dir")),
-                ("4. Descriptors", self.stat("dir")),
-                ("5. Labels", self.stat("dir")),
-                ("6. Loose Tracks", self.stat("dir")),
-                ("7. Collages", self.stat("dir")),
-                ("8. Playlists", self.stat("dir")),
-            ]
+        if p.view is None:
+            for view in self.config.vfs.views:
+                yield view.name, self.stat("dir")
             return
 
-        if p.release == ALL_TRACKS and (
-            p.artist
-            or p.genre
-            or p.descriptor
-            or p.label
-            or p.view in ["Releases", "Released On", "Added On", "New", "Favorites", "Loose Tracks"]
-        ):
-            matcher = None
-            if p.artist:
-                matcher = Matcher(["artist"], Pattern(p.artist, strict=True))
-            elif p.genre:
-                matcher = Matcher(["genre"], Pattern(p.genre, strict=True))
-            elif p.descriptor:
-                matcher = Matcher(["descriptor"], Pattern(p.descriptor, strict=True))
-            elif p.label:
-                matcher = Matcher(["label"], Pattern(p.label, strict=True))
-            elif p.view == "New":
-                matcher = Matcher(["new"], Pattern("true", strict=True))
-            elif p.view == "Favorites":
-                matcher = Matcher(["favorite"], Pattern("true", strict=True))
-            elif p.view == "Loose Tracks":
-                matcher = Matcher(["releasetype"], Pattern("loosetrack", strict=True))
-
-            tracks = find_tracks_matching_rule(self.config, matcher) if matcher else list_tracks(self.config)
-            for trk, vname in self.vnames.list_track_paths(p, tracks):
-                yield vname, self.stat("file", trk.source_path)
-            return
-
-        if p.release == ALL_TRACKS and p.collage:
-            releases = get_collage_releases(self.config, p.collage)
-            for _, tracks in get_tracks_of_releases(self.config, releases):
-                for trk, vname in self.vnames.list_track_paths(p, tracks):
-                    yield vname, self.stat("file", trk.source_path)
-            return
-
-        if p.release:
+        if p.release and p.release != ALL_TRACKS:
             if (release_id := self.vnames.lookup_release(p)) and (release := get_release(self.config, release_id)):
                 tracks = get_tracks_of_release(self.config, release)
                 for trk, vname in self.vnames.list_track_paths(p, tracks):
@@ -1171,112 +1017,27 @@ class MusicLogicalCore:
                 return
             raise llfuse.FUSEError(errno.ENOENT)
 
-        if (
-            p.artist
-            or p.genre
-            or p.descriptor
-            or p.label
-            or p.view in ["Releases", "New", "Favorites", "Added On", "Released On"]
-        ):
-            matcher = None
-            if p.artist:
-                matcher = Matcher(["releaseartist"], Pattern(p.artist, strict=True))
-            if p.genre:
-                matcher = Matcher(["genre"], Pattern(p.genre, strict=True))
-            if p.descriptor:
-                matcher = Matcher(["descriptor"], Pattern(p.descriptor, strict=True))
-            if p.label:
-                matcher = Matcher(["label"], Pattern(p.label, strict=True))
-            if p.view == "Favorites":
-                matcher = Matcher(["favorite"], Pattern("true", strict=True))
-            if p.view == "New":
-                matcher = Matcher(["new"], Pattern("true", strict=True))
-
-            releases = (
-                find_releases_matching_rule(self.config, matcher, include_loose_tracks=False)
-                if matcher
-                else list_releases(self.config, include_loose_tracks=False)
-            )
-
-            yield ALL_TRACKS, self.stat("dir")
-            for rls, vname in self.vnames.list_release_paths(p, releases):
-                yield vname, self.stat("dir", rls.source_path)
-            return
-
-        if p.view == "Artists":
-            for artist in list_artists(self.config):
-                if not self.can_show.artist(artist):
-                    continue
-                yield self.sanitizer.sanitize(artist), self.stat("dir")
-            return
-
-        if p.view == "Genres":
-            for e1 in list_genres(self.config):
-                if not self.can_show.genre(e1.genre):
-                    continue
-                if self.config.vfs.hide_genres_with_only_new_releases and e1.only_new_releases:
-                    continue
-                yield self.sanitizer.sanitize(e1.genre), self.stat("dir")
-            return
-
-        if p.view == "Descriptors":
-            for e2 in list_descriptors(self.config):
-                if not self.can_show.descriptor(e2.descriptor):
-                    continue
-                if self.config.vfs.hide_descriptors_with_only_new_releases and e2.only_new_releases:
-                    continue
-                yield self.sanitizer.sanitize(e2.descriptor), self.stat("dir")
-            return
-
-        if p.view == "Labels":
-            for e3 in list_labels(self.config):
-                if not self.can_show.label(e3.label):
-                    continue
-                if self.config.vfs.hide_labels_with_only_new_releases and e3.only_new_releases:
-                    continue
-                yield self.sanitizer.sanitize(e3.label), self.stat("dir")
-            return
-
-        if p.view == "Loose Tracks":
-            matcher = Matcher(["releasetype"], Pattern("loosetrack", strict=True))
-            releases = find_releases_matching_rule(self.config, matcher)
-            yield ALL_TRACKS, self.stat("dir")
-            for rls, vname in self.vnames.list_release_paths(p, releases):
-                yield vname, self.stat("dir", rls.source_path)
-            return
-
-        if p.view == "Collages" and p.collage:
-            releases = get_collage_releases(self.config, p.collage)
-            for rls, vname in self.vnames.list_release_paths(p, releases):
-                yield vname, self.stat("dir", rls.source_path)
-            yield ALL_TRACKS, self.stat("dir")
-            return
-
-        if p.view == "Collages":
-            # Don't need to sanitize because the collage names come from filenames.
-            for collage in list_collages(self.config):
-                yield collage, self.stat("dir")
-            return
-
-        if p.view == "Playlists" and p.playlist:
+        if p.playlist:
             playlist = get_playlist(self.config, p.playlist)
             if playlist is None:
                 raise llfuse.FUSEError(errno.ENOENT)
             if playlist.cover_path:
-                v = f"cover{playlist.cover_path.suffix}"
-                yield v, self.stat("file", playlist.cover_path)
-            tracks = get_playlist_tracks(self.config, p.playlist)
-            for trk, vname in self.vnames.list_track_paths(p, tracks):
-                yield vname, self.stat("file", trk.source_path)
+                yield f"cover{playlist.cover_path.suffix}", self.stat("file", playlist.cover_path)
+
+        if p.playlist or p.release == ALL_TRACKS or p.view.entity == "track":
+            yield from self._readdir_tracks(p)
             return
 
-        if p.view == "Playlists":
-            # Don't need to sanitize because the playlist names come from filenames.
-            for pname in list_playlists(self.config):
-                yield pname, self.stat("dir")
+        if p.artist or p.genre or p.descriptor or p.label or p.collage or p.view.entity == "release":
+            yield from self._readdir_releases(p)
             return
 
-        raise llfuse.FUSEError(errno.ENOENT)
+        for name in self._list_view_entities(p.view):
+            # Don't need to sanitize the collage and playlist names because they come from filenames.
+            yield (
+                name if p.view.entity in ["collage", "playlist"] else self.sanitizer.sanitize(name),
+                self.stat("dir"),
+            )
 
     def unlink(self, p: VirtualPath) -> None:
         logger.debug(f"LOGICAL: Received unlink for {p=}")
@@ -1290,8 +1051,7 @@ class MusicLogicalCore:
         # recurisvely on every file, including each release's cover art. If we supported removing
         # cover art, all cover art would be removed when we removed a release from a collage.
         if (
-            p.view == "Playlists"
-            and p.playlist
+            p.playlist
             and p.file
             and p.file.lower() in self.config.valid_cover_arts
             and (playlist := get_playlist(self.config, p.playlist))
@@ -1299,8 +1059,7 @@ class MusicLogicalCore:
             delete_playlist_cover_art(self.config, playlist.name)
             return
         if (
-            p.view == "Playlists"
-            and p.playlist
+            p.playlist
             and p.file
             and get_playlist(self.config, p.playlist) is not None
             and (track_id := self.vnames.lookup_track(p))
@@ -1317,13 +1076,24 @@ class MusicLogicalCore:
         # 1. Create a new collage.
         # 2. Create a new playlist.
         if p.collage and p.release is None:
+            self._validate_is_unfiltered(p)
             create_collage(self.config, p.collage)
             return
         if p.playlist and p.file is None:
+            self._validate_is_unfiltered(p)
             create_playlist(self.config, p.playlist)
             return
 
         raise llfuse.FUSEError(errno.EACCES)
+
+    @staticmethod
+    def _validate_is_unfiltered(p: VirtualPath) -> None:
+        """
+        Collages and playlists cannot be created or deleted in a view that has a matcher. A new one
+        would not be visible in the view, and an existing one may have entries that are not visible.
+        """
+        if p.view and p.view.matcher:
+            raise llfuse.FUSEError(errno.EACCES)
 
     def rmdir(self, p: VirtualPath) -> None:
         logger.debug(f"LOGICAL: Received rmdir for {p=}")
@@ -1333,16 +1103,18 @@ class MusicLogicalCore:
         # 2. Delete a release from an existing collage.
         # 3. Delete a playlist.
         # 4. Delete a release.
-        if p.view == "Collages" and p.collage and p.release is None:
+        if p.collage and p.release is None:
+            self._validate_is_unfiltered(p)
             delete_collage(self.config, p.collage)
             return
-        if p.view == "Collages" and p.collage and p.release and (release_id := self.vnames.lookup_release(p)):
+        if p.collage and p.release and (release_id := self.vnames.lookup_release(p)):
             remove_release_from_collage(self.config, p.collage, release_id)
             return
-        if p.view == "Playlists" and p.playlist and p.file is None:
+        if p.playlist and p.file is None:
+            self._validate_is_unfiltered(p)
             delete_playlist(self.config, p.playlist)
             return
-        if p.view != "Collages" and p.release and (release_id := self.vnames.lookup_release(p)):
+        if not p.collage and p.release and (release_id := self.vnames.lookup_release(p)):
             delete_release(self.config, release_id)
             return
 
@@ -1355,8 +1127,7 @@ class MusicLogicalCore:
         # 1. Rename a collage.
         # 2. Rename a playlist.
         if (
-            old.view == "Collages"
-            and new.view == "Collages"
+            old.view == new.view
             and (old.collage and new.collage)
             and old.collage != new.collage
             and (not old.release and not new.release)
@@ -1364,8 +1135,7 @@ class MusicLogicalCore:
             rename_collage(self.config, old.collage, new.collage)
             return
         if (
-            old.view == "Playlists"
-            and new.view == "Playlists"
+            old.view == new.view
             and (old.playlist and new.playlist)
             and old.playlist != new.playlist
             and (not old.file and not new.file)
@@ -1401,7 +1171,7 @@ class MusicLogicalCore:
             )
             add_release_to_collage(self.config, p.collage, release_id)
             return self.fhandler.dev_null
-        if p.release == ALL_TRACKS and p.file:
+        if p.view and p.file and (p.release == ALL_TRACKS or p.view.entity == "track"):
             if (track_id := self.vnames.lookup_track(p)) and (track := get_track(self.config, track_id)):
                 fh = self.fhandler.wrap_host(os.open(str(track.source_path), flags))
                 if flags & os.O_WRONLY == os.O_WRONLY or flags & os.O_RDWR == os.O_RDWR:
@@ -1607,7 +1377,7 @@ class INodeMapper:
         Get the inode of a path. If we've seen the path before, return the cached inode. Otherwise,
         generate a new inode and cache it for future accesses.
         """
-        path = path.resolve()
+        path = Path(os.path.normpath(path))
         spath = str(path)
         try:
             return self._path_to_inode_map[spath]
@@ -1618,7 +1388,7 @@ class INodeMapper:
             return inode
 
     def remove_path(self, path: Path) -> None:
-        spath = str(path.resolve())
+        spath = os.path.normpath(path)
         try:
             inode = self._path_to_inode_map[spath]
         except KeyError:
@@ -1627,8 +1397,8 @@ class INodeMapper:
         del self._inode_to_path_map[inode]
 
     def rename_path(self, old_path: Path, new_path: Path) -> None:
-        sold = str(old_path.resolve())
-        snew = str(new_path.resolve())
+        sold = os.path.normpath(old_path)
+        snew = os.path.normpath(new_path)
         try:
             inode = self._path_to_inode_map[sold]
         except KeyError:
@@ -1647,6 +1417,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
     """
 
     def __init__(self, config: Config):
+        self.config = config
         self.fhandler = FileHandleManager()
         self.music = MusicLogicalCore(config, self.fhandler)
         self.inodes = INodeMapper(config)
@@ -1736,7 +1507,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
             attrs["st_ino"] = inode
             return self.make_entry_attributes(attrs)
 
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed getattr {spath=} to {vpath=}")
         try:
             attrs = self.music.getattr(vpath)
@@ -1770,7 +1541,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
             logger.debug(f"FUSE: Resolved lookup for {spath=} as in progress collage addition")
             raise llfuse.FUSEError(errno.ENOENT)
 
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed lookup {spath=} to {vpath=}")
         try:
             attrs = self.music.getattr(vpath)
@@ -1796,7 +1567,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
             self.readdir_cache[fh] = entries
             return fh
 
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed opendir {spath=} to {vpath=}")
         entries = []
         try:
@@ -1836,7 +1607,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         logger.debug(f"FUSE: Received open for {inode=} {flags=}")
         spath = self.inodes.get_path(inode)
         logger.debug(f"FUSE: Resolved open {inode=} to {spath=}")
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed open {spath=} to {vpath=}")
 
         # We black hole all files written to an in-progress collage addition, EXCEPT for the Music
@@ -1929,7 +1700,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         logger.debug(f"FUSE: Received unlink for {parent_inode=}/{name=}")
         spath = self.inodes.get_path(parent_inode, name)
         logger.debug(f"FUSE: Resolved unlink {parent_inode=}/{name=} to {spath=}")
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed unlink {spath=} to {vpath=}")
         try:
             self.music.unlink(vpath)
@@ -1944,7 +1715,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         logger.debug(f"FUSE: Received mkdir for {parent_inode=}/{name=}")
         spath = self.inodes.get_path(parent_inode, name)
         logger.debug(f"FUSE: Resolved mkdir {parent_inode=}/{name=} to {spath=}")
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed mkdir {spath=} to {vpath=}")
 
         if vpath.collage and vpath.release:
@@ -1972,7 +1743,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         logger.debug(f"FUSE: Received rmdir for {parent_inode=}/{name=}")
         spath = self.inodes.get_path(parent_inode, name)
         logger.debug(f"FUSE: Resolved rmdir {parent_inode=}/{name=} to {spath=}")
-        vpath = VirtualPath.parse(spath)
+        vpath = VirtualPath.parse(self.config, spath)
         logger.debug(f"FUSE: Parsed rmdir {spath=} to {vpath=}")
         try:
             self.music.rmdir(vpath)
@@ -1998,8 +1769,8 @@ class VirtualFS(llfuse.Operations):  # type: ignore
             f"FUSE: Received rename for {old_parent_inode=}/{old_name=} to {old_spath=}"
             f"and for {new_parent_inode=}/{new_name=} to {new_spath=}"
         )
-        old_vpath = VirtualPath.parse(old_spath)
-        new_vpath = VirtualPath.parse(new_spath)
+        old_vpath = VirtualPath.parse(self.config, old_spath)
+        new_vpath = VirtualPath.parse(self.config, new_spath)
         logger.debug(f"FUSE: Parsed rmdir {old_spath=} to {old_vpath=} and {old_vpath=} to {new_vpath=}")
         try:
             self.music.rename(old_vpath, new_vpath)

@@ -180,6 +180,31 @@ default.track = """
 {% if trackartists.guest %}(feat. {{ trackartists.guest | artistsarrayfmt }}){% endif %}
 """
 
+# The top-level directories of the virtual filesystem. By default, the views
+# documented in VIRTUAL_FILESYSTEM.md are used. As soon as one view is defined
+# here, the views defined here replace all of the default views.
+#
+# - `name` is the name of the directory.
+# - `entity` is what the view lists: one of `release`, `track`, `artist`,
+#   `genre`, `descriptor`, `label`, `collage`, or `playlist`.
+# - `matcher` is optional. It is a rules engine matcher; only the releases and
+#   tracks that match, and the artists, genres, etc. that have at least one of
+#   them, are shown.
+# - `path_templates.release`, `path_templates.track`, and
+#   `path_templates.all_tracks` are optional. They override the templates in
+#   `[path_templates]` for this view.
+#
+# See VIRTUAL_FILESYSTEM.md for more details.
+[[vfs.views]]
+name = "1. Releases"
+entity = "release"
+
+[[vfs.views]]
+name = "2. K-Pop Artists"
+entity = "artist"
+matcher = "genre:^K-Pop$"
+path_templates.release = "{{ releasedate.year }}. {{ releasetitle }}"
+
 # Stored metadata rules, which are run by the `music rules run-stored` command.
 # See METADATA_TOOLS.md for more details.
 [[stored_metadata_rules]]

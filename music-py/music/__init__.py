@@ -83,6 +83,8 @@ from music.config import (
     ConfigNotFoundError,
     InvalidConfigValueError,
     MissingConfigKeyError,
+    VirtualViewConfig,
+    VirtualViewEntity,
 )
 from music.playlists import (
     PlaylistAlreadyExistsError,
@@ -104,11 +106,14 @@ from music.releases import (
     MetadataRelease,
     ReleaseDoesNotExistError,
     ReleaseEditFailedError,
+    TagEntity,
     UnknownArtistRoleError,
     create_single_release,
     delete_release,
     delete_release_cover_art,
     find_releases_matching_rule,
+    find_releases_with_matching_track,
+    list_tag_entities_of_releases,
     reflush_releases,
     run_actions_on_release,
     serialize_release_metadata,
@@ -140,6 +145,7 @@ from music.rules import (
     TrackTagNotAllowedError,
     execute_metadata_rule,
     execute_stored_metadata_rules,
+    matches_pattern,
 )
 from music.templates import (
     InvalidPathTemplateError,
@@ -174,6 +180,8 @@ __all__ = [
     "ConfigDecodeError",
     "MissingConfigKeyError",
     "InvalidConfigValueError",
+    "VirtualViewConfig",
+    "VirtualViewEntity",
     # Cache
     "maybe_invalidate_cache_database",
     "update_cache",
@@ -215,6 +223,7 @@ __all__ = [
     "RuleSyntaxError",
     "InvalidReplacementValueError",
     "TrackTagNotAllowedError",
+    "matches_pattern",
     # Path Templates
     "PathContext",
     "PathTemplate",
@@ -233,6 +242,9 @@ __all__ = [
     "upsert_release_metadata",
     "list_releases",
     "find_releases_matching_rule",
+    "find_releases_with_matching_track",
+    "TagEntity",
+    "list_tag_entities_of_releases",
     "reflush_releases",
     "get_release",
     "set_release_cover_art",

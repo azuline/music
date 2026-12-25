@@ -39,3 +39,5 @@ def test_find_matching_tracks(config: Config) -> None:
     assert {r.id for r in results} == {"t3"}
     results = find_tracks_matching_rule(config, Matcher.parse("label:Native State"))
     assert {r.id for r in results} == {"t3"}
+    results = find_tracks_matching_rule(config, Matcher.parse("releaseartist:^Techno Man$"))
+    assert {r.id for r in results} == {"t1", "t2"}

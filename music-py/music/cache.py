@@ -2017,7 +2017,7 @@ def filter_tracks(
             query += f"""
                 AND EXISTS (
                     SELECT * FROM releases_artists ra
-                    WHERE ra.release_id = tv.id AND ra.artist IN ({",".join(["?"] * len(artists))})
+                    WHERE ra.release_id = tv.release_id AND ra.artist IN ({",".join(["?"] * len(artists))})
                 )
             """
             args.extend(artists)

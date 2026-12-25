@@ -35,29 +35,38 @@ Source Directory - Track:
   Sample 2: 02-05. House of Cards.opus
   Sample 3: 01-01. Gigues: Modéré.opus
 
-1. Releases (New) - Release:
+1. Releases - New - Release:
   Sample 1: Kim Lip - 2017. Kim Lip - Single [NEW]
   Sample 2: BTS - 2016. Young Forever (花樣年華)
   Sample 3: Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
-1. Releases (New) - Track:
+1. Releases - New - Track:
   Sample 1: 01. Eclipse.opus
   Sample 2: 02-05. House of Cards.opus
   Sample 3: 01-01. Gigues: Modéré.opus
 
-1. Releases (Added On) - Release:
-  Sample 1: [2023-04-20] Kim Lip - 2017. Kim Lip - Single [NEW]
-  Sample 2: [2023-06-09] BTS - 2016. Young Forever (花樣年華)
-  Sample 3: [2023-09-06] Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
-1. Releases (Added On) - Track:
+1. Releases - Favorites - Release:
+  Sample 1: Kim Lip - 2017. Kim Lip - Single [NEW]
+  Sample 2: BTS - 2016. Young Forever (花樣年華)
+  Sample 3: Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
+1. Releases - Favorites - Track:
   Sample 1: 01. Eclipse.opus
   Sample 2: 02-05. House of Cards.opus
   Sample 3: 01-01. Gigues: Modéré.opus
 
-1. Releases (Released On) - Release:
+1. Releases - Added On - Release:
   Sample 1: [2023-04-20] Kim Lip - 2017. Kim Lip - Single [NEW]
   Sample 2: [2023-06-09] BTS - 2016. Young Forever (花樣年華)
   Sample 3: [2023-09-06] Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
-1. Releases (Released On) - Track:
+1. Releases - Added On - Track:
+  Sample 1: 01. Eclipse.opus
+  Sample 2: 02-05. House of Cards.opus
+  Sample 3: 01-01. Gigues: Modéré.opus
+
+1. Releases - Released On - Release:
+  Sample 1: [2017-05-23] Kim Lip - 2017. Kim Lip - Single [NEW]
+  Sample 2: [2016] BTS - 2016. Young Forever (花樣年華)
+  Sample 3: [1991] Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
+1. Releases - Released On - Track:
   Sample 1: 01. Eclipse.opus
   Sample 2: 02-05. House of Cards.opus
   Sample 3: 01-01. Gigues: Modéré.opus
@@ -94,6 +103,15 @@ Source Directory - Track:
   Sample 2: BTS - 2016. Young Forever (花樣年華)
   Sample 3: Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
 5. Labels - Track:
+  Sample 1: 01. Eclipse.opus
+  Sample 2: 02-05. House of Cards.opus
+  Sample 3: 01-01. Gigues: Modéré.opus
+
+6. Loose Tracks - Release:
+  Sample 1: Kim Lip - 2017. Kim Lip - Single [NEW]
+  Sample 2: BTS - 2016. Young Forever (花樣年華)
+  Sample 3: Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images
+6. Loose Tracks - Track:
   Sample 1: 01. Eclipse.opus
   Sample 2: 02-05. House of Cards.opus
   Sample 3: 01-01. Gigues: Modéré.opus

@@ -1,6 +1,7 @@
 import dataclasses
 import glob
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -10,7 +11,7 @@ from multiprocessing import Process
 from pathlib import Path
 
 import pytest
-from music import AudioTags, Config
+from music import AudioTags, Config, Matcher, VirtualViewConfig, VirtualViewEntity
 
 from conftest import retry_for_sec
 from music_vfs.virtualfs import ALL_TRACKS, mount_virtualfs, unmount_virtualfs
@@ -237,6 +238,135 @@ def test_virtual_filesystem_reads_all_tracks(config: Config) -> None:
         assert (root / "7. Collages" / "Rose Gold" / ALL_TRACKS / r1_track).is_file()
         assert can_read(root / "7. Collages" / "Rose Gold" / ALL_TRACKS / r1_track)
         # fmt: on
+
+
+@pytest.mark.usefixtures("seeded_cache")
+def test_virtual_filesystem_custom_views(config: Config) -> None:
+    path_templates = config.path_templates
+
+    def view(name: str, entity: VirtualViewEntity, matcher: str | None = None) -> VirtualViewConfig:
+        templates = VirtualViewConfig.default_templates(entity, path_templates)
+        return VirtualViewConfig(name, entity, Matcher.parse(matcher) if matcher else None, templates)
+
+    def ls(*parts: str) -> set[str]:
+        return {x.name for x in root.joinpath(*parts).iterdir()}
+
+    config = dataclasses.replace(
+        config,
+        artist_aliases_map={"Violin Woman": ["Bass Man"]},
+        artist_aliases_parents_map={"Bass Man": ["Violin Woman"]},
+        vfs=dataclasses.replace(
+            config.vfs,
+            genres_blacklist=["Deep House"],
+            hide_labels_with_only_new_releases=True,
+            views=[
+                # `/bin` is a symlink on most hosts, which must not affect the paths in the mount.
+                view("bin", "release", "genre:^Techno$"),
+                view("Second Tracks", "release", "tracktitle:^Track 2$"),
+                view("Loose", "release", "releasetype:^loosetrack$"),
+                view("Guest Tracks", "track", "trackartist[guest]:Conductor"),
+                view("Guest Artists", "artist", "trackartist[guest]:Conductor"),
+                view("Favorite Artists", "artist", "favorite:^true$"),
+                view("Second Genres", "genre", "tracktitle:^Track 2$"),
+                view("New Labels", "label", "new:^true$"),
+                view("New Collages", "collage", "new:^true$"),
+                view("New Playlists", "playlist", "new:^true$"),
+                view("My Playlists", "playlist"),
+            ],
+        ),
+    )
+    r1_track1 = "Techno Man & Bass Man - 2023. Release 1 - Track 1.m4a"
+    r1_track2 = "Techno Man & Bass Man - 2023. Release 1 - Track 2.m4a"
+    r2_track1 = "Violin Woman (feat. Conductor Woman) - 2021. Release 2 - Track 1.m4a"
+    r4_track1 = "Unknown Artists - 2021. Release 4 - Track 1.m4a"
+    r1_files = {"01. Track 1.m4a", "02. Track 2.m4a", ".rose.r1.toml"}
+
+    root = config.vfs.mount_dir
+    with start_virtual_fs(config):
+        # The configured views replace the default views.
+        assert ls() == {v.name for v in config.vfs.views}
+        assert not (root / "1. Releases").exists()
+
+        # Release views, with a release matcher and a track matcher. A release is shown in full if
+        # one of its tracks matches, but `!All Tracks` contains only the matching tracks.
+        assert ls("bin") == {ALL_TRACKS, R1_VNAME}
+        assert ls("bin", ALL_TRACKS) == {r1_track1, r1_track2}
+        assert ls("bin", R1_VNAME) == r1_files
+        assert (root / "bin" / R1_VNAME / "01. Track 1.m4a").is_file()
+        assert not (root / "bin" / R2_VNAME).exists()
+        assert ls("Second Tracks") == {ALL_TRACKS, R1_VNAME}
+        assert ls("Second Tracks", ALL_TRACKS) == {r1_track2}
+        assert ls("Second Tracks", R1_VNAME) == r1_files
+        # Loose tracks are only listed as releases if the matcher selects them.
+        assert ls("Loose") == {ALL_TRACKS, R4_VNAME}
+        assert ls("Loose", ALL_TRACKS) == {r4_track1}
+
+        # Track view.
+        assert ls("Guest Tracks") == {r2_track1}
+        assert (root / "Guest Tracks" / r2_track1).read_bytes() == b""
+        assert not (root / "Guest Tracks" / r1_track1).exists()
+
+        # Artist, genre, and label views only contain the entities with a match, and only the
+        # matching releases of those.
+        assert ls("Guest Artists") == {"Violin Woman", "Conductor Woman"}
+        assert ls("Guest Artists", "Violin Woman") == {ALL_TRACKS, R2_VNAME}
+        assert ls("Guest Artists", "Violin Woman", ALL_TRACKS) == {r2_track1}
+        assert not (root / "Guest Artists" / "Techno Man").exists()
+        # The release of an alias counts for the main artist.
+        assert ls("Favorite Artists") == {"Techno Man", "Bass Man", "Violin Woman"}
+        assert ls("Favorite Artists", "Violin Woman") == {ALL_TRACKS, R1_VNAME}
+        assert ls("Favorite Artists", "Violin Woman", ALL_TRACKS) == {r1_track1, r1_track2}
+        assert (root / "Favorite Artists" / "Violin Woman" / ALL_TRACKS / r1_track1).is_file()
+        # Resolved by the views above, but still not in this one.
+        assert not (root / "Favorite Artists" / "Conductor Woman").exists()
+        assert {"Techno", "House", "Electronic"} <= ls("Second Genres")
+        assert not {"Deep House", "Modern Classical"} & ls("Second Genres")
+        assert ls("Second Genres", "House") == {ALL_TRACKS, R1_VNAME}
+        assert ls("Second Genres", "House", ALL_TRACKS) == {r1_track2}
+        assert ls("New Labels") == {"Native State"}
+
+        # Collages and playlists keep the positions of their matching entries.
+        assert ls("New Collages") == {"Rose Gold"}
+        assert ls("New Collages", "Rose Gold") == {ALL_TRACKS, f"2. {R2_VNAME}"}
+        assert ls("New Collages", "Rose Gold", ALL_TRACKS) == {r2_track1}
+        assert not (root / "New Collages" / "Ruby Red").exists()
+        lala_lisa_t2 = "2. Violin Woman (feat. Conductor Woman) - Track 1.m4a"
+        assert ls("New Playlists") == {"Lala Lisa"}
+        assert ls("New Playlists", "Lala Lisa") == {"cover.jpg", lala_lisa_t2}
+        assert not (root / "New Playlists" / "Turtle Rabbit").exists()
+
+        # Collages and playlists cannot be created or deleted if some of them are filtered out.
+        for path in [root / "New Collages" / "New Tee", root / "New Playlists" / "New Tee"]:
+            with pytest.raises(PermissionError):
+                path.mkdir()
+        for path in [root / "New Collages" / "Rose Gold", root / "New Playlists" / "Lala Lisa"]:
+            with pytest.raises(PermissionError):
+                path.rmdir()
+        (root / "My Playlists" / "New Tee").mkdir()
+        assert (config.music_source_dir / "!playlists" / "New Tee.toml").is_file()
+
+
+@pytest.mark.usefixtures("seeded_cache")
+def test_virtual_filesystem_all_tracks_of_aliases_and_guests(config: Config) -> None:
+    """Every file listed in `!All Tracks` must be readable, however the track relates to the entity."""
+    config = dataclasses.replace(
+        config,
+        label_aliases_map={"Native State": ["Silk Music"]},
+        label_aliases_parents_map={"Silk Music": ["Native State"]},
+    )
+    with sqlite3.connect(config.cache_database_path) as conn:
+        conn.execute("UPDATE releases_artists SET artist = 'AC/DC' WHERE artist = 'Violin Woman'")
+        conn.execute("INSERT INTO tracks_artists VALUES ('t1', 'AC/DC', 'guest', 3)")
+
+    root = config.vfs.mount_dir
+    with start_virtual_fs(config):
+        for path, count in [(root / "2. Artists" / "AC_DC", 2), (root / "5. Labels" / "Native State", 3)]:
+            files = list((path / ALL_TRACKS).iterdir())
+            assert len(files) == count
+            # Wait for the short-lived attributes from the readdir to expire.
+            time.sleep(1.1)
+            for f in files:
+                assert f.read_bytes() == b""
 
 
 def test_virtual_filesystem_write_files(

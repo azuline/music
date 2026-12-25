@@ -1,3 +1,4 @@
+import re
 import tempfile
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from music.config import (
     InvalidConfigValueError,
     MissingConfigKeyError,
     VirtualFSConfig,
+    VirtualViewConfig,
 )
 from music.rule_parser import (
     Action,
@@ -117,6 +119,16 @@ def test_config_full() -> None:
                 hide_genres_with_only_new_releases = true
                 hide_descriptors_with_only_new_releases = true
                 hide_labels_with_only_new_releases = true
+
+                [[vfs.views]]
+                name = "Artists - K-Pop"
+                entity = "artist"
+                matcher = "genre:^K-Pop$"
+                path_templates.release = "{{{{ hello }}}}"
+
+                [[vfs.views]]
+                name = "Playlists"
+                entity = "playlist"
                 """
             )
 
@@ -253,6 +265,28 @@ def test_config_full() -> None:
             ],
             vfs=VirtualFSConfig(
                 mount_dir=Path.home() / "music",
+                views=[
+                    VirtualViewConfig(
+                        name="Artists - K-Pop",
+                        entity="artist",
+                        matcher=Matcher(["genre"], Pattern("K-Pop", strict=True)),
+                        path_templates=PathTemplateTriad(
+                            release=PathTemplate("{{ hello }}"),
+                            track=PathTemplate("{{ title }}"),
+                            all_tracks=PathTemplate("{{ title }}"),
+                        ),
+                    ),
+                    VirtualViewConfig(
+                        name="Playlists",
+                        entity="playlist",
+                        matcher=None,
+                        path_templates=PathTemplateTriad(
+                            release=PathTemplate("{{ title }}"),
+                            track=PathTemplate("{{ title }}"),
+                            all_tracks=PathTemplate("{{ title }}"),
+                        ),
+                    ),
+                ],
                 artists_whitelist=None,
                 genres_whitelist=None,
                 descriptors_whitelist=None,
@@ -293,6 +327,68 @@ def test_config_whitelist() -> None:
         assert c.vfs.genres_blacklist is None
         assert c.vfs.descriptors_blacklist is None
         assert c.vfs.labels_blacklist is None
+
+
+def test_config_default_views_match_documentation(tmp_path: Path) -> None:
+    """The docs define the default views as a config that users can copy and modify. Keep them in sync."""
+    docs = (Path(__file__).parents[2] / "docs" / "VIRTUAL_FILESYSTEM.md").read_text()
+    m = re.search(r"# The default views\.\n(.+?)```", docs, re.DOTALL)
+    assert m is not None
+
+    def views(config: str) -> list[tuple[str, str, str, list[str]]]:
+        path = tmp_path / "config.toml"
+        path.write_text(f'music_source_dir = "~/.music-src"\nvfs.mount_dir = "~/music"\n{config}')
+        c = Config.parse(config_path_override=path)
+        c.validate_path_templates_expensive()
+        rval: list[tuple[str, str, str, list[str]]] = []
+        for v in c.vfs.views:
+            t = v.path_templates
+            keys = [t.track] if v.entity == "playlist" else [t.release, t.track, t.all_tracks]
+            # Whitespace is collapsed when a template is evaluated.
+            rval.append((v.name, v.entity, str(v.matcher), [" ".join(x.text.split()) for x in keys]))
+        return rval
+
+    assert views(m[1]) == views("")
+
+
+def test_config_views_validation(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "config.toml"
+
+    def parse(views: str) -> Config:
+        path.write_text(f'music_source_dir = "~/.music-src"\nvfs.mount_dir = "~/music"\n{views}')
+        return Config.parse(config_path_override=path)
+
+    def error(views: str) -> str:
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            parse(views)
+        return str(excinfo.value).removeprefix(f"Invalid value for vfs.views in configuration file ({path}): ")
+
+    ok = '[[vfs.views]]\nname = "x"\nentity = "release"\n'
+    assert error("vfs.views = 1") == "Must be a list of views: got <class 'int'>"
+    assert error("vfs.views = [1]") == "view 1: Each view must be a table: got <class 'int'>"
+    assert error(ok + '[[vfs.views]]\nname = "y"') == "view 2: Missing key `entity`"
+    assert error(ok + ok) == "view 2: `name` must be unique: got multiple views named 'x'"
+    assert error('[[vfs.views]]\nname = "x/y"\nentity = "release"') == (
+        "view 1: `name` must be a valid directory name: got 'x/y'"
+    )
+    assert error('[[vfs.views]]\nname = "x"\nentity = "lalala"') == (
+        "view 1: `entity` must be one of release, track, artist, genre, descriptor, label, collage, playlist: got 'lalala'"
+    )
+    assert "view 1: Failed to parse matcher, invalid syntax" in error(ok + 'matcher = "lalala:x"')
+    assert error(ok + "path_templates.track = 1") == "view 1: `path_templates.track` must be a str: got <class 'int'>"
+
+    # Templates are only validated on demand.
+    c = parse(ok + 'path_templates.track = "{{ x"')
+    with pytest.raises(
+        InvalidConfigValueError, match=r"Invalid path template in vfs.views: view 1 \(x\): template track"
+    ):
+        c.validate_path_templates_expensive()
+
+    # Unrecognized keys warn. A track view has no release directories, so it has no release template.
+    caplog.clear()
+    parse('[[vfs.views]]\nname = "x"\nentity = "track"\nhello = 1\npath_templates.release = "x"')
+    assert "vfs.views[1].hello" in caplog.text
+    assert "vfs.views[1].path_templates.release" in caplog.text
 
 
 def test_config_not_found() -> None:
