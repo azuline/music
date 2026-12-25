@@ -1995,10 +1995,14 @@ def filter_tracks(
     label_filter: str | None = None,
     new: bool | None = None,
     favorite: bool | None = None,
+    track_ids: list[str] | None = None,
 ) -> list[Track]:
     with connect(c) as conn:
         query = "SELECT * FROM tracks_view tv WHERE 1=1"
         args: list[str | bool] = []
+        if track_ids is not None:
+            query += f" AND tv.id IN ({','.join(['?'] * len(track_ids))})"
+            args.extend(track_ids)
         if track_artist_filter:
             artists: list[str] = [track_artist_filter]
             for alias in _get_all_artist_aliases(c, track_artist_filter):

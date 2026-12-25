@@ -373,6 +373,22 @@ def test_virtual_filesystem_all_tracks_of_aliases_and_guests(config: Config) -> 
 
 
 @pytest.mark.usefixtures("seeded_cache")
+def test_virtual_filesystem_all_tracks_drops_tracks_that_stop_matching(config: Config) -> None:
+    root = config.vfs.mount_dir
+    with start_virtual_fs(config):
+        favorite = next((root / "1. Releases - Favorites" / ALL_TRACKS).iterdir())
+        label = next((root / "5. Labels" / "Silk Music" / ALL_TRACKS).iterdir())
+        with sqlite3.connect(config.cache_database_path) as conn:
+            conn.execute("UPDATE releases SET favorite = false")
+            conn.execute("UPDATE releases_labels SET label = 'Native State' WHERE label = 'Silk Music'")
+            conn.execute("INSERT INTO releases_labels VALUES ('r3', 'Silk Music', 1)")
+        # Wait for the short-lived attributes from the readdir to expire.
+        time.sleep(1.1)
+        assert not favorite.exists()
+        assert not label.exists()
+
+
+@pytest.mark.usefixtures("seeded_cache")
 def test_virtual_filesystem_colliding_names_in_different_views(config: Config) -> None:
     """Names that are the same once sanitized must resolve to the one that is listed in the view."""
     templates = config.path_templates.artists

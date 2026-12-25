@@ -793,6 +793,25 @@ class MusicLogicalCore:
             return self.stat("file", track.source_path)
         raise MusicError("Impossible: Resolved track_id after track_within_release check does not exist")
 
+    def _getattr_track_outside_release(self, p: VirtualPath) -> dict[str, Any]:
+        """
+        Common logic that gets called for each track in a playlist, a track view, or an `!All Tracks`
+        directory. The name stores remember old paths, so test that the track still belongs here.
+        """
+        assert p.view is not None
+        track_id = self._get_track_id(p)
+        matchers = [p.view.matcher] if p.view.matcher else []
+        if entity := self._get_tag_entity(p):
+            tag, name = entity
+            matchers.append(Matcher([tag], Pattern(name, strict=True)))
+        for matcher in matchers:
+            if not find_tracks_matching_rule(self.config, matcher, track_ids=[track_id]):
+                logger.debug(f"LOGICAL: Resolved track_id no longer matches {matcher}")
+                raise llfuse.FUSEError(errno.ENOENT)
+        if track := get_track(self.config, track_id):
+            return self.stat("file", track.source_path)
+        raise llfuse.FUSEError(errno.ENOENT)
+
     def getattr(self, p: VirtualPath) -> dict[str, Any]:
         logger.debug(f"LOGICAL: Received getattr for {p=}")
 
@@ -801,7 +820,7 @@ class MusicLogicalCore:
             return self.stat("dir")
 
         # Whether this is the directory of an artist, playlist, etc., or its `!All Tracks` directory.
-        # Only then do we test the entity against the view's matcher. Paths below resolve through the
+        # Only then do we test the entity against the view's matcher. Releases below resolve through the
         # name stores, which only contain names that were listed in this view.
         is_entity_dir = not p.file and (p.release is None or p.release == ALL_TRACKS)
 
@@ -816,9 +835,7 @@ class MusicLogicalCore:
                 track_id = self._get_track_id(p)
                 if not track_within_playlist(self.config, track_id, p.playlist):
                     raise llfuse.FUSEError(errno.ENOENT)
-                if track := get_track(self.config, track_id):
-                    return self.stat("file", track.source_path)
-                raise MusicError("Impossible: Resolved track_id after track_within_playlist check does not exist")
+                return self._getattr_track_outside_release(p)
             track_ids = self._matching_track_ids(p.view)
             if track_ids is not None and not any(
                 t.id in track_ids for t in get_playlist_tracks(self.config, p.playlist)
@@ -836,11 +853,9 @@ class MusicLogicalCore:
             ):
                 raise llfuse.FUSEError(errno.ENOENT)
             if p.release == ALL_TRACKS and p.file:
-                if (track := get_track(self.config, self._get_track_id(p))) and (
-                    release_within_collage(self.config, track.release.id, p.collage)
-                ):
-                    return self.stat("file", track.source_path)
-                raise llfuse.FUSEError(errno.ENOENT)
+                track = get_track(self.config, self._get_track_id(p))
+                if not track or not release_within_collage(self.config, track.release.id, p.collage):
+                    raise llfuse.FUSEError(errno.ENOENT)
 
         # Artists, Genres, Descriptors, and Labels
         if entity := self._get_tag_entity(p):
@@ -856,9 +871,7 @@ class MusicLogicalCore:
 
         # Tracks that are listed outside of their release.
         if p.file and (p.release == ALL_TRACKS or p.view.entity == "track"):
-            if track := get_track(self.config, self._get_track_id(p)):
-                return self.stat("file", track.source_path)
-            raise llfuse.FUSEError(errno.ENOENT)
+            return self._getattr_track_outside_release(p)
 
         # Releases
         if p.release and p.release != ALL_TRACKS:

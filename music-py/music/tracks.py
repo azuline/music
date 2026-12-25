@@ -31,26 +31,33 @@ class TrackDoesNotExistError(MusicExpectedError):
     pass
 
 
-def find_tracks_matching_rule(c: Config, matcher: Matcher) -> list[Track]:
+def find_tracks_matching_rule(
+    c: Config,
+    matcher: Matcher,
+    *,
+    # Leave as None to search all tracks.
+    track_ids: list[str] | None = None,
+) -> list[Track]:
     # Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
     # are case sensitive, and ignore an empty needle (`^$`).
     # TODO: Morning
     pattern = matcher.pattern
     if pattern.strict_start and pattern.strict_end and pattern.needle and not pattern.case_insensitive:
         if matcher.tags == ALL_TAGS["artist"]:
-            return filter_tracks(c, all_artist_filter=matcher.pattern.needle)
+            return filter_tracks(c, all_artist_filter=matcher.pattern.needle, track_ids=track_ids)
         if matcher.tags == ALL_TAGS["trackartist"]:
-            return filter_tracks(c, track_artist_filter=matcher.pattern.needle)
+            return filter_tracks(c, track_artist_filter=matcher.pattern.needle, track_ids=track_ids)
         if matcher.tags == ALL_TAGS["releaseartist"]:
-            return filter_tracks(c, release_artist_filter=matcher.pattern.needle)
+            return filter_tracks(c, release_artist_filter=matcher.pattern.needle, track_ids=track_ids)
         if matcher.tags == ["genre"]:
-            return filter_tracks(c, genre_filter=matcher.pattern.needle)
+            return filter_tracks(c, genre_filter=matcher.pattern.needle, track_ids=track_ids)
         if matcher.tags == ["label"]:
-            return filter_tracks(c, label_filter=matcher.pattern.needle)
+            return filter_tracks(c, label_filter=matcher.pattern.needle, track_ids=track_ids)
         if matcher.tags == ["descriptor"]:
-            return filter_tracks(c, descriptor_filter=matcher.pattern.needle)
+            return filter_tracks(c, descriptor_filter=matcher.pattern.needle, track_ids=track_ids)
 
-    track_ids = [t.id for t in fast_search_for_matching_tracks(c, matcher)]
+    if track_ids is None:
+        track_ids = [t.id for t in fast_search_for_matching_tracks(c, matcher)]
     tracks = list_tracks(c, track_ids)
     return filter_track_false_positives_using_read_cache(matcher, tracks)
 
