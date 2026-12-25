@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import logging
 import re
 import sys
@@ -142,19 +143,16 @@ class AudioTags:
     @classmethod
     def from_file(cls, p: Path) -> AudioTags:
         """Read the tags of an audio file on disk."""
-        import mutagen
+        return cls._from_mutagen(_open_audio_file(p), p)  # type: ignore[no-untyped-call]
+
+    @classmethod
+    def _from_mutagen(cls, m: Any, p: Path) -> AudioTags:
         import mutagen.flac
         import mutagen.mp3
         import mutagen.mp4
         import mutagen.oggopus
         import mutagen.oggvorbis
 
-        if not any(p.suffix.lower() == ext for ext in SUPPORTED_AUDIO_EXTENSIONS):
-            raise UnsupportedFiletypeError(f"{p.suffix} not a supported filetype")
-        try:
-            m = mutagen.File(p)  # type: ignore
-        except mutagen.MutagenError as e:  # type: ignore
-            raise UnsupportedFiletypeError(f"Failed to open file: {e}") from e
         if isinstance(m, mutagen.mp3.MP3):
             # ID3 returns trackno/discno tags as no/total. We have to parse.
             tracknumber = discnumber = tracktotal = disctotal = None
@@ -315,8 +313,23 @@ class AudioTags:
 
     @no_type_check
     def flush(self, c: Config, *, validate: bool = True) -> None:
-        """Flush the current tags to the file on disk."""
+        """
+        Flush the current tags to the file on disk. The file is left untouched, and keeps its mtime,
+        if it already stores exactly these tags in the canonical format.
+        """
         import mutagen
+
+        m = mutagen.File(self.path)
+        before = _snapshot_tags(m)
+        self._write_to_mutagen(c, m, validate=validate)
+        if _snapshot_tags(m) == before:
+            logger.debug(f"No-Op: The tags of {self.path} are already flushed")
+            return
+        m.save()
+
+    @no_type_check
+    def _write_to_mutagen(self, c: Config, m: Any, *, validate: bool = True) -> None:
+        """Set the current tags on the in-memory mutagen file, without saving it."""
         import mutagen.flac
         import mutagen.id3
         import mutagen.mp3
@@ -324,7 +337,6 @@ class AudioTags:
         import mutagen.oggopus
         import mutagen.oggvorbis
 
-        m = mutagen.File(self.path)
         if not validate and "pytest" not in sys.modules:
             raise Exception("Validate can only be turned off by tests.")
 
@@ -386,7 +398,6 @@ class AudioTags:
             # want to preserve them.
             m.tags.delall("TIPL")
             m.tags.delall("IPLS")
-            m.save()
             return
         if isinstance(m, mutagen.mp4.MP4):
             if m.tags is None:
@@ -446,7 +457,6 @@ class AudioTags:
                     f"Got: {self.tracknumber=} / {self.discnumber=}"
                 ) from e
 
-            m.save()
             return
         if isinstance(m, mutagen.flac.FLAC | mutagen.oggvorbis.OggVorbis | mutagen.oggopus.OggOpus):
             if m.tags is None:
@@ -487,10 +497,68 @@ class AudioTags:
                 del m.tags["conductor"]
             with contextlib.suppress(KeyError):
                 del m.tags["djmixer"]
-            m.save()
             return
 
         raise MusicError(f"Impossible: unknown mutagen type: {type(m)=} ({repr(m)=})")
+
+
+@dataclass
+class AudioFileState:
+    """What the read cache remembers about an audio file so that a reflush can skip it."""
+
+    tags: AudioTags
+    # Whether the file already stores its tags in the canonical format, meaning that flushing them
+    # back unmodified would not change the file.
+    tags_canonical: bool
+    has_embedded_art: bool
+
+
+def read_audio_file_state(c: Config, p: Path) -> AudioFileState:
+    """Read an audio file's tags and whether a reflush has anything to do on the file."""
+    m = _open_audio_file(p)  # type: ignore[no-untyped-call]
+    tags = AudioTags._from_mutagen(m, p)
+    has_embedded_art = bool(_embedded_arts(m, p))  # type: ignore[no-untyped-call]
+    # Replay the flush on the in-memory file and see if it changes anything.
+    before = _snapshot_tags(m)
+    try:
+        # Replay on a copy, as writing may normalize the fields of the tags.
+        dataclasses.replace(tags)._write_to_mutagen(c, m)
+        tags_canonical = _snapshot_tags(m) == before
+    except UnsupportedTagValueTypeError:
+        # The flush would fail. Leave the track reflushable so that the reflush reports the error.
+        tags_canonical = False
+    return AudioFileState(tags=tags, tags_canonical=tags_canonical, has_embedded_art=has_embedded_art)
+
+
+@no_type_check
+def _open_audio_file(p: Path, *, check_extension: bool = True) -> Any:
+    import mutagen
+
+    if check_extension and not any(p.suffix.lower() == ext for ext in SUPPORTED_AUDIO_EXTENSIONS):
+        raise UnsupportedFiletypeError(f"{p.suffix} not a supported filetype")
+    try:
+        return mutagen.File(p)
+    except mutagen.MutagenError as e:
+        raise UnsupportedFiletypeError(f"Failed to open file: {e}") from e
+
+
+def _snapshot_tags(m: Any) -> Any:
+    """
+    Capture the tags of an in-memory mutagen file as a value that compares equal to another
+    snapshot only if the two would be saved as the same tags. Embedded images are left out: we never
+    modify them when writing tags, and they are large.
+    """
+    import mutagen.mp3
+    import mutagen.mp4
+
+    if m.tags is None:
+        return None
+    if isinstance(m, mutagen.mp3.MP3):
+        return sorted((k, repr(frame)) for k, frame in m.tags.items() if not k.startswith("APIC"))
+    if isinstance(m, mutagen.mp4.MP4):
+        # Mutagen reads every value as a list, but accepts single values on write.
+        return {k: v if isinstance(v, list) else [v] for k, v in m.tags.items() if k != "covr"}
+    return sorted((k, v) for k, v in m.tags if k.lower() != "metadata_block_picture")
 
 
 def _with_previous_total(number: str | None, previous: str | None) -> str | None:
@@ -508,23 +576,22 @@ def _sort_front_cover_first(pictures: list[tuple[int, bytes]]) -> list[bytes]:
     return [data for _, data in sorted(pictures, key=lambda x: x[0] != _FRONT_COVER_PICTURE_TYPE)]
 
 
-@no_type_check
 def read_embedded_arts(p: Path) -> list[bytes]:
     """
     Read the images embedded in an audio file. The front cover is returned first if the file marks
     one; the other images follow in their on-disk order.
     """
-    import mutagen
+    return _embedded_arts(_open_audio_file(p, check_extension=False), p)  # type: ignore[no-untyped-call,no-any-return]
+
+
+@no_type_check
+def _embedded_arts(m: Any, p: Path) -> list[bytes]:
     import mutagen.flac
     import mutagen.mp3
     import mutagen.mp4
     import mutagen.oggopus
     import mutagen.oggvorbis
 
-    try:
-        m = mutagen.File(p)
-    except mutagen.MutagenError as e:
-        raise UnsupportedFiletypeError(f"Failed to open file: {e}") from e
     if isinstance(m, mutagen.mp3.MP3):
         if m.tags is None:
             return []

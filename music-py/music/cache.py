@@ -52,7 +52,7 @@ from typing import Any, Literal, TypeVar
 import tomli_w
 import uuid6
 
-from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate
+from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate, read_audio_file_state
 from music.common import (
     VERSION,
     Artist,
@@ -113,6 +113,8 @@ def maybe_invalidate_cache_database(c: Config) -> None:
         "cover_art_stems": c.cover_art_stems,
         "valid_art_exts": c.valid_art_exts,
         "ignore_release_directories": c.ignore_release_directories,
+        # Whether a track's tags are in the canonical format depends on this.
+        "write_parent_genres": c.write_parent_genres,
     }
     config_hash = sha256(json.dumps(config_hash_fields).encode()).hexdigest()
 
@@ -585,6 +587,9 @@ def _update_cache_for_releases_executor(
     # 2. Fetch all tracks in a single query, and then associates each track with a release.
     # The tracks are stored as a dict of source_path -> Track.
     cached_releases: dict[str, tuple[Release, dict[str, Track]]] = {}
+    # Track ID -> (tags_canonical, has_embedded_art). These are not on the Track dataclass because
+    # they describe the file's encoding rather than the track's metadata.
+    cached_reflush_states: dict[str, tuple[bool, bool]] = {}
     with connect(c) as conn:
         cursor = conn.execute(
             rf"""
@@ -609,6 +614,7 @@ def _update_cache_for_releases_executor(
         )
         num_tracks_found = 0
         for row in cursor:
+            cached_reflush_states[row["id"]] = (bool(row["tags_canonical"]), bool(row["has_embedded_art"]))
             cached_releases[row["release_id"]][1][row["source_path"]] = cached_track_from_view(
                 c,
                 row,
@@ -846,7 +852,8 @@ def _update_cache_for_releases_executor(
 
                 # Otherwise, read tags from disk and construct a new cached_track.
                 logger.debug(f"Track cache miss for {os.path.basename(f)}, reading tags from disk")
-                tags = AudioTags.from_file(Path(f))
+                file_state = read_audio_file_state(c, Path(f))
+                tags = file_state.tags
             except FileNotFoundError:
                 logger.warning(f"Skipping track update for {os.path.basename(f)}: file no longer exists")
                 continue
@@ -963,6 +970,8 @@ def _update_cache_for_releases_executor(
                 tags.release_id = release.id
                 try:
                     tags.flush(c)
+                    # A flush always leaves the tags in the canonical format.
+                    file_state.tags_canonical = True
                     # And refresh the mtime because we've just written to the file.
                     track_id = tags.id
                     track_mtime = str(os.stat(f).st_mtime)
@@ -989,6 +998,7 @@ def _update_cache_for_releases_executor(
                 release=release,
             )
             tracks.append(track)
+            cached_reflush_states[track.id] = (file_state.tags_canonical, file_state.has_embedded_art)
             track_paths_by_id[track.id] = f
             track_ids_to_insert.add(track.id)
             totals_ctr[track.discnumber] += 1
@@ -1072,6 +1082,7 @@ def _update_cache_for_releases_executor(
                     track.tracktotal,
                     track.discnumber,
                     track.duration_seconds,
+                    *cached_reflush_states[track.id],
                     sha256_dataclass(track),
                 ])
                 upd_track_ids.append(track.id)
@@ -1304,9 +1315,11 @@ def _update_cache_for_releases_executor(
                   , tracktotal
                   , discnumber
                   , duration_seconds
+                  , tags_canonical
+                  , has_embedded_art
                   , metahash
                 )
-                VALUES {",".join(["(?,?,?,?,?,?,?,?,?,?)"] * len(upd_track_args))}
+                VALUES {",".join(["(?,?,?,?,?,?,?,?,?,?,?,?)"] * len(upd_track_args))}
                 ON CONFLICT (id) DO UPDATE SET
                     source_path                = excluded.source_path
                   , source_mtime               = excluded.source_mtime
@@ -1316,6 +1329,8 @@ def _update_cache_for_releases_executor(
                   , tracktotal                 = excluded.tracktotal
                   , discnumber                 = excluded.discnumber
                   , duration_seconds           = excluded.duration_seconds
+                  , tags_canonical             = excluded.tags_canonical
+                  , has_embedded_art           = excluded.has_embedded_art
                   , metahash                   = excluded.metahash
                 """,
                 flatten(upd_track_args),
@@ -2287,6 +2302,25 @@ def get_tracks_of_releases(
         tracks = tracks_map[release.id]
         rval.append((release, tracks))
     return rval
+
+
+def list_reflushable_track_ids(c: Config) -> tuple[set[str], set[str]]:
+    """
+    Fetch the tracks that a reflush has work to do on: the IDs of the tracks whose tags are not in
+    the canonical format, and the IDs of the tracks that have an embedded image.
+    """
+    noncanonical: set[str] = set()
+    with_embedded_art: set[str] = set()
+    with connect(c) as conn:
+        cursor = conn.execute(
+            "SELECT id, tags_canonical, has_embedded_art FROM tracks WHERE NOT tags_canonical OR has_embedded_art"
+        )
+        for row in cursor:
+            if not row["tags_canonical"]:
+                noncanonical.add(row["id"])
+            if row["has_embedded_art"]:
+                with_embedded_art.add(row["id"])
+    return noncanonical, with_embedded_art
 
 
 def track_within_release(
