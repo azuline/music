@@ -124,6 +124,7 @@ def test_config_full() -> None:
                 genres_pinned = [ "bbb" ]
                 descriptors_pinned = [ "ccc" ]
                 labels_pinned = [ "ddd" ]
+                pinned_prefix = "+"
                 hide_genres_with_only_new_releases = true
                 hide_descriptors_with_only_new_releases = true
                 hide_labels_with_only_new_releases = true
@@ -310,6 +311,7 @@ def test_config_full() -> None:
                 genres_pinned=["bbb"],
                 descriptors_pinned=["ccc"],
                 labels_pinned=["ddd"],
+                pinned_prefix="+",
             ),
         )
 
@@ -371,6 +373,7 @@ def test_config_whitelist() -> None:
         assert c.vfs.genres_pinned == []
         assert c.vfs.descriptors_pinned == []
         assert c.vfs.labels_pinned == []
+        assert c.vfs.pinned_prefix == "!"
 
 
 def test_config_default_views_match_documentation(tmp_path: Path) -> None:
@@ -882,6 +885,37 @@ def test_vfs_config_value_validation() -> None:
         assert (
             str(excinfo.value)
             == f"Invalid value for vfs.labels_pinned in configuration file ({path}): Each label must be of type str: got <class 'int'>"
+        )
+
+        # pinned_prefix
+        write(config + "\npinned_prefix = 123")
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.pinned_prefix in configuration file ({path}): Must be a string: got <class 'int'>"
+        )
+        write(config + '\npinned_prefix = ""')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.pinned_prefix in configuration file ({path}): Must not be empty"
+        )
+        write(config + '\npinned_prefix = "a/b"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.pinned_prefix in configuration file ({path}): Must not contain characters that are illegal in filenames: got 'a/b'"
+        )
+
+        write(config + '\npinned_prefix = "a\\u0000"')
+        with pytest.raises(InvalidConfigValueError) as excinfo:
+            Config.parse(config_path_override=path)
+        assert (
+            str(excinfo.value)
+            == f"Invalid value for vfs.pinned_prefix in configuration file ({path}): Must not contain characters that are illegal in filenames: got 'a\\x00'"
         )
 
         # artists_whitelist + artists_blacklist

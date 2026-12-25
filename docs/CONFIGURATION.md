@@ -112,9 +112,9 @@ vfs.labels_blacklist = [ "xxx" ]
 
 # Artists, genres, descriptors, and labels to pin to the top of their
 # respective top-level virtual filesystem directories. The directory name of a
-# pinned entity is prefixed with `!`, so that it sorts before the others. For
-# example, the pinned artist "xxx" is shown as `2. Artists/!xxx`. This is
-# useful for quick access to your favorites.
+# pinned entity is prefixed with `vfs.pinned_prefix`, so that it sorts before
+# the others. For example, the pinned artist "xxx" is shown as
+# `2. Artists/!xxx`. This is useful for quick access to your favorites.
 #
 # Pinning does not override the whitelist and blacklist options: a pinned
 # entity that they hide stays hidden.
@@ -122,6 +122,10 @@ vfs.artists_pinned = [ "xxx" ]
 vfs.genres_pinned = [ "xxx" ]
 vfs.descriptors_pinned = [ "xxx" ]
 vfs.labels_pinned = [ "xxx" ]
+# The prefix of the directory names of pinned entities. Defaults to `!`. Pick a
+# prefix that your file manager sorts before letters and digits. The prefix
+# cannot be empty or contain characters that are illegal in filenames.
+vfs.pinned_prefix = "!"
 
 # Whether to hide the genres, descriptors, and labels that only appear on
 # "new" releases from the Genres, Descriptors, and Labels views. This is useful

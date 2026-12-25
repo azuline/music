@@ -840,6 +840,13 @@ def test_virtual_filesystem_pinned(config: Config) -> None:
             assert (pinned / R1_VNAME / "01. Track 1.m4a").is_file()
             assert (pinned / ALL_TRACKS / "Techno Man & Bass Man - 2023. Release 1 - Track 1.m4a").is_file()
 
+    # The prefix is configurable.
+    new_config = dataclasses.replace(new_config, vfs=dataclasses.replace(new_config.vfs, pinned_prefix="+ "))
+    with start_virtual_fs(new_config):
+        assert sorted(f.name for f in (root / "2. Artists").iterdir())[0] == "+ Techno Man"
+        assert not (root / "2. Artists" / "!Techno Man").exists()
+        assert (root / "3. Genres" / "+ Techno" / R1_VNAME / "01. Track 1.m4a").is_file()
+
 
 @pytest.mark.usefixtures("seeded_cache")
 def test_virtual_filesystem_hide_new_release_classifiers(config: Config) -> None:
