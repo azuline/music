@@ -441,7 +441,7 @@ def test_config_views_validation(tmp_path: Path, caplog: pytest.LogCaptureFixtur
 def test_config_default_paths(tmp_path: Path) -> None:
     """The config, cache, and log files default to per-user `music` directories."""
     if sys.platform == "darwin":
-        config_home = tmp_path / "Library" / "Preferences" / "music"
+        config_home = tmp_path / "Library" / "Application Support" / "music"
         cache_home = tmp_path / "Library" / "Caches" / "music"
         log_home = tmp_path / "Library" / "Logs" / "music"
     else:

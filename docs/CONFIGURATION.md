@@ -3,7 +3,7 @@
 This project is configured with a TOML file.
 
 By default, the configuration file is located at `${XDG_CONFIG_HOME:-$HOME/.config}/music/config.toml`
-on Linux and `~/Library/Preferences/music/config.toml` on MacOS. Pass the `--config/-c` flag to load
+on Linux and `~/Library/Application Support/music/config.toml` on MacOS. Pass the `--config/-c` flag to load
 a configuration file from a different location.
 
 The configuration options, with examples, are:
