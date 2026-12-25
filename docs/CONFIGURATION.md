@@ -31,7 +31,7 @@ vfs.mount_dir = "~/music"
 # === Optional values ===
 # =======================
 
-# If true, the `music releases reflush` command renames the directories and
+# If true, the `music reflush` command renames the directories and
 # files in the source directory based on their tags. Source files are never
 # renamed at any other time; the cache update does not move anything. This
 # option only sets the command's default: pass `--rename` or `--no-rename` to
@@ -43,7 +43,7 @@ vfs.mount_dir = "~/music"
 # This option is false by default.
 rename_source_files = false
 
-# If true, the `music releases reflush` command moves the cover art embedded in
+# If true, the `music reflush` command moves the cover art embedded in
 # the audio files into external cover art files, and removes the embedded
 # copies. Cover art is never extracted at any other time. This option only sets
 # the command's default: pass `--extract-covers` or `--no-extract-covers` to

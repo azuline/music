@@ -3,7 +3,7 @@
 This document lists the commands of the `music` command line interface.
 
 Commands are grouped by the resource that they act on, so most commands have the form
-`music {resource} {action}`. Run any command with `--help` to see its arguments and options.
+`music {resource} {action}`. `reflush` and `version` are top-level commands. Run any command with `--help` to see its arguments and options.
 
 - fs/ _(see [Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md))_
   - `fs mount`: Mount the virtual filesystem onto the configured `$vfs_mount_dir`.
@@ -30,9 +30,6 @@ Commands are grouped by the resource that they act on, so most commands have the
   - `releases set-cover`: Set the cover art for a release. Replaces any existing cover art.
   - `releases delete-cover`: Remove the cover art of a release.
   - `releases run-rule`: Run one or more metadata actions on all tracks in the release.
-  - `releases reflush`: Rewrite the tags of a release (or all releases), move its embedded cover
-    arts into an external cover art file, and rename its source directory and files per the source
-    path templates.
   - `releases create-single`: Create a "phony" single release from a track and copy the track into
     the new release. `--loose-track` creates a loose track instead of a single, and
     `--update-references` repoints playlists at the new track.
@@ -78,4 +75,7 @@ Commands are grouped by the resource that they act on, so most commands have the
   - `rules run`: Run an ad hoc rule on the entire library. Preview its changes with the `--dry-run`
     flag.
   - `rules run-stored`: Run the rules stored in the configuration file.
+- `reflush`: Rewrite the tags of a release (or all releases), move its embedded cover arts into an
+  external cover art file, and rename its source directory and files per the source path templates.
+  _(see [Managing Releases](./RELEASES.md#reflush-tags-and-rename-source-files))_
 - `version`: Print the installed version.

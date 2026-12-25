@@ -6,7 +6,7 @@ customized.
 
 > [!NOTE]
 > The source directory templates are only applied to the source directory by the
-> `music releases reflush` command, and by default only if the `rename_source_files` configuration
+> `music reflush` command, and by default only if the `rename_source_files` configuration
 > option is true. See [Managing Releases](./RELEASES.md#reflush-tags-and-rename-source-files) for
 > more details.
 
