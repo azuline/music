@@ -1,4 +1,5 @@
 import dataclasses
+import errno
 import glob
 import os
 import shutil
@@ -20,6 +21,7 @@ from music import (
     AudioTags,
     Config,
     Matcher,
+    PathTemplate,
     VirtualViewConfig,
     VirtualViewEntity,
     list_collages,
@@ -846,3 +848,74 @@ def test_virtual_filesystem_hide_new_release_classifiers(config: Config) -> None
         assert (root / "3. Genres" / "House").is_dir()
         assert (root / "4. Descriptors" / "Warm").is_dir()
         assert (root / "5. Labels" / "Silk Music").is_dir()
+
+
+@pytest.mark.usefixtures("source_dir")
+def test_virtual_filesystem_reload(config: Config) -> None:
+    """
+    Test swapping the configuration against the FUSE operations without a mount, as MacOS CI cannot
+    mount a FUSE filesystem. The reload signal and the command are tested end to end in the CLI.
+    """
+    fs = VirtualFS(config)
+
+    def walk(path: str) -> int:
+        inode: int = llfuse.ROOT_INODE
+        for name in path.split("/"):
+            inode = fs.lookup(inode, name.encode(), None).st_ino
+        return inode
+
+    def ls(inode: int) -> list[str]:
+        entries = fs.readdir(fs.opendir(inode, None))
+        return sorted(name.decode() for name, _, _ in entries if name not in [b".", b".."])
+
+    release = "BLACKPINK - 1990. I Love Blackpink [NEW]"
+    artists_inode = walk("2. Artists")
+    track_inode = walk(f"1. Releases/{release}/01. Track 1.m4a")
+    assert ls(artists_inode) == ["BLACKPINK", "Carly Rae Jepsen", "NewJeans"]
+    # Start reading a track and listing a directory under the first configuration.
+    track_fh = fs.open(track_inode, os.O_RDONLY, None)
+    head = fs.read(track_fh, 0, 256)
+    dir_fh = fs.opendir(walk(f"1. Releases/{release}"), None)
+    # And start writing a cover art.
+    release_inode = walk(f"1. Releases/{release}")
+    cover_fh = fs.create(release_inode, b"cover.png", 0o644, os.O_CREAT | os.O_WRONLY, None)[0]
+    fs.write(cover_fh, 0, b"hello")
+
+    fs.reload(
+        dataclasses.replace(
+            config,
+            vfs=dataclasses.replace(
+                config.vfs,
+                artists_blacklist=["BLACKPINK"],
+                views=[
+                    VirtualViewConfig(
+                        "Albums",
+                        "release",
+                        None,
+                        dataclasses.replace(config.path_templates.releases, release=PathTemplate("{{ releasetitle }}")),
+                    ),
+                    VirtualViewConfig("2. Artists", "artist", None, config.path_templates.artists),
+                ],
+            ),
+        )
+    )
+
+    # The new views, names, and blacklist are served, to old and new inodes alike.
+    assert ls(llfuse.ROOT_INODE) == ["2. Artists", "Albums"]
+    assert ls(artists_inode) == ["Carly Rae Jepsen", "NewJeans"]
+    assert "I Love Blackpink" in ls(walk("Albums"))
+    # The paths that the new configuration does not serve are gone.
+    for inode in [track_inode, release_inode]:
+        with pytest.raises(llfuse.FUSEError) as exc:
+            fs.getattr(inode, None)
+        assert exc.value.errno == errno.ENOENT
+    with pytest.raises(llfuse.FUSEError):
+        walk("2. Artists/BLACKPINK")
+    # The handles opened before the reload keep working until they are released.
+    assert fs.read(track_fh, 0, 256) == head
+    fs.release(track_fh)
+    assert [name for name, _, _ in fs.readdir(dir_fh)][:2] == [b".", b".."]
+    fs.releasedir(dir_fh)
+    # Including the write that was in flight.
+    fs.release(cover_fh)
+    assert "cover.png" in ls(walk("Albums/I Love Blackpink"))

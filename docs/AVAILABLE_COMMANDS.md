@@ -7,6 +7,8 @@ Commands are grouped by the resource that they act on, so most commands have the
 
 - fs/ _(see [Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md))_
   - `fs mount`: Mount the virtual filesystem onto the configured `$vfs_mount_dir`.
+  - `fs reload`: Apply the current configuration file to the mounted virtual filesystem without
+    remounting it.
   - `fs unmount`: Unmount the virtual filesystem by invoking `umount`.
 - cache/ _(see [Maintaining the Cache](./CACHE_MAINTENANCE.md))_
   - `cache update`: Scan the source directory and update the read cache with any changes.

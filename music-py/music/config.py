@@ -713,6 +713,11 @@ class Config:
     def watchdog_pid_path(self) -> Path:
         return self.cache_dir / "watchdog.pid"
 
+    @functools.cached_property
+    def vfs_pids_dir(self) -> Path:
+        # One file per mounted virtual filesystem, named after the PID of its process.
+        return self.cache_dir / "vfs-pids"
+
     def validate_path_templates_expensive(self) -> None:
         """
         Validate all the path templates. This is expensive, so we don't do it when reading the

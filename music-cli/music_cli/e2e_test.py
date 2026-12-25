@@ -19,7 +19,15 @@ from typing import Any
 import pytest
 from click.testing import CliRunner, Result
 
-from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_1, TEST_RELEASE_2, TEST_RELEASE_3, TESTDATA
+from conftest import (
+    TEST_COLLAGE_1,
+    TEST_PLAYLIST_1,
+    TEST_RELEASE_1,
+    TEST_RELEASE_2,
+    TEST_RELEASE_3,
+    TESTDATA,
+    retry_for_sec,
+)
 from music_cli.cli import cli
 
 Music = Callable[..., Result]
@@ -290,3 +298,94 @@ def test_fs_mount_unmount(config_path: Path, isolated_dir: Path) -> None:
     while list(mount_dir.iterdir()):
         assert time.time() - start < 10, "timed out waiting for vfs to unmount"
         time.sleep(0.05)
+
+
+def test_fs_reload(config_path: Path, isolated_dir: Path) -> None:
+    from music_vfs.virtualfs_test import _macfuse_available
+
+    if sys.platform == "darwin" and not _macfuse_available():
+        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
+
+    mount_dir = isolated_dir / "mount"
+    cmd = [sys.executable, "-m", "music_cli", "--config", str(config_path)]
+    # Without a mounted virtual filesystem, there is nothing to reload.
+    assert subprocess.run([*cmd, "fs", "reload"], capture_output=True).returncode == 1
+
+    subprocess.run([*cmd, "fs", "mount"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in retry_for_sec(10):
+            if tracks := sorted((mount_dir / "1. Releases").glob("*I Love NewJeans*/*.m4a")):
+                break
+        else:
+            raise AssertionError("timed out waiting for vfs to mount and cache to update")
+        assert (mount_dir / "2. Artists" / "BLACKPINK").is_dir()
+
+        # Hold a track open across the reloads.
+        with tracks[0].open("rb") as fp:
+            head = fp.read(64)
+
+            base_config = config_path.read_text()
+            # A broken configuration fails in the command, and the mount keeps its configuration.
+            config_path.write_text(base_config + "vfs.views = 3")
+            res = subprocess.run([*cmd, "fs", "reload"], capture_output=True, text=True)
+            assert res.returncode == 1
+            assert "InvalidConfigValueError" in res.stdout
+            assert (mount_dir / "1. Releases").is_dir()
+
+            # Replace the default views with two custom ones and hide an artist.
+            config_path.write_text(
+                base_config
+                + """
+vfs.artists_blacklist = ["BLACKPINK"]
+
+[[vfs.views]]
+name = "Albums"
+entity = "release"
+path_templates.release = "{{ releasetitle }}"
+
+[[vfs.views]]
+name = "People"
+entity = "artist"
+"""
+            )
+            subprocess.run([*cmd, "fs", "reload"], check=True)
+            for _ in retry_for_sec(10):
+                if sorted(p.name for p in mount_dir.iterdir()) == ["Albums", "People"]:
+                    break
+            else:
+                raise AssertionError("timed out waiting for vfs to reload its configuration")
+            # The paths of the old configuration are gone, including the ones the kernel had cached.
+            assert not (mount_dir / "1. Releases").exists()
+            assert not tracks[0].exists()
+            assert not (mount_dir / "2. Artists" / "BLACKPINK").exists()
+            # And the new configuration is served.
+            assert sorted(p.name for p in (mount_dir / "Albums").iterdir()) == [
+                "!All Tracks",
+                "I Love Blackpink",
+                "I Love Carly",
+                "I Love NewJeans",
+            ]
+            assert sorted(p.name for p in (mount_dir / "People").iterdir()) == ["Carly Rae Jepsen", "NewJeans"]
+            # The file opened before the reload is still readable.
+            fp.seek(0)
+            assert fp.read(64) == head
+            assert len(fp.read()) > 0
+
+        # A second reload works too: back to the default views.
+        config_path.write_text(base_config)
+        subprocess.run([*cmd, "fs", "reload"], check=True)
+        for _ in retry_for_sec(10):
+            if tracks[0].exists():
+                break
+        else:
+            raise AssertionError("timed out waiting for vfs to reload its configuration")
+        assert not (mount_dir / "Albums").exists()
+    finally:
+        subprocess.run([*cmd, "fs", "unmount"], check=True)
+    for _ in retry_for_sec(10):
+        if not list(mount_dir.iterdir()):
+            break
+    else:
+        raise AssertionError("timed out waiting for vfs to unmount")
+    # The unmounted process is no longer signalled.
+    assert subprocess.run([*cmd, "fs", "reload"], capture_output=True).returncode == 1

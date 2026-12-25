@@ -88,6 +88,22 @@ The module contains a few other supporting classes as well. Because the `llfuse`
 oriented, the entire virtual filesystem module is organized as objects, and favors composition over
 inheritance.
 
+## Reloading the Configuration
+
+A mounted virtual filesystem reloads its configuration without remounting. The mounting process
+records itself as a file named after its PID in `{cache_dir}/vfs-pids/` and holds an exclusive lock
+on that file while it is mounted, which tells a live mount apart from a stale record. `music fs
+reload` sends `SIGUSR2` to every live record.
+
+The mounted process blocks `SIGUSR2` in all threads and consumes it in a dedicated thread. That
+thread parses and validates the configuration file, and on failure keeps the current configuration.
+It then swaps the configuration in `VirtualFS` while holding the `llfuse` global lock. Every FUSE
+request handler runs under that lock, so the swap happens between two requests. The swap rebuilds
+everything derived from the configuration (virtual names, whitelists and blacklists, attribute
+caches) and keeps inodes, open file handles, and ghost files, so operations that span several
+requests continue. Afterwards the thread invalidates the directory entries that the kernel has
+cached and updates the read cache.
+
 ## Ghost Files
 
 Some operations break the conventional expectations of a filesystem. Most still behave _decently_,
