@@ -37,6 +37,7 @@ from music import (
     list_playlists,
     list_releases,
     list_tracks,
+    normalize_unicode,
 )
 from music.common import uniq
 
@@ -143,6 +144,7 @@ def dump_all_tracks(c: Config, matcher: Matcher | None = None) -> str:
 
 
 def dump_artist(c: Config, artist_name: str) -> str:
+    artist_name = normalize_unicode(artist_name)
     if not artist_exists(c, artist_name):
         raise ArtistDoesNotExistError(f"artist {artist_name} does not exist")
     artist_releases = find_releases_matching_rule(c, Matcher(["artist"], Pattern(artist_name, strict=True)))
@@ -182,6 +184,7 @@ def _partition_releases_by_role(artist: str, releases: list[Release]) -> dict[st
 
 
 def dump_genre(c: Config, genre_name: str) -> str:
+    genre_name = normalize_unicode(genre_name)
     if not genre_exists(c, genre_name):
         raise GenreDoesNotExistError(f"Genre {genre_name} does not exist")
     genre_releases = find_releases_matching_rule(c, Matcher(["genre"], Pattern(genre_name, strict=True)))
@@ -199,6 +202,7 @@ def dump_all_genres(c: Config) -> str:
 
 
 def dump_label(c: Config, label_name: str) -> str:
+    label_name = normalize_unicode(label_name)
     if not label_exists(c, label_name):
         raise LabelDoesNotExistError(f"label {label_name} does not exist")
     label_releases = find_releases_matching_rule(c, Matcher(["label"], Pattern(label_name, strict=True)))
@@ -216,6 +220,7 @@ def dump_all_labels(c: Config) -> str:
 
 
 def dump_descriptor(c: Config, descriptor_name: str) -> str:
+    descriptor_name = normalize_unicode(descriptor_name)
     if not descriptor_exists(c, descriptor_name):
         raise DescriptorDoesNotExistError(f"descriptor {descriptor_name} does not exist")
     descriptor_releases = find_releases_matching_rule(c, Matcher(["descriptor"], Pattern(descriptor_name, strict=True)))

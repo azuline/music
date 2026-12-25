@@ -1,9 +1,12 @@
 import json
+import shutil
+import unicodedata
 from typing import Any
 
 import pytest
-from music import Config, Matcher
+from music import Artist, ArtistMapping, AudioTags, Config, Matcher, update_cache
 
+from conftest import TEST_RELEASE_1
 from music_cli.dump import (
     dump_all_artists,
     dump_all_collages,
@@ -114,3 +117,25 @@ def test_dump_playlist(config: Config, snapshot: Any) -> None:
 @pytest.mark.usefixtures("static_cache")
 def test_dump_playlists(config: Config, snapshot: Any) -> None:
     snapshot.assert_match(json.loads(dump_all_playlists(config)))
+
+
+def test_dump_by_name_normalizes_unicode(config: Config) -> None:
+    """Test that an NFD name finds the entity, whose name is cached in NFC."""
+    nfc, nfd = "Hallé", unicodedata.normalize("NFD", "Hallé")
+    shutil.copytree(TEST_RELEASE_1, config.music_source_dir / "r")
+    for f in (config.music_source_dir / "r").glob("*.m4a"):
+        af = AudioTags.from_file(f)
+        af.releaseartists = ArtistMapping(main=[Artist(nfd)])
+        af.genre = [nfd]
+        af.label = [nfd]
+        af.descriptor = [nfd]
+        af.flush(config)
+    update_cache(config)
+
+    artist = json.loads(dump_artist(config, nfd))
+    assert artist["name"] == nfc
+    assert len(artist["roles"]["main"]) == 1
+    for dump_fn in [dump_genre, dump_label, dump_descriptor]:
+        entity = json.loads(dump_fn(config, nfd))
+        assert entity["name"] == nfc
+        assert len(entity["releases"]) == 1
