@@ -245,19 +245,20 @@ class VirtualPath:
         if len(parts) == 1 and parts[0] == "":
             return VirtualPath()
 
+        view = next((v for v in c.vfs.views if v.name == parts[0]), None)
+        if view is None:
+            raise llfuse.FUSEError(errno.ENOENT)
+
         # Let's abort early if we recognize a path that we _know_ is not valid. This is because
         # invalid file accesses trigger a recalculation of virtual file paths, which we decided to
         # do under the assumption that invalid file accesses would be _rare_. That's not true if we
         # keep getting requests for these stupid paths from shell plugins.
-        if parts[-1] in [".git", ".DS_Store", ".Trash", ".Trash-1000", "HEAD", ".envrc"]:
+        if len(parts) > 1 and parts[-1] in [".git", ".DS_Store", ".Trash", ".Trash-1000", "HEAD", ".envrc"]:
             logger.debug(
                 f"Raising ENOENT early in the VirtualPath parser because last path part {parts[-1]} in blacklist."
             )
             raise llfuse.FUSEError(errno.ENOENT)
 
-        view = next((v for v in c.vfs.views if v.name == parts[0]), None)
-        if view is None:
-            raise llfuse.FUSEError(errno.ENOENT)
         levels = VIEW_LEVELS[view.entity]
         if len(parts) - 1 > len(levels):
             raise llfuse.FUSEError(errno.ENOENT)

@@ -272,6 +272,8 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
                 view("New Collages", "collage", "new:^true$"),
                 view("New Playlists", "playlist", "new:^true$"),
                 view("My Playlists", "playlist"),
+                # Shells probe for files with this name, which we ignore inside of the views.
+                view("HEAD", "playlist"),
             ],
         ),
     )
@@ -286,6 +288,7 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
         # The configured views replace the default views.
         assert ls() == {v.name for v in config.vfs.views}
         assert not (root / "1. Releases").exists()
+        assert ls("HEAD") == {"Lala Lisa", "Turtle Rabbit"}
 
         # Release views, with a release matcher and a track matcher. A release is shown in full if
         # one of its tracks matches, but `!All Tracks` contains only the matching tracks.
