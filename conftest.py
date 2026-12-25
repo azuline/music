@@ -96,6 +96,7 @@ def config(isolated_dir: Path) -> Config:
         max_filename_bytes=180,
         path_templates=PathTemplateConfig.with_defaults(),
         rename_source_files=False,
+        extract_embedded_cover_arts=False,
         ignore_release_directories=[],
         stored_metadata_rules=[],
         vfs=VirtualFSConfig(

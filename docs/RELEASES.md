@@ -369,6 +369,42 @@ $ music releases reflush "$music_source_dir/LOONA - 2017. Kim Lip"
 $ music releases reflush --rename
 ```
 
+### Extract Embedded Cover Art
+
+This project only reads cover art from external files in the release directory, not from the images
+embedded in the audio files. If the `extract_embedded_cover_arts` configuration option is true, the
+reflush also moves embedded cover art into an external cover art file. Pass `--extract-covers` or
+`--no-extract-covers` to override the configuration option. Cover art is never extracted at any
+other time: cache updates do not extract cover art.
+
+For each release:
+
+- If the release has no external cover art, the embedded cover art of the first track (ordered by
+  file path) that has an extractable one is written to `cover.{ext}`. A track's embedded cover art
+  is its front cover image, or its first embedded image if none is marked as the front cover.
+- Embedded cover arts that are identical to the external cover art are then removed from the tracks.
+- Embedded cover arts that differ from the external cover art are left alone, and a warning is
+  logged. Neither the track nor the external cover art is modified.
+- If the release has multiple external cover arts that differ from each other, its cover arts are
+  left alone with a warning.
+- The cover art file is never written through a symbolic link: if `cover.{ext}` already exists as a
+  broken symbolic link, the release's cover arts are left alone with a warning.
+
+Cover art files in the release's subdirectories count as external cover arts, as they do for the
+cache.
+
+Images are compared byte-for-byte. A resized or re-encoded copy of the external cover art counts as
+a different image. Only JPEG and PNG images are extracted, and only if the `cover_art_stems` and
+`valid_art_exts` [configuration](./CONFIGURATION.md) allows a cover art file to be written for them;
+other embedded images are left alone with a warning.
+
+```bash
+$ music releases reflush --extract-covers "$music_source_dir/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match"
+[02:13:17] INFO: Extracted the embedded cover art of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to cover.jpg
+[02:13:17] INFO: Removed the embedded cover art from 01. LOOΠΔ ODD EYE CIRCLE - ODD.opus in release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
+...
+```
+
 ## Create "Phony" Single Release
 
 Let's say that you did not enjoy a release, and want to delete it from your library, but you did
