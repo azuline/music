@@ -656,9 +656,11 @@ You can reattempt the release edit and fix the metadata file with the command:
 
 
 def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tracks: bool = True) -> list[Release]:
-    # Implement optimizations for common lookups. Only applies to strict lookups.
+    # Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
+    # are case sensitive, and ignore an empty needle (`^$`).
     # TODO: Morning
-    if matcher.pattern.strict_start and matcher.pattern.strict_end:
+    pattern = matcher.pattern
+    if pattern.strict_start and pattern.strict_end and pattern.needle and not pattern.case_insensitive:
         if matcher.tags == ALL_TAGS["artist"]:
             return filter_releases(
                 c,

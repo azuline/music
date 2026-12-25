@@ -32,9 +32,11 @@ class TrackDoesNotExistError(MusicExpectedError):
 
 
 def find_tracks_matching_rule(c: Config, matcher: Matcher) -> list[Track]:
-    # Implement optimizations for common lookups. Only applies to strict lookups.
+    # Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
+    # are case sensitive, and ignore an empty needle (`^$`).
     # TODO: Morning
-    if matcher.pattern.strict_start and matcher.pattern.strict_end:
+    pattern = matcher.pattern
+    if pattern.strict_start and pattern.strict_end and pattern.needle and not pattern.case_insensitive:
         if matcher.tags == ALL_TAGS["artist"]:
             return filter_tracks(c, all_artist_filter=matcher.pattern.needle)
         if matcher.tags == ALL_TAGS["trackartist"]:

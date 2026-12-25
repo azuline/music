@@ -41,3 +41,10 @@ def test_find_matching_tracks(config: Config) -> None:
     assert {r.id for r in results} == {"t3"}
     results = find_tracks_matching_rule(config, Matcher.parse("releaseartist:^Techno Man$"))
     assert {r.id for r in results} == {"t1", "t2"}
+    # Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
+    results = find_tracks_matching_rule(config, Matcher.parse("label:^native state$:i"))
+    assert {r.id for r in results} == {"t3"}
+    results = find_tracks_matching_rule(config, Matcher.parse("label:^native state$"))
+    assert results == []
+    results = find_tracks_matching_rule(config, Matcher.parse("label:^$"))
+    assert results == []

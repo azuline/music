@@ -1058,6 +1058,13 @@ def test_find_matching_releases(config: Config) -> None:
     assert {r.id for r in results} == {"r2"}
     results = find_releases_matching_rule(config, Matcher.parse("label:Native State"))
     assert {r.id for r in results} == {"r2"}
+    # Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
+    results = find_releases_matching_rule(config, Matcher.parse("label:^native state$:i"))
+    assert {r.id for r in results} == {"r2"}
+    results = find_releases_matching_rule(config, Matcher.parse("label:^native state$"))
+    assert results == []
+    results = find_releases_matching_rule(config, Matcher.parse("label:^$"))
+    assert results == []
 
 
 @pytest.mark.usefixtures("seeded_cache")
