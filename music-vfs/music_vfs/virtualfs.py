@@ -44,6 +44,7 @@ import dataclasses
 import errno
 import fcntl
 import logging
+import multiprocessing
 import os
 import random
 import re
@@ -1957,7 +1958,18 @@ def _apply_reloaded_config(fs: VirtualFS, new: Config) -> None:  # pragma: no co
             llfuse.invalidate_entry(parent_inode, name)
     logger.info("Reloaded the configuration of the virtual filesystem")
     # And pick up whatever the new configuration changes in the cache, as we do when mounting.
-    update_cache(new)
+    # Mounting starts that update in a child process before llfuse is serving. Here the FUSE loop
+    # is already running, so this process is multithreaded: forking from it is unsafe and can
+    # deadlock or duplicate the FUSE fd. A full update of 50 or more releases would otherwise
+    # create a multiprocessing.Pool on this thread. Spawn a fresh interpreter instead.
+    cache_update = multiprocessing.get_context("spawn").Process(target=update_cache, args=[new])
+    cache_update.start()
+    cache_update.join()
+    if cache_update.exitcode:
+        raise MusicError(
+            f"Failed to update the read cache after reloading the virtual filesystem "
+            f"(exit code {cache_update.exitcode})"
+        )
 
 
 @contextlib.contextmanager
