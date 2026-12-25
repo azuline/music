@@ -44,6 +44,7 @@ from music.releases import (
     upsert_release_metadata,
 )
 from music.rule_parser import Action, Matcher, Pattern
+from music.rules import TrackTagNotAllowedError
 from music.templates import PathTemplate
 
 
@@ -1120,6 +1121,10 @@ def test_find_matching_releases(config: Config) -> None:
         assert find_releases_matching_rule(aliased, Matcher.parse(matcher)) == []
         results = find_releases_matching_rule(aliased, Matcher.parse(f"{matcher}:i"))
         assert {r.id for r in results} == ids
+    # Track tags are rejected, whether or not the artist exists.
+    for artist in ["techno man", "lalala"]:
+        with pytest.raises(TrackTagNotAllowedError):
+            find_releases_matching_rule(config, Matcher.parse(f"trackartist:^{artist}$:i"))
     results = find_releases_matching_rule(config, Matcher.parse("label:^native state$"))
     assert results == []
     results = find_releases_matching_rule(config, Matcher.parse("label:^$"))

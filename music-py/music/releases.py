@@ -700,7 +700,7 @@ def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tr
             )
 
     exact_matchers = expand_case_insensitive_matcher(c, matcher)
-    if exact_matchers is not None:
+    if exact_matchers:
         found = [
             r.id
             for m in exact_matchers

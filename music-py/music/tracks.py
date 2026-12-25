@@ -32,15 +32,15 @@ class TrackDoesNotExistError(MusicExpectedError):
     pass
 
 
-def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher] | None:
+def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher]:
     """
     Expand an exact case insensitive matcher into one case sensitive matcher per capitalization. Exact
     matchers on artists, genres, and labels also match through aliases and child genres, which only the
-    case sensitive cache filters support. Returns None for all other matchers.
+    case sensitive cache filters support. Returns an empty list if there is nothing to expand.
     """
     pattern = matcher.pattern
     if not (pattern.strict_start and pattern.strict_end and pattern.needle and pattern.case_insensitive):
-        return None
+        return []
     if matcher.tags in [ALL_TAGS["artist"], ALL_TAGS["trackartist"], ALL_TAGS["releaseartist"]]:
         names = list_case_variants(c, "artist", pattern.needle)
     elif matcher.tags == ["genre"]:
@@ -48,7 +48,7 @@ def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher
     elif matcher.tags == ["label"]:
         names = list_case_variants(c, "label", pattern.needle)
     else:
-        return None
+        return []
     return [Matcher(matcher.tags, Pattern(x, strict=True)) for x in names]
 
 
@@ -78,7 +78,7 @@ def find_tracks_matching_rule(
             return filter_tracks(c, descriptor_filter=matcher.pattern.needle, track_ids=track_ids)
 
     exact_matchers = expand_case_insensitive_matcher(c, matcher)
-    if exact_matchers is not None:
+    if exact_matchers:
         found = [t.id for m in exact_matchers for t in find_tracks_matching_rule(c, m, track_ids=track_ids)]
         return list_tracks(c, uniq(found))
 
