@@ -189,7 +189,7 @@ def version() -> None:
 
 @cli.group()
 def config() -> None:
-    """Utilites for configuring Music."""
+    """Utilities for configuring this project."""
 
 
 @config.command()

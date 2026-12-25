@@ -1,21 +1,24 @@
 # Managing Releases
 
+A release is a directory of audio files in the source directory: an album, a single, an EP, and so
+on. This document describes how releases are identified and stored, and the operations available for
+managing them.
+
 # Release & Track Identifiers
 
-Music assigns a UUID to each release and track in order to identify them across cache updates. The
-UUIDs are also used to track membership in collages and playlists.
+Each release and track is assigned a UUID, which identifies it across cache updates. The UUIDs are
+also used to track membership in collages and playlists.
 
-These UUIDs are persisted to the source files on first scan:
+The UUIDs are persisted to the source files the first time a release is scanned:
 
-- A `.rose.{uuid}.toml` file is created in each release directory. This file also stores release
-  state. The release UUID is also written to the nonstandard `rosereleaseid` audio tag in each
-  track.
+- A `.rose.{uuid}.toml` datafile is created in each release directory. The release UUID is also
+  written to the nonstandard `rosereleaseid` audio tag of each track.
 - The track UUID is written to each track's nonstandard `roseid` audio tag.
 
 # Storage Format
 
-The `.rose.{uuid}.toml` file stores release state that is not suitable to be written to the audio
-tags. The format of this file is:
+The `.rose.{uuid}.toml` datafile stores the release state that does not belong in the audio tags.
+The format of this file is:
 
 ```toml
 # Release "new"-ness.
@@ -25,49 +28,56 @@ favorite = false
 # The rating of the release: an integer between 1 and 100. If the release is
 # unrated, this key is either -1 or absent.
 rating = 90
-# The timestamp that the release was "added" to the library. Music uses the
-# timestamp when the `.rose.{uuid}.toml` file was created, as that is
-# equivalent to the first time Music scanned the release.
+# The timestamp that the release was "added" to the library. This is the time
+# when the `.rose.{uuid}.toml` file was created, which is the first time the
+# release was scanned.
 added_at = 2018-10-01 00:00:00-04:00
 ```
 
+All other release metadata is stored in the audio tags. See
+[Tagging Conventions](./TAGGING_CONVENTIONS.md).
+
 The release directories and track files in `$music_source_dir` can be renamed to match their tags
-with the `music releases reflush` command. See [Reflush Tags and Rename Source Files](#reflush-tags-and-rename-source-files).
+with the `music releases reflush` command. See
+[Reflush Tags and Rename Source Files](#reflush-tags-and-rename-source-files).
 
 # "New" Releases
 
-Music supports flagging releases as "new." "New"-ness has no effects besides suffixing the release's
-virtual filesystem name with ` [NEW]` (with the default release template) and adding the release to
-the `1. Releases - New` top-level directory.
+Releases can be flagged as "new." This lets you tell apart the music that you have listened to from
+the music that you still plan to listen to.
 
-On first import, releases are flagged as new by default. "New"-ness can be toggled manually
-afterwards. This feature is designed to allow you to distinguish between music you've listened to
-and music you're planning on listening to.
+A release is flagged as new when it is first added to the library. The flag is toggled manually
+afterwards. A new release is listed in the `1. Releases - New` top-level directory, and with the
+default release template, its virtual directory name is suffixed with ` [NEW]`. The flag has no
+other effects.
 
 # "Favorite" Releases
 
-Music supports marking releases as "favorite." Favoriting has no effects besides suffixing the release's
-virtual filesystem name with ` [FAVORITE]` (with the default release template) and adding the release to
-the `1. Releases - Favorites` top-level directory.
+Releases can be marked as "favorite." This gives you quick access to the releases that you value
+most.
 
-Releases are not favorited by default. Favorite status can be toggled manually via the CLI or
-metadata editor. This feature is designed to allow you to quickly access your most valued releases.
+Releases are not favorites by default. The status is toggled manually, on the command line or in the
+text-based release editor. A favorite release is listed in the `1. Releases - Favorites` top-level
+directory, and with the default release template, its virtual directory name is suffixed with
+` [FAVORITE]`. The status has no other effects.
 
 # Release Ratings
 
-Music supports rating releases. A rating is an integer between 1 and 100 (inclusive). Releases are
-unrated by default.
+Releases can be rated. A rating is an integer between 1 and 100 (inclusive). Releases are unrated by
+default.
 
-The rating is stored in the release's `.rose.{uuid}.toml` file, not in the audio tags. It is part of
-the release's JSON output (`rating`, which is `null` if the release is unrated), is available as the
-`rating` variable in path templates, can be matched and modified with the `rating` tag in the rules
-engine, and can be edited as the `rating` field in the text-based release editor (where `-1` means
-unrated).
+The rating is stored in the release's `.rose.{uuid}.toml` datafile, not in the audio tags. It is
+available in the following places:
+
+- The release's JSON output, as the `rating` key, which is `null` if the release is unrated.
+- Path templates, as the `rating` variable.
+- The rules engine, as the `rating` tag, which can be both matched and modified.
+- The text-based release editor, as the `rating` field, where `-1` means unrated.
 
 # Printing Metadata
 
-Music supports printing release and track metadata from the command line in JSON format, which can be
-used in scripts and to compose your own commands. Music provides four commands:
+Release and track metadata can be printed as JSON from the command line, for use in scripts and for
+composing your own commands. There are four commands:
 
 ```
 $ music releases print 'UUID/Path'
@@ -76,23 +86,23 @@ $ music tracks print 'UUID/Path'
 $ music tracks print-all [matcher?]
 ```
 
-The `print` commands print a single JSON object representing one release/track. The release objects
-contain the tracks that are part of the release. The `print-all` commands print an array of JSON
-objects, one per release/track.
+The `print` commands print a single JSON object that represents one release or track. A release
+object contains the tracks of the release. The `print-all` commands print an array of JSON objects,
+one per release or track.
 
-The `print-all` commands accept an optional matcher in the language used for the Rules Engine (see
-[Improving Your Music Metadata](./METADATA_TOOLS.md). If provided, only releases/tracks matching the
-matcher will be printed. Note that in the `releases print-all` command, only release-scoped tags may
-be used in the matcher (i.e. no tracktitle, tracknumber, etc.).
+The `print-all` commands accept an optional matcher, written in the language of the rules engine
+(see [Improving Your Music Metadata](./METADATA_TOOLS.md)). If a matcher is given, only the releases
+or tracks that match it are printed. The matcher of `releases print-all` may only use release tags
+(so no `tracktitle`, `tracknumber`, etc.).
 
 # Operations
 
-Music allows you to manage releases via the command line and the virtual filesystem. In the rest of
-this document, we'll demonstrate the supported operations.
+Releases are managed through the command line and the virtual filesystem. The rest of this document
+demonstrates the supported operations.
 
-Note: Music supports passing releases and tracks by both their UUIDs and by path. Paths in the source
-directory and paths in the virtual directory are both supported. All views in the virtual directory
-are supported as well.
+> [!NOTE]
+> Commands accept a release or track as either its UUID or its path. A path may be in the source
+> directory or in any view of the virtual filesystem.
 
 ## Toggle Release "new"-ness
 
@@ -102,6 +112,7 @@ This operation is only supported on the command line.
 $ cd $vfs_mount_dir
 
 $ music releases toggle-new "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP"
+[21:47:52] INFO: Toggled "new"-ness of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to True
 [21:47:52] INFO: Updating cache for release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
 [21:47:52] INFO: Updating release descriptions for Long Flight
 [21:47:52] INFO: Updating cache for collage Long Flight
@@ -112,7 +123,8 @@ $ tree "1. Releases - New/"
 └── LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP [NEW]/...
 
 $ music releases toggle-new "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP [NEW]"
-[21:49:36] INFO: Updating cache updates for release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
+[21:49:36] INFO: Toggled "new"-ness of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to False
+[21:49:36] INFO: Updating cache for release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
 [21:49:36] INFO: Updating release descriptions for Long Flight
 [21:49:36] INFO: Updating cache for collage Long Flight
 
@@ -146,7 +158,7 @@ $ tree "1. Releases - Favorites/"
 
 ## Set Release Rating
 
-Command line:
+This operation is only supported on the command line.
 
 ```bash
 $ cd $vfs_mount_dir
@@ -165,14 +177,10 @@ null
 The rating must be between 1 and 100. Pass `--clear` instead of a rating to make the release unrated
 again.
 
-Virtual filesystem:
-
-_Not supported._
-
 ## Set Release Cover Art
 
-_The filename of the cover art in the virtual filesystem will always appear as
-`cover.{ext}`, regardless of the cover art name in the source directory._
+_The cover art always appears as `cover.{ext}` in the virtual filesystem, regardless of its filename
+in the source directory._
 
 Command line:
 
@@ -195,9 +203,9 @@ $ tree "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP/"
 
 Virtual filesystem:
 
-_The filename of the created file in the release directory must be one of the valid cover art
-filenames. The valid cover art filenames are controlled by and documented in
-[Configuration](./CONFIGURATION.md)._
+_The name of the file created in the release directory must be a valid cover art filename. The
+valid filenames are set by the `cover_art_stems` and `valid_art_exts` options, which are documented
+in [Configuration](./CONFIGURATION.md)._
 
 ```bash
 $ cd $vfs_mount_dir
@@ -236,9 +244,9 @@ $ tree "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP/"
 
 ## Delete a Release
 
-_Deletion will move the release into the trashbin, following the [freedesktop
-spec](https://freedesktop.org/wiki/Specifications/trash-spec/). The release can be restored later if
-the deletion was accidental._
+_Deleting a release moves it to the trash bin, following the [freedesktop
+spec](https://freedesktop.org/wiki/Specifications/trash-spec/). The release can be restored from
+there if the deletion was accidental._
 
 Command line:
 
@@ -277,42 +285,23 @@ $ tree "1. Releases/"
 
 ## Edit Release Metadata
 
-See the "Text-Based Release Editing" section in [Improving Your Music Metadata](./METADATA_TOOLS.md).
+The `music releases edit` command opens a release's metadata as a text file in your `$EDITOR`. See
+[Text-Based Release Editing](./METADATA_TOOLS.md#text-based-release-editing).
 
 If an edit fails to apply, the edited TOML is saved to the cache directory and can be reopened with
-`music releases edit --resume PATH RELEASE` (or `-r`). See "Resuming a Failed Edit" in the same
-document.
+`music releases edit --resume PATH RELEASE` (or `-r`). See
+[Resuming a Failed Edit](./METADATA_TOOLS.md#resuming-a-failed-edit).
 
 ## Run Rule Engine Action on Release
 
-Music allows you to run an action from the rule engine on all tracks in a release. With this command,
-you do not need to specify a matcher; this command auto-matches all tracks in the release.
+The `music releases run-rule` command runs one or more actions of the rules engine on a single
+release. The command takes no matcher: the release and all of its tracks are matched.
 
 See [Improving Your Music Metadata](./METADATA_TOOLS.md) for documentation on the rules engine.
 
 ```bash
 $ music releases run-rule 'The Strokes - 2001. Is This It' 'genre/add:Indie Rock'
-The Strokes - 2001. Is This It/01. Is This It.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/02. The Modern Age.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/03. Soma.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/04. Barely Legal.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/05. Someday.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/06. Alone, Together.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/07. Last Nite.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/08. Hard to Explain.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/09. When It Started.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/10. Trying Your Luck.opus
-      genre: [] -> ['Indie Rock']
-The Strokes - 2001. Is This It/11. Take It or Leave It.opus
+The Strokes - 2001. Is This It
       genre: [] -> ['Indie Rock']
 
 Write changes to 11 tracks? [Y/n] y
@@ -320,42 +309,35 @@ Write changes to 11 tracks? [Y/n] y
 [16:26:42] INFO: Writing tag changes for actions genre/add
 [16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/01. Is This It.opus
 [16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/02. The Modern Age.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/03. Soma.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/04. Barely Legal.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/05. Someday.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/06. Alone, Together.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/07. Last Nite.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/08. Hard to Explain.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/09. When It Started.opus
-[16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/10. Trying Your Luck.opus
+...
 [16:26:42] INFO: Wrote tag changes to The Strokes - 2001. Is This It/11. Take It or Leave It.opus
-
-Applied tag changes to 11 tracks!
+[16:26:42] INFO: Applied tag changes to 11 tracks!
+[16:26:42] INFO: Updating cache for release The Strokes - 2001. Is This It
 ```
 
 ## Run Rule Engine Action on Track
 
-Similar to how you can run a rule engine action on a release, Music also allows you to run an action
-on a single track.
+Likewise, the `music tracks run-rule` command runs one or more actions on a single track.
 
 ```bash
 $ music tracks run-rule '018b6514-6fb7-7cc6-9d23-8eaf0b1beee8' 'tracktitle/replace:Certified Banger'
 LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match/04. Chaotic.opus
-      title: Chaotic -> Certified Banger
+      tracktitle: Chaotic -> Certified Banger
 
 Write changes to 1 tracks? [Y/n] y
 
-[16:40:16] INFO: Writing tag changes for actions tracktitle/replace:Certified Banger
+[16:40:16] INFO: Writing tag changes for actions 'tracktitle/replace:Certified Banger'
 [16:40:16] INFO: Wrote tag changes to LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match/04. Chaotic.opus
-
-Applied tag changes to 11 tracks!
+[16:40:16] INFO: Applied tag changes to 1 tracks!
+[16:40:16] INFO: Updating cache for release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
 ```
 
 ## Reflush Tags and Rename Source Files
 
-The cache update only ever writes Music's release and track IDs to your audio files, and it never
-moves or renames anything in the source directory. Rewriting every tag in Music's canonical format and
-renaming the source directories and files are done on demand with `music releases reflush`.
+The cache update only ever writes the release and track IDs to your audio files, and it never moves
+or renames anything in the source directory. The `music releases reflush` command is the on-demand
+way to rewrite every tag in the canonical format (see
+[Tagging Conventions](./TAGGING_CONVENTIONS.md)) and to rename the source directories and files.
 
 The command rewrites the tags of every track in the release. If the `rename_source_files`
 configuration option is true, it then renames the release directory and track files per the
@@ -407,13 +389,11 @@ $ music releases reflush --extract-covers "$music_source_dir/LOOΠΔ ODD EYE CIR
 
 ## Create "Phony" Single Release
 
-Let's say that you did not enjoy a release, and want to delete it from your library, but you did
-enjoy one standout track and wish to keep only that track.
+Suppose that you did not enjoy a release and want to delete it from your library, but you want to
+keep its one standout track.
 
-Music allows you to create a new, "phony," single release for that track alone, so that you can get
-rid of the release while keeping the track(s) you liked.
-
-To demonstrate:
+The `music releases create-single` command creates a new "phony" single release for that track
+alone, so that you can delete the release and keep the track:
 
 ```bash
 $ cd $vfs_mount_dir
@@ -430,11 +410,11 @@ $ tree "1. Releases/ITZY - 2022. SNEAKERS - Single/"
 └── cover.jpg
 ```
 
-The original track is unmodified by the command: the new release contains a copy of the previous
-track with some modified tags. If cover art is present in the directory of the given track, that
-cover art is also copied to the new single release.
+The command does not modify the original track: the new release contains a copy of the track with
+some of its tags changed. If the original release has cover art, the cover art is copied to the new
+release as well. The new release is not flagged as new.
 
-The new single release's tags are modified from the original track, like so:
+The tags of the copied track are changed as follows:
 
 ```
 releasetitle = $tracktitle

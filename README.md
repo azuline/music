@@ -2,58 +2,59 @@
 
 This project is a music manager for Unix-based systems.
 
-At its core, this project is a Python library that provides an opinionated set of functions for managing a music library. On top of that, there are two thin frontends: a CLI and a virtual filesystem. It is not difficult to add a new frontend, but I only have use for these two.
+At its core, this project is a Python library that provides an opinionated set of functions for managing a music library. On top of the library are two thin frontends: a command line interface and a virtual filesystem. Adding another frontend is not difficult, but I only have use for these two.
 
-The two current frontends are meant to be combined with a file browser (like nnn) and a media player (like mpv) to form a complete music playing system.
+The two frontends are meant to be combined with a file manager (like nnn) and a media player (like mpv) to form a complete music system.
 
 This is a personal pet project and is provided as-is. Bug fix PRs are welcome; new feature PRs are not.
 
 # Requirements
 
-This project has the following requirements:
+This project requires that:
 
-- Music files are present on the computer in a single music directory.
-- All releases are immediate children of the music directory root.
-- All tracks are part of a release (single-release tracks are permitted).
-- All files in the music directory can be safely written to.
+- All music files are on the local computer, in a single music directory.
+- Every release is a directory directly inside the music directory.
+- Every track is part of a release (a release may consist of a single track).
+- Every file in the music directory can be safely written to.
+- The audio files are in a supported format: MP3, M4A, FLAC, Ogg Vorbis, or Opus.
 
 > [!NOTE]
-> This project modifies the managed audio files on the first scan. If you do not want to modify your audio files, for example because they are seeding in a bittorrent client, then you should not use it.
+> This project writes to the managed audio files, starting with the first scan, which adds an ID tag to every file. If you do not want your audio files to be modified, for example because they are seeding in a BitTorrent client, then you should not use it.
 
 # Design
 
-This project is designed in response to my dislike of [beets](https://github.com/beetbox/beets). Key design decisions and features are:
+This project was designed in response to my dislike of [beets](https://github.com/beetbox/beets). Its key design decisions and features are:
 
-- The audio tags are the single source of truth for metadata. This project's internal database is a readonly cache. This ensures that audio files can never desync from their metadata, because they are one and the same.
-- Comprehensive yet opinionated tag semantics following What.CD/Redacted and RateYourMusic conventions.
-- Support for playlists, collages, ratings, and other music player metadata, as this project is meant to be a complete state-keeping backend component of a music system.
-- A metadata editing system that supports editing releases as text files and supports queries (rules) for bulk updates.
+- The audio tags are the single source of truth for metadata. The internal database is only a read cache, which can be deleted and rebuilt at any time. The library's metadata can therefore never desync from the audio files, because the two are one and the same.
+- Comprehensive yet opinionated tag semantics, which follow the conventions of What.CD/Redacted and RateYourMusic.
+- Support for playlists, collages, ratings, and other music player state, as this project is meant to be the complete state-keeping backend of a music system.
+- A metadata editing system that edits releases as text files and runs rules for bulk updates.
 
-This project alone is not a full-featured music system, and _that's the point_. You should compose it with other great tools to create the music system that works best for you. We recommend pairing it with:
+This project alone is not a full-featured music system, and _that's the point_. Compose it with other great tools to create the music system that works best for you. I recommend pairing it with:
 
 1. A file manager, such as [nnn](https://github.com/jarun/nnn), [mc](https://midnight-commander.org/), or [ranger](https://github.com/ranger/ranger).
 2. A media player, such as [mpv](https://mpv.io/).
 
 # Installation
 
-Install this project with Nix Flakes. If you do not have Nix Flakes, you can install Nix Flakes with [this installer](https://github.com/DeterminateSystems/nix-installer).
+This project is installed with Nix Flakes. If you do not have Nix Flakes, install it with [this installer](https://github.com/DeterminateSystems/nix-installer).
 
-Then, to install the latest release of this project, run:
+Then install the latest release:
 
 ```bash
 $ nix profile install github:azuline/music/release
 ```
 
 > [!NOTE]
-> The master branch tracks the unstable release, whose documentation may be more up-to-date than the latest release's documentation. You can view the latest release's documentation [here](https://github.com/azuline/music/blob/release/README.md).
+> The master branch tracks the unstable version, so its documentation may describe features that are not in the latest release. The documentation of the latest release is [here](https://github.com/azuline/music/blob/release/README.md).
 
-Most users should install the latest release version of this project. However, if you wish to install the latest unstable version, you can do so with the command `nix profile install github:azuline/music/master`.
+Most users should install the latest release. To install the latest unstable version instead, run `nix profile install github:azuline/music/master`.
 
 # Quickstart
 
-Let's now get it up and running!
+Let's get it up and running!
 
-Once it is installed, let's first confirm that `music` exists and is accessible:
+First, confirm that the `music` command is installed:
 
 ```bash
 $ music
@@ -71,7 +72,7 @@ Commands:
   artists      Manage artists.
   cache        Manage the read cache.
   collages     Manage collages.
-  config       Utilites for configuring Music.
+  config       Utilities for configuring this project.
   descriptors  Manage descriptors.
   fs           Manage the virtual filesystem.
   genres       Manage genres.
@@ -84,11 +85,11 @@ Commands:
 ```
 
 > [!NOTE]
-> This quickstart assumes you have a local "source directory" of music releases for this project to manage. Each music release must be an immediate child subdirectory of the "source directory."
+> This quickstart assumes that you have a local "source directory" of music releases to manage. Each release must be a directory directly inside the source directory.
 
-Great! Next, we'll (1) configure this project, (2) mount the virtual filesystem, and finally (3) play music!
+Great! Next, we'll (1) write a configuration file, (2) mount the virtual filesystem, and (3) play music!
 
-1. This project requires a configuration file. On Linux, the configuration file is located at `$XDG_CONFIG_HOME/rose/config.toml`, which is typically `~/.config/rose/config.toml`. On MacOS, the configuration file is located at `~/Library/Preferences/rose/config.toml`.
+1. A configuration file is required. On Linux, it is located at `$XDG_CONFIG_HOME/rose/config.toml`, which is typically `~/.config/rose/config.toml`. On MacOS, it is located at `~/Library/Preferences/rose/config.toml`.
 
    Only two configuration options are required:
 
@@ -102,7 +103,7 @@ Great! Next, we'll (1) configure this project, (2) mount the virtual filesystem,
 
    The full configuration specification is documented in [Configuration](./docs/CONFIGURATION.md).
 
-2. Now let's mount the virtual filesystem:
+2. Now mount the virtual filesystem:
 
    ```bash
    $ music fs mount
@@ -115,11 +116,11 @@ Great! Next, we'll (1) configure this project, (2) mount the virtual filesystem,
    [15:41:13] INFO: Updating cache for playlist Shower
    ```
 
-   This project emits log lines whenever something significant is occurring. This is expected! The log lines above come from the `music fs mount` command indexing the `music_source_dir` at startup, in order to populate the read cache.
+   A log line is emitted whenever something significant happens. This is expected! The log lines above come from the `music fs mount` command indexing the `music_source_dir` at startup, in order to populate the read cache.
 
-   The virtual filesystem uses the read cache to determine the available music and its metadata. It's possible for the cache to get out of sync from the source music files. If that happens, the `music cache update` is guaranteed to resynchronize them. See [Maintaining the Cache](./docs/CACHE_MAINTENANCE.md) for additional documentation on cache updates and synchronization.
+   The virtual filesystem reads the available music and its metadata from the read cache. The cache can fall out of sync with the source files if they are changed by another program. If that happens, the `music cache update` command resynchronizes them. See [Maintaining the Cache](./docs/CACHE_MAINTENANCE.md) for more on cache updates.
 
-   Now that the virtual filesystem is mounted, let's go take a look! Navigate to the configured `vfs.mount_dir`, and you should see your music available in the virtual filesystem!
+   Now that the virtual filesystem is mounted, let's take a look! Navigate to the configured `vfs.mount_dir`, and you should see your music:
 
    ```bash
    $ cd $vfs_mount_dir
@@ -146,9 +147,7 @@ Great! Next, we'll (1) configure this project, (2) mount the virtual filesystem,
    'NewJeans - 2022. Ditto - Single'
    ```
 
-3. Let's play some music! You should be able to open a music file in your music player of choice.
-
-   Mine is `mpv`:
+3. Let's play some music! Open a music file in your media player of choice. Mine is `mpv`:
 
    ```bash
    $ mpv "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP/04. LOOΠΔ ODD EYE CIRCLE - Chaotic.opus"
@@ -164,11 +163,11 @@ Great! Next, we'll (1) configure this project, (2) mount the virtual filesystem,
    AO: [pipewire] 48000Hz stereo 2ch floatp
    ```
 
-And that's it! If desired, you can unmount the virtual filesystem with the `music fs unmount` command.
+And that's it! When you are done, unmount the virtual filesystem with the `music fs unmount` command.
 
 # Learn More
 
-For additional documentation, please refer to the following files:
+The following documents cover each topic in more depth:
 
 - [Configuration](./docs/CONFIGURATION.md)
 - [Available Commands](./docs/AVAILABLE_COMMANDS.md)

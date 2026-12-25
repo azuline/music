@@ -1,6 +1,6 @@
 # Architecture
 
-Music's data flow is architected in a simple uni-directional loop.
+Data flows through this project in a simple unidirectional loop.
 
 ```mermaid
 flowchart BT
@@ -15,169 +15,166 @@ flowchart BT
     V -->|Reads| C
 ```
 
-1. The source audio files, playlist files, and collage files are single sources of truth. All writes
-   are made directly to the sources files.
-2. The read cache is transient and deterministically derived from source files. It can always be
-   deleted and fully recreated from source files. It updates in response to changes in the source
-   files.
-3. The virtual filesystem uses the read cache for performance. All writes made via the virtual
-   filesystem are made to the Source Files, which in turn refreshes the read cache.
-4. The metadata tooling uses the read cache for performance, but always writes to the source files
-   directly, which in turn refreshes the read cache.
+1. The source audio files, release datafiles, playlist files, and collage files are the single
+   source of truth. All writes are made directly to these source files.
+2. The read cache is transient and deterministically derived from the source files. It can always be
+   deleted and fully recreated from them. It is updated in response to changes in the source files.
+3. The virtual filesystem reads from the read cache for performance. All writes made through the
+   virtual filesystem go to the source files, which in turn refreshes the read cache.
+4. The metadata tooling reads from the read cache for performance, but always writes to the source
+   files directly, which in turn refreshes the read cache.
 
-This architecture takes care to ensure that there is a single source of truth and uni-directional
-mutations. This means that Music and the source files always have the same metadata. If the source
-files change, `music cache update` is guaranteed to rebuild the cache such that it fully matches the
-source files. And if `music cache watch` is running, the cache updates should happen automatically.
+This architecture guarantees a single source of truth and a single direction for mutations, so the
+library and the source files always have the same metadata. If the source files change,
+`music cache update` rebuilds the cache so that it fully matches the source files. If
+`music cache watch` is running, the cache update happens automatically.
 
 This has some nice consequences:
 
-- External tag editing tools do not conflict with Music. If an external tool modifies the audio tags,
-  Music will not overwrite those changes.
-- Music is easily synchronized across machines, for example with a tool like Syncthing. As long as
-  the source files are in-sync, Music's read cache will match.
-- Music has no ambiguous conflict resolution between audio tags and its own state, because the audio
-  tags _are_ the state. Regardless of how the cache drifts from source files, that drift can always
-  be automatically resolved simply by rebuilding the cache.
+- External tag editors do not conflict with this project. If an external tool modifies the audio
+  tags, those changes are picked up, not overwritten.
+- The library is easily synchronized across machines, for example with a tool like Syncthing. As
+  long as the source files are in sync, the read caches will match.
+- There is no ambiguous conflict resolution between the audio tags and separately stored state,
+  because the audio tags _are_ the state. However far the cache drifts from the source files, the
+  drift is always resolved by rebuilding the cache.
 
 # Frontends
 
-At its core, Music is a library that manages its state and exposes functions for managing music.
-Alongside the library are two frontends: a CLI and a Virtual Filesystem. These two frontends are
-organized to be consume the library but not be part of it. This is visible in Music's package
-structure: `music`, `music_cli`, and `music_vfs`.
+At its core, this project is a library that manages the state of a music library and exposes
+functions for working with it. Three frontends sit on top of the library: a command line interface,
+a virtual filesystem, and a watcher that updates the cache when the source directory changes. The
+frontends consume the library but are not part of it. This is visible in the package structure:
+`music` is the library, and `music_cli`, `music_vfs`, and `music_watch` are the frontends.
 
-Theoretically, other frontends can be built on top of the `music` library in the future, such as a
-`mpd` daemon or a `subsonic` API.
+Other frontends can be built on top of the `music` library, such as an `mpd` daemon or a `subsonic`
+API.
 
 # Release & Track Identifiers
 
-Music assigns a stable UUID to each release and track in order to identify them. The UUIDs are also
-used to track membership in collages and playlists.
+Each release and track is assigned a stable UUID that identifies it. The UUIDs are also used to
+track membership in collages and playlists.
 
 These UUIDs are persisted to the source files:
 
-- Each release has a `.rose.{uuid}.toml` file, which preserves release-level state, such as `New`.
-  The UUID is in the filename instead of the file contents for improved performance: we can collect
-  the UUID via a `readdir` call instead of an expensive file read. The release UUID is also written
-  to the nonstandard `rosereleaseid` audio tag for increased robustness to partial data loss and
-  race conditions.
-- Each track has a nonstandard `roseid` audio tag that contains the track UUID. This tag is written
-  to the source audio file.
+- Each release has a `.rose.{uuid}.toml` datafile, which stores release-level state, such as whether
+  the release is new. The UUID is in the filename instead of the file contents for performance: the
+  UUID can be collected with a `readdir` call instead of an expensive file read. The release UUID is
+  also written to the nonstandard `rosereleaseid` audio tag of each track, which makes the release
+  robust to partial data loss and race conditions.
+- Each track has a nonstandard `roseid` audio tag that contains the track UUID.
 
-Therefore, provided that other programs do not erase the UUID, Music will be able to identify
-releases and tracks across arbitrarily drastic directory and file renames and tag changes. Music does
-not depend on the source directory's filenames or tags remaining static; the source directory can be
-freely modified. The only constraint is that each release must be a directory in the root of the
+Therefore, provided that other programs do not erase the UUIDs, releases and tracks are identified
+correctly across arbitrarily drastic directory renames, file renames, and tag changes. Nothing
+depends on the filenames or tags in the source directory remaining static; the source directory can
+be freely modified. The only constraint is that each release must be a directory in the root of the
 `music_source_dir`.
 
 # Virtual Filesystem
 
-We use the `llfuse` library for the virtual filesystem. `llfuse` is a fairly low-level library for
-FUSE, which leaves us to work with system-level concepts such as inodes.
+The virtual filesystem is built on the `llfuse` library. `llfuse` is a fairly low-level FUSE
+library, which leaves us to work with system-level concepts such as inodes.
 
-Though these concepts have much to do with filesystems, they have little to do with Music. Thus, we
-have split the Virtual Filesystem code into two main layers:
+Though these concepts have much to do with filesystems, they have little to do with music. The
+virtual filesystem code is therefore split into two main layers:
 
-1. `MusicLogicalCore`: A logical core of Music's domain logic, which exposes syscall-like functions at
-   a higher semantic level.
-2. `VirtualFS`: A wrapper around `MusicLogicalFS` that translates syscalls into Music's semantics,
-   manages inodes, caches for performance, and "lies" a little so that user tools work
-   transparently.
+1. `MusicLogicalCore`: The domain logic, exposed as syscall-like functions at a higher semantic
+   level. It works with virtual paths and knows nothing about inodes.
+2. `VirtualFS`: A wrapper around `MusicLogicalCore` that translates the FUSE syscalls into calls to
+   the logical core, manages inodes, caches for performance, and "lies" a little so that user tools
+   work transparently.
 
-There are a few other useful classes as well. Because the virtual filesystem interface is object
-oriented, the entire virtual filesystem module is organized following object orientation principles.
-We favor composition over inheritance ^.~
+The module contains a few other supporting classes as well. Because the `llfuse` interface is object
+oriented, the entire virtual filesystem module is organized as objects, and favors composition over
+inheritance.
 
 ## Ghost Files
 
-Some of Music operations break the conventional expectations of a filesystem. Most operations are
-still _decent_, but the following two diverge pretty heavily:
+Some operations break the conventional expectations of a filesystem. Most still behave _decently_,
+but the following two diverge heavily:
 
 1. Adding a release to a collage
 2. Adding a track to a playlist
 
-When we add a release to a collage, we take the `mkdir` call and translate that to an
-`add_release_to_collage` call. Afterwards, the release is in the collage. And the tracks of the
-release magically appear inside the directory afterwards, since that directory is simply the
-release.
+A release is added to a collage by copying its directory into the collage, as with `cp -r`. The
+release is identified by the `.rose.{uuid}.toml` datafile among the copied files: when that file is
+created in the new directory, the write is translated into an `add_release_to_collage` call.
+Afterwards, the release is in the collage, and its tracks appear inside the directory on their own,
+since that directory is simply the release.
 
-However, a command like `cp -r` immediately attempts to then replicate files into a supposedly empty
-directory, and errors. Strictly speaking, nothing's wrong. Though `cp` errors, the release has been
-added to the collage, and the next `ls` command shows that the release has been successfully added
-to a collage. But it is quite nice when basic tools work without erroring!
+`cp -r`, however, expects an ordinary filesystem: it creates the directory with `mkdir`, then
+creates and writes every file of the release into it, including the audio files. None of those
+writes should reach the library, yet all of them must succeed, or `cp` errors. It is quite nice when
+basic tools work without erroring!
 
-Thus, "Ghost Files." In order to keep tools like `cp` happy, we pretend that files exist (or don't
-exist!) for 2-5 seconds after one of the above two operations occur. In the case of collages, the
-`VirtualFS` layer pretends that the new directory is empty for 5 seconds, and redirects any incoming
-writes into the directory to `/dev/null`.
+Thus, "ghost files." To keep tools like `cp` happy, the `VirtualFS` layer pretends that files exist
+(or do not exist) for 5 seconds after one of the above two operations. For collages, it pretends
+that the directory created by `mkdir` exists and is empty for 5 seconds, and redirects every write
+into that directory to `/dev/null`, except for the creation of the datafile.
 
-For playlists, the problem arises in that the copied file vanishes immediately once the file handle
-is released. A command like `cp --preserve=mode`, which attempts to replicate file attributes after
-releasing the file, fails.
+For playlists, the problem is that the copied file vanishes as soon as its file handle is released:
+the track then appears in the playlist under its own virtual name. A command like
+`cp --preserve=mode`, which replicates file attributes after releasing the file, fails.
 
-So in the playlists case, we pretend that the written file exists for 2 seconds after we wrote it.
-This way, `cp --preserve=mode` can replicate its attributes onto a ghost file and happily exit
+So for playlists, the `VirtualFS` layer pretends that the written file still exists for 5 seconds
+after the write. `cp --preserve=mode` can then replicate its attributes onto the ghost file and exit
 without errors.
 
 # Rules Engine
 
-The rules engine has two subsystems: the DSL and the rule executor. In this section, we'll go into
-rule executor performance.
+The rules engine has two subsystems: the DSL and the rule executor. This section covers the
+performance of the rule executor.
 
-The naive implementation has us searching the SQLite database with `LIKE` queries, which is not
-performant. Regex is even less so, which is why we do not support regex matchers (but we support
-regex actions!).
+The naive implementation searches the SQLite database with `LIKE` queries, which is not performant.
+Regex is even less so, which is why matchers do not support regex (though actions do).
 
-In Music, we instead index all tags into SQLite's Full Text Search (FTS). Every character in a tag is
-treated as a word, which grants us substring search, at the expense of a twice-as-large read cache.
-Note that this is _not_ the typical way a FTS engine is used: words are typically words, not
+Instead, all tags are indexed into SQLite's Full Text Search (FTS). Every character in a tag is
+treated as a word, which grants substring search at the expense of a read cache that is twice as
+large. Note that this is _not_ the typical way to use an FTS engine: words are typically words, not
 individual characters.
 
-However, FTS is not designed to care about ordering, so a search query like `Rose` would match the
-substring `esoR`. This "feature" of FTS leads to false positives. So we introduce an additional
-fully-accurate Python filtering step on the results of the FTS query. The Python filtering isn't
-performant enough to run on all results, but it is sufficiently efficient to run on the subset of
-tracks returned from the FTS query.
+However, FTS does not care about ordering, so a search query like `Rose` would also match the
+substring `esoR`. This leads to false positives, so the results of the FTS query go through an
+additional, fully accurate filtering step in Python. The Python filter is not performant enough to
+run on the whole library, but it is efficient enough to run on the subset returned by the FTS query.
 
-In the very brief testing period, the FTS implementation was around a hundred times faster than the
-naive `LIKE` query. Queries that took multiple seconds with `LIKE` completed in tens of milliseconds
-with FTS.
+In a brief test, the FTS implementation was around a hundred times faster than the naive `LIKE`
+query. Queries that took multiple seconds with `LIKE` completed in tens of milliseconds with FTS.
 
 # Read Cache
 
-The read cache fully encapsulates the SQLite database. Other modules do not read directly from the
-SQLite database; they use the higher-level read functions from the cache module. (Though we cheap
-out on tests, which do test against the database directly.)
+The read cache fully encapsulates the SQLite database. Other modules do not read from the SQLite
+database directly; they use the higher-level read functions of the cache module. The exceptions are
+the rules engine's full text search query and the tests, which do query the database directly.
 
-The read cache's update procedure is optimized to minimize the number of disk accesses, as it's a
-hot path and quite expensive if implemented poorly. The update procedure first pulls all relevant
-cached data from SQLite. Stored on each track is the mtime during the previous cache update. The
-cache update checks whether any files have changed via `readdir` and `stat` calls, and only reads
-the file if the `mtime` has changed. Throughout the update, we take note of the changes to apply. At
-the end of the update, we make a few fat SQL queries to batch the writes.
+The cache update is optimized to minimize the number of disk accesses, as it is a hot path and quite
+expensive if implemented poorly. The update first pulls all relevant cached data from SQLite. Each
+cached track stores the mtime of its file during the previous cache update. The update checks
+whether any files have changed with `readdir` and `stat` calls, and only reads a file if its mtime
+has changed. Throughout the update, it takes note of the changes to apply, and at the end it batches
+the writes into a few large SQL queries.
 
-The update procedure is also parallelizable, so we shard workloads across multiple processes when
-the number of releases to update is greater than 50.
+The cache update is also parallelizable, so the work is sharded across multiple processes when 50
+or more releases need to be updated.
 
 # Logging
 
 Logs are written to stderr. Logs are also written to disk: to
 `${XDG_STATE_HOME:-$HOME/.local/state}/rose/rose.log` on Linux and `~/Library/Logs/rose/rose.log` on
-MacOS. Logs are configured to rotate once the log file reaches 20MB. The previous 10 rotations are
-kept; all older rotations are deleted.
+MacOS. The log file rotates once it reaches 20MB. The previous 10 rotations are kept; all older
+rotations are deleted.
 
-Debug logging can be turned on with the `--verbose/-v` option. Music is heavily instrumented with
+Debug logging can be turned on with the `--verbose/-v` option. The code is heavily instrumented with
 debug logging. If you stumble upon a bug that you can reproduce, reproduce it with debug logging
 enabled.
 
-In tests, due to our use of multiple processes for testing the virtual filesystem, some logs may not
-be displayed by default by pytest. By default, we do not register a logging handler in tests, since
-pytest registers its own. However, if you run tests with `LOG_TEST=1`, Music will attach its own
-logging handler, which will print debug logs from other processes on failure.
+The virtual filesystem tests run across multiple processes, so pytest does not display some of
+their logs. By default, no logging handler is registered in tests, since pytest registers its own.
+Run the tests with `LOG_TEST=1` to attach this project's logging handler, which prints the debug
+logs from the other processes on failure.
 
 # Language Choice
 
-Python was chosen to make this a quick project, but it's ultimately too unperformant for a virtual
-filesystem. Bad choice. Thus we were forced to implement a handful of optimizations to keep
-performance reasonable. I do not have the time to port this to a more performant language.
+Python was chosen to make this a quick project, but it is ultimately too slow for a virtual
+filesystem. Bad choice. A handful of optimizations keep the performance reasonable, and I do not
+have the time to port this to a faster language.
