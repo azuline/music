@@ -1143,6 +1143,12 @@ def test_find_releases_with_matching_track(config: Config) -> None:
     # Release tags, also when they are mixed with track tags.
     assert find("genre:^Techno$") == {"r1"}
     assert find("releasetitle,tracktitle:2") == {"r1", "r2"}
+    # Collages and playlists, also when they are mixed with other tags.
+    assert find("collage:^Rose Gold$") == {"r1", "r2"}
+    assert find("collage:^Ruby Red$") == find("collage:^Rose$") == find("collage:^$") == set()
+    assert find("playlist:^Lala Lisa$") == find("playlist:lala:i") == {"r1", "r2"}
+    assert find("collage,catalognumber:^DG-002$") == {"r3", "r4"}
+    assert find("collage,releasetitle:R") == {"r1", "r2", "r3", "r4"}
     # Loose tracks are included.
     assert find("tracknumber:^01$") == {"r1", "r2", "r3", "r4"}
 

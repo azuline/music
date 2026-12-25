@@ -33,6 +33,10 @@ from music.cache import (
     Track,
     connect,
     find_release_datafile,
+    list_collages,
+    list_playlists,
+    list_release_ids_in_collages,
+    list_track_ids_in_playlists,
     list_tracks,
     lock,
     release_lock_name,
@@ -41,6 +45,7 @@ from music.cache import (
 from music.common import Artist, MusicError, MusicExpectedError, uniq
 from music.config import Config
 from music.rule_parser import (
+    COLLECTION_TAGS,
     RELEASE_TAGS,
     SINGLE_VALUE_TAGS,
     Action,
@@ -124,7 +129,7 @@ def execute_metadata_rule(
         time_start = time.time()
         tracks = list_tracks(c, [t.id for t in fast_search_results])
         logger.debug(f"Fetched tracks from cache for filtering in {time.time() - time_start} seconds")
-        tracks = filter_track_false_positives_using_read_cache(rule.matcher, tracks)
+        tracks = filter_track_false_positives_using_read_cache(c, rule.matcher, tracks)
         tracks = filter_track_noops_using_read_cache(rule.actions, tracks)
         track_ids = {x.id for x in tracks}
         fast_search_results = [t for t in fast_search_results if t.id in track_ids]
@@ -166,6 +171,67 @@ class FastSearchResult:
     path: Path
 
 
+@dataclasses.dataclass(slots=True)
+class CollectionMembers:
+    """
+    The members of the collages and playlists that a matcher matches. Empty if the matcher does not
+    have the `collage` or `playlist` tag. Unlike the other tags, these are not stored on the release
+    or track, so they are always looked up in the read cache.
+    """
+
+    release_ids: set[str]
+    track_ids: set[str]
+
+
+def _find_collection_members(c: Config, matcher: Matcher) -> CollectionMembers:
+    members = CollectionMembers(set(), set())
+    if "collage" in matcher.tags:
+        collages = [x for x in list_collages(c) if matches_pattern(matcher.pattern, x)]
+        members.release_ids = list_release_ids_in_collages(c, collages)
+    if "playlist" in matcher.tags:
+        playlists = [x for x in list_playlists(c) if matches_pattern(matcher.pattern, x)]
+        members.track_ids = list_track_ids_in_playlists(c, playlists)
+    return members
+
+
+def _build_fast_search_condition(c: Config, matcher: Matcher) -> tuple[str, list[str]]:
+    """
+    Build the SQL condition, and its arguments, that selects a superset of the matching tracks from
+    the tracks table `t`.
+    """
+    conditions: list[str] = []
+    args: list[str] = []
+
+    # Note that we directly use string interpolation here instead of prepared queries, because we are
+    # constructing a complex match string and everything is escaped and spaced-out with a random
+    # paragraph character, so there's no risk of SQL being interpreted.
+    #
+    # Remove the "artist role" from the tag, as we do not track the role information in the FTS
+    # table. The false positives should be minimal enough that performance should be roughly the
+    # same if we filter them out in the tag checking step.
+    columns = uniq([TAG_ROLE_REGEX.sub("", t) for t in matcher.tags if t not in COLLECTION_TAGS])
+    if columns and matcher.pattern.needle:
+        matchsql = _convert_matcher_to_fts_query(matcher.pattern)
+        logger.debug(f"Converted match {matcher=} to {matchsql=}")
+        ftsquery = f"{{{' '.join(columns)}}} : {matchsql}"
+        conditions.append(f"t.rowid IN (SELECT rowid FROM rules_engine_fts WHERE rules_engine_fts MATCH '{ftsquery}')")
+    elif columns:
+        # An empty needle (e.g. `^$`, which matches unset tags) has no tokens to search for, so the
+        # FTS index cannot narrow it down. Fetch every track and let the false positive filters do
+        # the work.
+        conditions.append("true")
+
+    # Collages and playlists are not in the FTS index, because they change independently of their
+    # releases and tracks.
+    members = _find_collection_members(c, matcher)
+    for column, ids in [("t.release_id", members.release_ids), ("t.id", members.track_ids)]:
+        if ids:
+            conditions.append(f"{column} IN ({','.join(['?'] * len(ids))})")
+            args.extend(sorted(ids))
+
+    return f"({' OR '.join(conditions) or 'false'})", args
+
+
 def fast_search_for_matching_tracks(
     c: Config,
     matcher: Matcher,
@@ -179,31 +245,11 @@ def fast_search_for_matching_tracks(
     results.
     """
     time_start = time.time()
-    matchsql = _convert_matcher_to_fts_query(matcher.pattern)
-    logger.debug(f"Converted match {matcher=} to {matchsql=}")
-
-    # Build the query to fetch a superset of tracks to attempt to execute the rules against. Note
-    # that we directly use string interpolation here instead of prepared queries, because we are
-    # constructing a complex match string and everything is escaped and spaced-out with a random
-    # paragraph character, so there's no risk of SQL being interpreted.
-    #
-    # Remove the "artist role" from the tag, as we do not track the role information in the FTS
-    # table. The false positives should be minimal enough that performance should be roughly the
-    # same if we filter them out in the tag checking step.
-    columns = uniq([TAG_ROLE_REGEX.sub("", t) for t in matcher.tags])
-    ftsquery = f"{{{' '.join(columns)}}} : {matchsql}"
-    query = f"""
-        SELECT DISTINCT t.id, t.source_path
-        FROM rules_engine_fts
-        JOIN tracks t ON rules_engine_fts.rowid = t.rowid
-        WHERE rules_engine_fts MATCH '{ftsquery}'
-    """
-    # An empty needle (e.g. `^$`, which matches unset tags) has no tokens to search for, so the FTS
-    # index cannot narrow it down. Fetch every track and let the false positive filters do the work.
-    if not matcher.pattern.needle:
-        query = "SELECT t.id, t.source_path FROM tracks t WHERE true"
+    condition, args = _build_fast_search_condition(c, matcher)
+    query = f"SELECT t.id, t.source_path FROM tracks t WHERE {condition}"
     if track_ids is not None:
         query += f" AND t.id IN ({','.join(['?'] * len(track_ids))})"
+        args.extend(track_ids)
     query += " ORDER BY t.source_path"
     logger.debug(f"Constructed matching query {query}")
     # And then execute the SQL query. Note that we don't pull the tag values here. This query is
@@ -211,7 +257,7 @@ def fast_search_for_matching_tracks(
     # disk and apply the action on those tag values.
     results: list[FastSearchResult] = []
     with connect(c) as conn:
-        for row in conn.execute(query, track_ids or []):
+        for row in conn.execute(query, args):
             results.append(FastSearchResult(id=row["id"], path=Path(row["source_path"]).resolve()))
     logger.debug(f"Matched {len(results)} tracks from the read cache in {time.time() - time_start} seconds")
     return results
@@ -381,6 +427,8 @@ def filter_track_false_positives_using_tags(
     """
     time_start = time.time()
     releases = _fetch_releases_of_tracks(c, [x.id for x in fast_search_results])
+    matcher_members = _find_collection_members(c, matcher)
+    ignore_members = [(i, _find_collection_members(c, i)) for i in ignore]
     matcher_has_track_tags = any(t not in RELEASE_TAGS for t in matcher.tags)
     # Map of release ID to whether the release matches the matcher and the ignore matchers.
     release_matches: dict[str, tuple[bool, bool]] = {}
@@ -391,16 +439,16 @@ def filter_track_false_positives_using_tags(
         try:
             matched, ignored = release_matches[release.id]
         except KeyError:
-            matched = _release_matches(matcher, release)
-            ignored = any(_release_matches(i, release) for i in ignore)
+            matched = _release_matches(matcher, release, matcher_members)
+            ignored = any(_release_matches(i, release, m) for i, m in ignore_members)
             release_matches[release.id] = matched, ignored
         # Avoid reading the track's tags if the release tags have already decided the result.
         if ignored or (not matched and not matcher_has_track_tags):
             continue
         tags = AudioTags.from_file(fsr.path)
-        if not matched and not _track_matches(matcher, tags):
+        if not matched and not _track_matches(matcher, tags, matcher_members):
             continue
-        if any(_track_matches(i, tags) for i in ignore):
+        if any(_track_matches(i, tags, m) for i, m in ignore_members):
             continue
         rval.append(tags)
     logger.debug(
@@ -409,15 +457,21 @@ def filter_track_false_positives_using_tags(
     return rval
 
 
-def _release_matches(matcher: Matcher, release: RuleRelease) -> bool:
+def _release_matches(matcher: Matcher, release: RuleRelease, members: CollectionMembers) -> bool:
     """Test the release tags of the matcher."""
-    return any(_value_matches(matcher.pattern, release.get(t)) for t in matcher.tags if t in RELEASE_TAGS)
+    return release.id in members.release_ids or any(
+        _value_matches(matcher.pattern, release.get(t))
+        for t in matcher.tags
+        if t in RELEASE_TAGS and t not in COLLECTION_TAGS
+    )
 
 
-def _track_matches(matcher: Matcher, tags: AudioTags) -> bool:
+def _track_matches(matcher: Matcher, tags: AudioTags, members: CollectionMembers) -> bool:
     """Test the track tags of the matcher."""
-    return any(
-        _value_matches(matcher.pattern, _get_audiotags_value(tags, t)) for t in matcher.tags if t not in RELEASE_TAGS
+    return tags.id in members.track_ids or any(
+        _value_matches(matcher.pattern, _get_audiotags_value(tags, t))
+        for t in matcher.tags
+        if t not in RELEASE_TAGS and t not in COLLECTION_TAGS
     )
 
 
@@ -849,36 +903,32 @@ def fast_search_for_matching_releases(
                 f"Track tags are not allowed when matching against releases: {', '.join(track_tags)}"
             )
 
-    matchsql = _convert_matcher_to_fts_query(matcher.pattern)
-    logger.debug(f"Converted match {matcher=} to {matchsql=}")
-    columns = uniq([TAG_ROLE_REGEX.sub("", t) for t in matcher.tags])
-    ftsquery = f"{{{' '.join(columns)}}} : {matchsql}"
+    condition, args = _build_fast_search_condition(c, matcher)
     query = f"""
         SELECT DISTINCT r.id, r.source_path
-        FROM rules_engine_fts
-        JOIN tracks t ON rules_engine_fts.rowid = t.rowid
+        FROM tracks t
         JOIN releases r ON r.id = t.release_id
-        WHERE rules_engine_fts MATCH '{ftsquery}'
+        WHERE {condition}
     """
-    if not matcher.pattern.needle:
-        query = "SELECT r.id, r.source_path FROM releases r WHERE true"
     if not include_loose_tracks:
         query += " AND r.releasetype <> 'loosetrack'"
     query += " ORDER BY r.source_path"
     logger.debug(f"Constructed matching query {query}")
     results: list[FastSearchResult] = []
     with connect(c) as conn:
-        for row in conn.execute(query):
+        for row in conn.execute(query, args):
             results.append(FastSearchResult(id=row["id"], path=Path(row["source_path"]).resolve()))
     logger.debug(f"Matched {len(results)} releases from the read cache in {time.time() - time_start} seconds")
     return results
 
 
 def filter_track_false_positives_using_read_cache(
+    c: Config,
     matcher: Matcher,
     tracks: list[Track],
 ) -> list[Track]:
     time_start = time.time()
+    members = _find_collection_members(c, matcher)
     rval = []
     for t in tracks:
         for field in matcher.tags:
@@ -918,6 +968,8 @@ def filter_track_false_positives_using_read_cache(
             match = match or (field == "releaseartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.composer))
             match = match or (field == "releaseartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.conductor))
             match = match or (field == "releaseartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.djmixer))
+            match = match or (field == "collage" and t.release.id in members.release_ids)
+            match = match or (field == "playlist" and t.id in members.track_ids)
             # fmt: on
             if match:
                 rval.append(t)
@@ -927,12 +979,14 @@ def filter_track_false_positives_using_read_cache(
 
 
 def filter_release_false_positives_using_read_cache(
+    c: Config,
     matcher: Matcher,
     releases: list[Release],
     *,
     include_loose_tracks: bool = True,
 ) -> list[Release]:
     time_start = time.time()
+    members = _find_collection_members(c, matcher)
     rval = []
     for r in releases:
         if not include_loose_tracks and r.releasetype == "loosetrack":
@@ -963,6 +1017,7 @@ def filter_release_false_positives_using_read_cache(
             match = match or (field == "releaseartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.producer))
             match = match or (field == "releaseartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.composer))
             match = match or (field == "releaseartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.djmixer))
+            match = match or (field == "collage" and r.id in members.release_ids)
             # fmt: on
             if match:
                 rval.append(r)

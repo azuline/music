@@ -712,7 +712,9 @@ def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tr
         x.id for x in fast_search_for_matching_releases(c, matcher, include_loose_tracks=include_loose_tracks)
     ]
     releases = list_releases(c, release_ids, include_loose_tracks=include_loose_tracks)
-    return filter_release_false_positives_using_read_cache(matcher, releases, include_loose_tracks=include_loose_tracks)
+    return filter_release_false_positives_using_read_cache(
+        c, matcher, releases, include_loose_tracks=include_loose_tracks
+    )
 
 
 def find_releases_with_matching_track(c: Config, matcher: Matcher) -> list[Release]:

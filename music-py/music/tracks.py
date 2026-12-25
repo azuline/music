@@ -84,7 +84,7 @@ def find_tracks_matching_rule(
 
     track_ids = [t.id for t in fast_search_for_matching_tracks(c, matcher, track_ids=track_ids)]
     tracks = list_tracks(c, track_ids)
-    return filter_track_false_positives_using_read_cache(matcher, tracks)
+    return filter_track_false_positives_using_read_cache(c, matcher, tracks)
 
 
 def run_actions_on_track(

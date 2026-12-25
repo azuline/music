@@ -886,11 +886,14 @@ class MusicLogicalCore:
 
     @staticmethod
     def _includes_loose_tracks(view: VirtualViewConfig) -> bool:
-        """Whether the release listings of a view include loose tracks: only if its matcher matches their type."""
-        return (
-            view.matcher is not None
-            and "releasetype" in view.matcher.tags
-            and matches_pattern(view.matcher.pattern, "loosetrack")
+        """
+        Whether the release listings of a view include loose tracks: only if its matcher selects them
+        explicitly, by their type or by a collage that they were added to.
+        """
+        if view.matcher is None:
+            return False
+        return "collage" in view.matcher.tags or (
+            "releasetype" in view.matcher.tags and matches_pattern(view.matcher.pattern, "loosetrack")
         )
 
     def _list_view_entities(self, view: VirtualViewConfig) -> list[str]:

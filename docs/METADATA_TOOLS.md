@@ -313,7 +313,7 @@ actions run in the order that they are specified in.
 Tags belong either to a track or to a release. The _release tags_ are the `releasetitle`,
 `releaseartist[*]`, `releasetype`, `releasedate`, `originaldate`, `compositiondate`, `edition`,
 `catalognumber`, `media`, `genre`, `secondarygenre`, `descriptor`, `label`, `disctotal`, `new`,
-`favorite`, and `rating` tags. All other tags are _track tags_. The rules engine treats the two
+`favorite`, `rating`, and `collage` tags. All other tags are _track tags_. The rules engine treats the two
 differently:
 
 - A release tag is matched once per release. If a release matches, all of its tracks match.
@@ -365,6 +365,8 @@ The rules engine supports matching and acting on the following tags:
 - `new`
 - `favorite`
 - `rating`
+- `collage` (match only, actions not supported)
+- `playlist` (match only, actions not supported)
 
 The `trackartist[*]`, `releaseartist[*]`, `genre`, `secondarygenre`, `descriptor`, and `label` tags
 are _multi-value_ tags. Some actions behave slightly differently on multi-value tags than on
@@ -375,6 +377,11 @@ The value of the `new` and `favorite` tags is always the string `true` or `false
 The `rating` tag is the release's rating as a string (e.g. `90`), or the empty string if the release
 is unrated. Ratings are matched as strings, not compared as numbers: `rating:^90$` matches releases
 rated exactly 90. Setting the rating to an empty value or deleting it clears the rating.
+
+The `collage` tag is the names of the collages that the release is in, and the `playlist` tag is the
+names of the playlists that the track is in. For example, `collage:^Road Trip$` matches all tracks of
+the releases in the `Road Trip` collage, and `playlist:^Gym$` matches the tracks in the `Gym`
+playlist.
 
 For convenience, _tag aliases_ can be used in place of the above tags. An alias expands to multiple
 tags. The supported aliases are:
@@ -448,7 +455,7 @@ copied value, `copy:{source}:sed:{pattern}:{replacement}`. For example:
 - `edition/copy:releasetitle:sed:Deluxe:Standard` copies `releasetitle` into `edition`, replacing
   `Deluxe` with `Standard` along the way.
 
-The `source` may be any tag, including tags that are not otherwise modifiable (such as `tracktotal`),
+The `source` may be any tag except `collage` and `playlist`, including tags that are not otherwise modifiable (such as `tracktotal`),
 since the source tag is only ever read from.
 
 Unlike the other actions, the copy action overwrites the destination tag(s) _wholesale_ with the

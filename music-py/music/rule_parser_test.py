@@ -69,7 +69,7 @@ Failed to parse matcher, invalid syntax:
 
     tracknumber^Track$
     ^
-    Invalid tag: must be one of {tracktitle, trackartist, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, tracktotal, discnumber, disctotal, releasetitle, releaseartist, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating, artist}. The next character after a tag must be ':' or ','.
+    Invalid tag: must be one of {tracktitle, trackartist, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, tracktotal, discnumber, disctotal, releasetitle, releaseartist, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating, collage, playlist, artist}. The next character after a tag must be ':' or ','.
 """,
     )
 
@@ -611,6 +611,14 @@ def test_rule_parsing_copy_source_validation() -> None:
         Rule.parse("genre:h", ["edition/copy:label"])
     # A single-valued source may be copied into a multi-valued destination.
     Rule.parse("genre:h", ["copy:releasetitle"])
+
+
+def test_rule_parsing_collection_tags_are_match_only() -> None:
+    assert Matcher.parse("collage,playlist:x").tags == ["collage", "playlist"]
+    with pytest.raises(InvalidRuleError, match="Invalid tag: collage is not modifiable"):
+        Rule.parse("genre:x", ["collage/replace:y"])
+    with pytest.raises(InvalidRuleError, match="Invalid source tag"):
+        Rule.parse("genre:x", ["genre/copy:playlist"])
 
 
 def test_rule_parsing_defaults() -> None:

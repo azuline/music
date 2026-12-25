@@ -12,8 +12,10 @@ from music.cache import (
     list_tracks,
     update_cache,
 )
+from music.collages import add_release_to_collage, create_collage, remove_release_from_collage
 from music.common import Artist
 from music.config import Config
+from music.playlists import add_track_to_playlist, create_playlist
 from music.rule_parser import Action, Matcher, Rule
 from music.rules import (
     READ_CACHE_FILTER_THRESHOLD,
@@ -515,7 +517,7 @@ def test_filter_release_false_positives_with_read_cache(config: Config) -> None:
     assert len(fsresults) == 2
     cacheresults = list_releases(config, [r.id for r in fsresults])
     assert len(cacheresults) == 2
-    filteredresults = filter_release_false_positives_using_read_cache(matcher, cacheresults)
+    filteredresults = filter_release_false_positives_using_read_cache(config, matcher, cacheresults)
     assert not filteredresults
 
 
@@ -526,7 +528,7 @@ def test_filter_track_false_positives_with_read_cache(config: Config) -> None:
     assert len(fsresults) == 3
     tracks = list_tracks(config, [r.id for r in fsresults])
     assert len(tracks) == 3
-    filteredresults = filter_track_false_positives_using_read_cache(matcher, tracks)
+    filteredresults = filter_track_false_positives_using_read_cache(config, matcher, tracks)
     assert not filteredresults
 
 
@@ -801,6 +803,41 @@ def test_fast_search_for_matching_releases_empty_value(config: Config) -> None:
     matcher = Matcher.parse("media:^$")
     fsresults = fast_search_for_matching_releases(config, matcher)
     releases = filter_release_false_positives_using_read_cache(
-        matcher, list_releases(config, [r.id for r in fsresults])
+        config, matcher, list_releases(config, [r.id for r in fsresults])
     )
     assert {r.id for r in releases} == {"r1", "r3", "r4"}
+
+
+def test_collage_and_playlist_matchers(config: Config, source_dir: Path) -> None:
+    def genres(release: str, track: str = "01.m4a") -> list[str]:
+        return AudioTags.from_file(source_dir / release / track).genre
+
+    def title(track: str) -> str | None:
+        return AudioTags.from_file(source_dir / "Test Release 1" / track).tracktitle
+
+    create_collage(config, "Road Trip")
+    create_playlist(config, "Gym")
+    track1 = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
+    assert track1.id is not None
+    assert track1.release_id is not None
+    add_release_to_collage(config, "Road Trip", track1.release_id)
+    add_track_to_playlist(config, "Gym", track1.id)
+
+    # A collage matches all tracks of its releases.
+    other_genres = genres("Test Release 2")
+    execute_metadata_rule(config, Rule.parse("collage:^Road Trip$", ["genre/replace:Driving"]))
+    assert genres("Test Release 1") == genres("Test Release 1", "02.m4a") == ["Driving"]
+    assert genres("Test Release 2") == other_genres
+    # A playlist only matches its tracks.
+    execute_metadata_rule(config, Rule.parse("playlist:gym:i", ["tracktitle/replace:Lift"]))
+    assert (title("01.m4a"), title("02.m4a")) == ("Lift", "Track 2")
+    # And both can be ignored.
+    execute_metadata_rule(config, Rule.parse("genre:^Driving$", ["tracktitle/replace:x"], ["collage:Road"]))
+    assert (title("01.m4a"), title("02.m4a")) == ("Lift", "Track 2")
+    execute_metadata_rule(config, Rule.parse("genre:^Driving$", ["tracktitle/replace:x"], ["playlist:Gym"]))
+    assert (title("01.m4a"), title("02.m4a")) == ("Lift", "x")
+
+    # Changes to a collage take effect immediately.
+    remove_release_from_collage(config, "Road Trip", track1.release_id)
+    execute_metadata_rule(config, Rule.parse("collage:^Road Trip$", ["genre/replace:Pop"]))
+    assert genres("Test Release 1") == ["Driving"]

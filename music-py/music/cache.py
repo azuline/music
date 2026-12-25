@@ -2486,6 +2486,32 @@ def get_collage_releases(c: Config, collage_name: str) -> list[Release]:
     return releases
 
 
+def list_release_ids_in_collages(c: Config, collage_names: list[str]) -> set[str]:
+    with connect(c) as conn:
+        cursor = conn.execute(
+            f"""
+            SELECT DISTINCT release_id
+            FROM collages_releases
+            WHERE NOT missing AND collage_name IN ({",".join(["?"] * len(collage_names))})
+            """,
+            collage_names,
+        )
+        return {row["release_id"] for row in cursor}
+
+
+def list_track_ids_in_playlists(c: Config, playlist_names: list[str]) -> set[str]:
+    with connect(c) as conn:
+        cursor = conn.execute(
+            f"""
+            SELECT DISTINCT track_id
+            FROM playlists_tracks
+            WHERE NOT missing AND playlist_name IN ({",".join(["?"] * len(playlist_names))})
+            """,
+            playlist_names,
+        )
+        return {row["track_id"] for row in cursor}
+
+
 def list_artists(c: Config) -> list[str]:
     with connect(c) as conn:
         cursor = conn.execute("SELECT DISTINCT artist FROM releases_artists")
