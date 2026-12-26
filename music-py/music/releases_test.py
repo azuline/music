@@ -251,6 +251,13 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     assert sorted(release_dir.rglob("*")) == files_before
     assert (release_dir / "Scans" / "folder.jpg").read_bytes() == JPEG
 
+    # The embed that is left has nothing to extract, so later runs skip the release.
+    caplog.clear()
+    reflush_releases(config, extract_covers=True)
+    assert "Reflushed 0 of 1 releases" in caplog.text
+    assert "differs from the external cover art" not in caplog.text
+    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
+
     # A second external cover with the same bytes is not ambiguous.
     (release_dir / "cover.jpg").write_bytes(JPEG)
     embed_art(release_dir / "02.m4a", JPEG)
@@ -260,10 +267,17 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     # But external covers that differ from each other are: no embed is touched, even the ones that match one of them.
     (release_dir / "cover.png").write_bytes(PNG)
     embed_art(release_dir / "02.m4a", JPEG)
+    caplog.clear()
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "multiple external cover arts" in caplog.text
+    assert "Reflushed 0 of 1 releases" in caplog.text
     assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
     assert read_embedded_arts(release_dir / "02.m4a") == [JPEG]
+
+    # Once the external cover is unambiguous again, the embed that matches it is removed.
+    (release_dir / "cover.png").unlink()
+    reflush_releases(config, [release_id], extract_covers=True)
+    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
+    assert read_embedded_arts(release_dir / "02.m4a") == []
 
 
 def test_reflush_releases_extract_covers_differing_embedded_covers(
@@ -291,7 +305,7 @@ def test_reflush_releases_extract_covers_unsupported_image(config: Config, caplo
 
     # An image that is not a JPEG or a PNG cannot be extracted.
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "Skipped extracting" in caplog.text
+    assert "Reflushed 0 of 1 releases" in caplog.text
     assert read_embedded_arts(release_dir / "01.m4a") == [b"GIF89a a gif"]
     assert sorted(release_dir.iterdir()) == files_before
 
@@ -314,7 +328,7 @@ def test_reflush_releases_extract_covers_configured_stems_and_exts(
     files_before = sorted(release_dir.iterdir())
     release_id = _release_id(config)
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "Skipped extracting" in caplog.text
+    assert "Reflushed 0 of 1 releases" in caplog.text
     assert read_embedded_arts(release_dir / "01.m4a") == [JPEG]
     assert sorted(release_dir.iterdir()) == files_before
 
