@@ -52,7 +52,7 @@ from typing import Any, Literal, TypeVar
 import tomli_w
 import uuid6
 
-from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate, read_audio_file_state
+from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, ImageFormat, MusicDate, read_audio_file_state
 from music.common import (
     VERSION,
     Artist,
@@ -587,9 +587,11 @@ def _update_cache_for_releases_executor(
     # 2. Fetch all tracks in a single query, and then associates each track with a release.
     # The tracks are stored as a dict of source_path -> Track.
     cached_releases: dict[str, tuple[Release, dict[str, Track]]] = {}
-    # Track ID -> (tags_canonical, has_embedded_art). These are not on the Track dataclass because
-    # they describe the file's encoding rather than the track's metadata.
-    cached_reflush_states: dict[str, tuple[bool, bool]] = {}
+    # Track ID -> (tags_canonical, embedded_cover_hash, embedded_cover_format). These are not on the
+    # Track dataclass because they describe the file's encoding rather than the track's metadata.
+    cached_reflush_states: dict[str, tuple[bool, str | None, str | None]] = {}
+    # Release ID -> [(source_path, source_mtime, hash)] of its external cover arts.
+    cached_cover_arts: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
     with connect(c) as conn:
         cursor = conn.execute(
             rf"""
@@ -614,7 +616,11 @@ def _update_cache_for_releases_executor(
         )
         num_tracks_found = 0
         for row in cursor:
-            cached_reflush_states[row["id"]] = (bool(row["tags_canonical"]), bool(row["has_embedded_art"]))
+            cached_reflush_states[row["id"]] = (
+                bool(row["tags_canonical"]),
+                row["embedded_cover_hash"],
+                row["embedded_cover_format"],
+            )
             cached_releases[row["release_id"]][1][row["source_path"]] = cached_track_from_view(
                 c,
                 row,
@@ -623,6 +629,17 @@ def _update_cache_for_releases_executor(
             )
             num_tracks_found += 1
         logger.debug(f"Found {num_tracks_found} tracks in cache")
+
+        cursor = conn.execute(
+            rf"""
+            SELECT release_id, source_path, source_mtime, hash
+            FROM releases_cover_arts
+            WHERE release_id IN ({",".join(["?"] * len(release_uuids))})
+            """,
+            release_uuids,
+        )
+        for row in cursor:
+            cached_cover_arts[row["release_id"]].append((row["source_path"], row["source_mtime"], row["hash"]))
     logger.debug(f"Release update cache read time {time.time() - cache_read_start=}")
 
     # Now iterate over all releases in the source directory. Leverage mtime from stat to determine
@@ -638,6 +655,7 @@ def _update_cache_for_releases_executor(
     upd_release_secondary_genre_args: list[list[Any]] = []
     upd_release_descriptor_args: list[list[Any]] = []
     upd_release_label_args: list[list[Any]] = []
+    upd_release_cover_art_args: list[list[Any]] = []
     upd_unknown_cached_tracks_args: list[tuple[str, list[str]]] = []
     upd_track_args: list[list[Any]] = []
     upd_track_ids: list[str] = []
@@ -998,7 +1016,11 @@ def _update_cache_for_releases_executor(
                 release=release,
             )
             tracks.append(track)
-            cached_reflush_states[track.id] = (file_state.tags_canonical, file_state.has_embedded_art)
+            cached_reflush_states[track.id] = (
+                file_state.tags_canonical,
+                file_state.embedded_cover_hash,
+                file_state.embedded_cover_format,
+            )
             track_paths_by_id[track.id] = f
             track_ids_to_insert.add(track.id)
             totals_ctr[track.discnumber] += 1
@@ -1016,6 +1038,29 @@ def _update_cache_for_releases_executor(
                 logger.debug(f"Track tracktotal change detected for {track.source_path}, updating")
                 track.tracktotal = tracktotal
                 track_ids_to_insert.add(track.id)
+
+        # Hash the external cover arts, so that a reflush can tell from the cache whether an embedded
+        # cover art is a copy of them. The hashes are only needed if a track has an embedded cover art.
+        cover_arts: list[tuple[str, str, str]] = []
+        if any(cached_reflush_states[t.id][1] for t in tracks):
+            cached_cover_art_hashes = {p: (mtime, h) for p, mtime, h in cached_cover_arts[release.id]}
+            for f in files:
+                if f.name.lower() not in c.valid_cover_arts:
+                    continue
+                try:
+                    cover_art_mtime = str(os.stat(f).st_mtime)
+                    cached_cover_art = cached_cover_art_hashes.get(str(f))
+                    if cached_cover_art and cached_cover_art[0] == cover_art_mtime and not force:
+                        cover_art_hash = cached_cover_art[1]
+                    else:
+                        cover_art_hash = sha256(f.read_bytes()).hexdigest()
+                except OSError:
+                    # The file no longer exists or is not a readable file, like a broken symlink.
+                    continue
+                cover_arts.append((str(f), cover_art_mtime, cover_art_hash))
+        if sorted(cover_arts) != sorted(cached_cover_arts[release.id]):
+            logger.debug(f"Cover art file contents change detected for release {source_path}, updating")
+            release_dirty = True
 
         # A track's metahash and templated names include its release's metadata, so when the release
         # changes, tracks whose own files were untouched must be refreshed too.
@@ -1061,6 +1106,8 @@ def _update_cache_for_releases_executor(
                 upd_release_descriptor_args.append([release.id, desc, pos])
             for pos, label in enumerate(release.labels):
                 upd_release_label_args.append([release.id, label, pos])
+            for cover_art in cover_arts:
+                upd_release_cover_art_args.append([release.id, *cover_art])
             pos = 0
             for role, artists in release.releaseartists.items():
                 for art in artists:
@@ -1156,6 +1203,7 @@ def _update_cache_for_releases_executor(
             ]
             upd_release_descriptor_args = [a for a in upd_release_descriptor_args if a[0] not in lost_release_ids]
             upd_release_label_args = [a for a in upd_release_label_args if a[0] not in lost_release_ids]
+            upd_release_cover_art_args = [a for a in upd_release_cover_art_args if a[0] not in lost_release_ids]
         if lost_track_ids:
             upd_track_args = [a for a in upd_track_args if a[0] not in lost_track_ids]
             upd_track_ids = [x for x in upd_track_ids if x not in lost_track_ids]
@@ -1288,6 +1336,21 @@ def _update_cache_for_releases_executor(
                 )
             conn.execute(
                 f"""
+                DELETE FROM releases_cover_arts
+                WHERE release_id IN ({",".join(["?"] * len(upd_release_args))})
+                """,
+                [a[0] for a in upd_release_args],
+            )
+            if upd_release_cover_art_args:
+                conn.execute(
+                    f"""
+                    INSERT INTO releases_cover_arts (release_id, source_path, source_mtime, hash)
+                    VALUES {",".join(["(?,?,?,?)"] * len(upd_release_cover_art_args))}
+                    """,
+                    flatten(upd_release_cover_art_args),
+                )
+            conn.execute(
+                f"""
                 DELETE FROM releases_artists
                 WHERE release_id IN ({",".join(["?"] * len(upd_release_args))})
                 """,
@@ -1316,10 +1379,11 @@ def _update_cache_for_releases_executor(
                   , discnumber
                   , duration_seconds
                   , tags_canonical
-                  , has_embedded_art
+                  , embedded_cover_hash
+                  , embedded_cover_format
                   , metahash
                 )
-                VALUES {",".join(["(?,?,?,?,?,?,?,?,?,?,?,?)"] * len(upd_track_args))}
+                VALUES {",".join(["(?,?,?,?,?,?,?,?,?,?,?,?,?)"] * len(upd_track_args))}
                 ON CONFLICT (id) DO UPDATE SET
                     source_path                = excluded.source_path
                   , source_mtime               = excluded.source_mtime
@@ -1330,7 +1394,8 @@ def _update_cache_for_releases_executor(
                   , discnumber                 = excluded.discnumber
                   , duration_seconds           = excluded.duration_seconds
                   , tags_canonical             = excluded.tags_canonical
-                  , has_embedded_art           = excluded.has_embedded_art
+                  , embedded_cover_hash        = excluded.embedded_cover_hash
+                  , embedded_cover_format      = excluded.embedded_cover_format
                   , metahash                   = excluded.metahash
                 """,
                 flatten(upd_track_args),
@@ -2304,23 +2369,36 @@ def get_tracks_of_releases(
     return rval
 
 
-def list_reflushable_track_ids(c: Config) -> tuple[set[str], set[str]]:
-    """
-    Fetch the tracks that a reflush has work to do on: the IDs of the tracks whose tags are not in
-    the canonical format, and the IDs of the tracks that have an embedded image.
-    """
-    noncanonical: set[str] = set()
-    with_embedded_art: set[str] = set()
+def list_noncanonical_track_ids(c: Config) -> set[str]:
+    """Fetch the IDs of the tracks whose tags are not in the canonical format."""
+    with connect(c) as conn:
+        cursor = conn.execute("SELECT id FROM tracks WHERE NOT tags_canonical")
+        return {row["id"] for row in cursor}
+
+
+@dataclasses.dataclass(slots=True)
+class CachedCoverArts:
+    """What the read cache knows about the cover arts of the releases, by the hashes of the images."""
+
+    # Track ID -> (hash, format) of the embedded cover art, for the tracks that have one.
+    embedded: dict[str, tuple[str, ImageFormat]]
+    # Release ID -> hashes of the external cover arts, for the releases that have a track with an
+    # embedded cover art.
+    external: dict[str, set[str]]
+
+
+def get_cached_cover_arts(c: Config) -> CachedCoverArts:
+    embedded: dict[str, tuple[str, ImageFormat]] = {}
+    external: dict[str, set[str]] = defaultdict(set)
     with connect(c) as conn:
         cursor = conn.execute(
-            "SELECT id, tags_canonical, has_embedded_art FROM tracks WHERE NOT tags_canonical OR has_embedded_art"
+            "SELECT id, embedded_cover_hash, embedded_cover_format FROM tracks WHERE embedded_cover_hash IS NOT NULL"
         )
         for row in cursor:
-            if not row["tags_canonical"]:
-                noncanonical.add(row["id"])
-            if row["has_embedded_art"]:
-                with_embedded_art.add(row["id"])
-    return noncanonical, with_embedded_art
+            embedded[row["id"]] = (row["embedded_cover_hash"], row["embedded_cover_format"])
+        for row in conn.execute("SELECT release_id, hash FROM releases_cover_arts"):
+            external[row["release_id"]].add(row["hash"])
+    return CachedCoverArts(embedded=embedded, external=external)
 
 
 def track_within_release(

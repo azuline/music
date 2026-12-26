@@ -75,6 +75,18 @@ CREATE TABLE releases_labels (
 CREATE INDEX releases_labels_release_id_position ON releases_labels(release_id, position);
 CREATE INDEX releases_labels_label ON releases_labels(label);
 
+-- The external cover art files of the releases that have a track with an embedded cover art. We
+-- only hash the cover art files of those releases, as hashing is only needed to tell whether a
+-- reflush has an embedded cover art to extract.
+CREATE TABLE releases_cover_arts (
+    release_id TEXT REFERENCES releases(id) ON DELETE CASCADE,
+    source_path TEXT,
+    source_mtime TEXT NOT NULL,
+    -- A sha256 of the file's contents.
+    hash TEXT NOT NULL,
+    PRIMARY KEY (release_id, source_path)
+);
+
 CREATE TABLE tracks (
     id TEXT PRIMARY KEY,
     source_path TEXT NOT NULL UNIQUE,
@@ -89,9 +101,11 @@ CREATE TABLE tracks (
     -- Whether the file already stores its tags in the canonical format. A reflush only rewrites
     -- the tags of the tracks where this is false.
     tags_canonical BOOLEAN NOT NULL,
-    -- Whether the file has an embedded image. A reflush only looks for embedded cover arts to
-    -- extract in the tracks where this is true.
-    has_embedded_art BOOLEAN NOT NULL,
+    -- The SHA-256 and the format (jpeg, png, or unknown) of the file's embedded cover art. Both are
+    -- NULL if the file has no embedded image. A reflush compares them against the release's external
+    -- cover arts to tell whether it has an embedded cover art to extract.
+    embedded_cover_hash TEXT,
+    embedded_cover_format TEXT,
     -- A sha256 of the release object, which can be used as a performant cache
     -- key.
     metahash TEXT NOT NULL UNIQUE
@@ -295,7 +309,8 @@ CREATE VIEW tracks_view AS
       , t.discnumber
       , t.duration_seconds
       , t.tags_canonical
-      , t.has_embedded_art
+      , t.embedded_cover_hash
+      , t.embedded_cover_format
       , t.metahash
       , COALESCE(a.names, '') AS trackartist_names
       , COALESCE(a.roles, '') AS trackartist_roles
