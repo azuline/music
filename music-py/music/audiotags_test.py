@@ -19,6 +19,7 @@ from music.audiotags import (
     _split_tag,
     format_artist_string,
     parse_artist_string,
+    read_audio_file_state,
     read_embedded_arts,
     remove_embedded_arts,
 )
@@ -125,6 +126,104 @@ def test_flush(config: Config, isolated_dir: Path, filename: str, track_num: str
         djmixer=[Artist("New")],
     )
     assert af.duration_sec == duration
+
+
+@pytest.mark.parametrize(
+    ("filename", "media_key", "edition_key", "catalognumber_key"),
+    [
+        ("track1.flac", "media", "edition", "catalognumber"),
+        (
+            "track2.m4a",
+            "----:com.apple.iTunes:MEDIA",
+            "----:net.sunsetglow.rose:EDITION",
+            "----:com.apple.iTunes:CATALOGNUMBER",
+        ),
+        ("track3.mp3", "TMED", "TXXX:EDITION", "TXXX:CATALOGNUMBER"),
+        ("track4.vorbis.ogg", "media", "edition", "catalognumber"),
+        ("track5.opus.ogg", "media", "edition", "catalognumber"),
+    ],
+)
+def test_flush_empty_tags(
+    config: Config,
+    isolated_dir: Path,
+    filename: str,
+    media_key: str,
+    edition_key: str,
+    catalognumber_key: str,
+) -> None:
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    AudioTags.from_file(fpath).flush(config)
+
+    # Make the file look like one that an older version flushed: no media tag, and an empty edition
+    # tag.
+    m = mutagen.File(fpath)  # type: ignore
+    del m.tags[media_key]
+    if filename.endswith(".mp3"):
+        # ID3 cannot store an empty frame.
+        del m.tags[edition_key]
+    elif filename.endswith(".m4a"):
+        m.tags[edition_key] = b""
+    else:
+        m.tags[edition_key] = ""
+    m.save()
+    contents = fpath.read_bytes()
+    mtime = fpath.stat().st_mtime_ns
+
+    # Neither the missing tag nor the empty tag make the file worth rewriting.
+    assert read_audio_file_state(config, fpath).tags_canonical
+    af = AudioTags.from_file(fpath)
+    assert af.media is None
+    assert af.edition is None
+    af.flush(config)
+    assert fpath.read_bytes() == contents
+    assert fpath.stat().st_mtime_ns == mtime
+
+    # Clearing a tag removes it from the file. The rewrite also strips the empty tag and does not
+    # add one for the missing tag.
+    assert af.catalognumber == "DN-420"
+    af.catalognumber = None
+    af.flush(config)
+    tags = mutagen.File(fpath).tags  # type: ignore
+    assert catalognumber_key not in tags
+    assert edition_key not in tags
+    assert media_key not in tags
+    af = AudioTags.from_file(fpath)
+    assert af.catalognumber is None
+    assert af.edition is None
+    assert af.media is None
+    assert read_audio_file_state(config, fpath).tags_canonical
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
+def test_flush_cleared_label_with_alternate_label_tag(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that a cleared label does not come back from the other tags that we read the label from."""
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    # The test file stores its label in the organization tag.
+    assert "label" not in mutagen.File(fpath).tags  # type: ignore
+
+    af = AudioTags.from_file(fpath)
+    assert af.label == ["A Cool Label"]
+    af.label = []
+    af.flush(config)
+    assert AudioTags.from_file(fpath).label == []
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track2.m4a", "track4.vorbis.ogg", "track5.opus.ogg"])
+def test_flush_tag_with_empty_and_nonempty_values(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that an empty value next to a nonempty value of the same tag is not ignored."""
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    key = "\xa9nam" if filename.endswith(".m4a") else "title"
+    m = mutagen.File(fpath)  # type: ignore
+    m.tags[key] = ["", "Title"]
+    m.save()
+
+    af = AudioTags.from_file(fpath)
+    af.tracktitle = "Title"
+    af.flush(config)
+    assert mutagen.File(fpath).tags[key] == ["Title"]  # type: ignore
 
 
 def test_write_parent_genres(config: Config, isolated_dir: Path) -> None:

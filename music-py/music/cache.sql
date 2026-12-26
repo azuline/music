@@ -87,7 +87,8 @@ CREATE TABLE tracks (
     discnumber TEXT NOT NULL,
     duration_seconds INTEGER NOT NULL,
     -- Whether the file already stores its tags in the canonical format. A reflush only rewrites
-    -- the tags of the tracks where this is false.
+    -- the tags of the tracks where this is false. Empty tags and missing tags compare equal, so
+    -- files that older versions flushed with empty unset fields are canonical.
     tags_canonical BOOLEAN NOT NULL,
     -- Whether the file has an embedded image. A reflush only looks for embedded cover arts to
     -- extract in the tracks where this is true.
