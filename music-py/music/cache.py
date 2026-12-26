@@ -40,6 +40,7 @@ import os
 import os.path
 import re
 import sqlite3
+import stat
 import time
 import tomllib
 from collections import Counter, defaultdict
@@ -1048,7 +1049,11 @@ def _update_cache_for_releases_executor(
                 if f.name.lower() not in c.valid_cover_arts:
                     continue
                 try:
-                    cover_art_mtime = str(os.stat(f).st_mtime)
+                    cover_art_stat = os.stat(f)
+                    # Reading something that is not a regular file, like a named pipe, can block.
+                    if not stat.S_ISREG(cover_art_stat.st_mode):
+                        continue
+                    cover_art_mtime = str(cover_art_stat.st_mtime)
                     cached_cover_art = cached_cover_art_hashes.get(str(f))
                     if cached_cover_art and cached_cover_art[0] == cover_art_mtime and not force:
                         cover_art_hash = cached_cover_art[1]

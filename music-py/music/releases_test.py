@@ -1,4 +1,5 @@
 import dataclasses
+import os
 import re
 import shutil
 import tomllib
@@ -278,6 +279,13 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     reflush_releases(config, [release_id], extract_covers=True)
     assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
     assert read_embedded_arts(release_dir / "02.m4a") == []
+
+    # A cover art that is not a regular file is not read: a named pipe would block the cache update.
+    os.mkfifo(release_dir / "folder.png")
+    caplog.clear()
+    reflush_releases(config, [release_id], extract_covers=True)
+    assert "Reflushed 0 of 1 releases" in caplog.text
+    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
 
 
 def test_reflush_releases_extract_covers_differing_embedded_covers(
