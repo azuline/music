@@ -624,7 +624,7 @@ def test_release_changes_are_displayed_once_per_release(config: Config, caplog: 
         rule,
         dry_run=True,
         confirm_yes=False,
-        preview=lambda plan, c: displayed.extend((path, [name for name, _, _ in ch]) for path, ch in plan.describe(c)),
+        preview=lambda c, plan: displayed.extend((path, [name for name, _, _ in ch]) for path, ch in plan.describe(c)),
     )
     assert displayed == [("Test Release 1", ["genre", "new"])]
     assert "2 tracks would have been modified" in caplog.text

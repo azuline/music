@@ -108,7 +108,7 @@ class DaemonAlreadyRunningError(CliExpectedError):
     pass
 
 
-def _preview_changes(plan: MetadataMutationPlan, c: Config) -> None:
+def _preview_changes(c: Config, plan: MetadataMutationPlan) -> None:
     """Display a colored diff of the metadata changes the rules engine intends to write."""
     for pathtext, changes in plan.describe(c):
         click.secho(pathtext, underline=True)
@@ -332,7 +332,7 @@ def reflush(ctx: Context, release: str | None, rename: bool | None, extract_cove
     templates. Accepts a release's UUID/path. If no release is specified, all releases are reflushed.
     """
     release_ids = [parse_release_argument(release, c=ctx.config)] if release is not None else None
-    reflush_releases(ctx.config, release_ids, rename=rename, extract_covers=extract_covers)
+    reflush_releases(ctx.config, release_ids=release_ids, rename=rename, extract_covers=extract_covers)
 
 
 @cli.group()

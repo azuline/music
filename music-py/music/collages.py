@@ -149,8 +149,7 @@ def serialize_collage(c: Config, collage_name: str) -> str:
         raise CollageDoesNotExistError(f"Collage {collage_name} does not exist")
     with path.open("rb") as fp:
         data = tomllib.load(fp)
-    raw_releases = data.get("releases", [])
-    return "\n".join([r["description_meta"] for r in raw_releases])
+    return "\n".join(r["description_meta"] for r in data.get("releases", []))
 
 
 def upsert_collage(
@@ -174,9 +173,8 @@ def upsert_collage(
         with path.open("rb") as fp:
             data = tomllib.load(fp)
         raw_releases = data.get("releases", [])
-        if original_descriptions is not None and original_descriptions != "\n".join([
-            r["description_meta"] for r in raw_releases
-        ]):
+        descriptions = "\n".join(r["description_meta"] for r in raw_releases)
+        if original_descriptions is not None and original_descriptions != descriptions:
             raise CollageModifiedDuringEditError(
                 f"Collage {collage_name} was modified while it was being edited. Please redo the edit."
             )

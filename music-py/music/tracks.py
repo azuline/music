@@ -5,6 +5,7 @@ The releases module encapsulates all mutations that can occur on release and tra
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from music.audiotags import AudioTags
 from music.cache import (
@@ -41,15 +42,16 @@ def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher
     pattern = matcher.pattern
     if not (pattern.strict_start and pattern.strict_end and pattern.needle and pattern.case_insensitive):
         return []
+    entity: Literal["artist", "genre", "label"]
     if matcher.tags in [ALL_TAGS["artist"], ALL_TAGS["trackartist"], ALL_TAGS["releaseartist"]]:
-        names = list_case_variants(c, "artist", pattern.needle)
+        entity = "artist"
     elif matcher.tags == ["genre"]:
-        names = list_case_variants(c, "genre", pattern.needle)
+        entity = "genre"
     elif matcher.tags == ["label"]:
-        names = list_case_variants(c, "label", pattern.needle)
+        entity = "label"
     else:
         return []
-    return [Matcher(matcher.tags, Pattern(x, strict=True)) for x in names]
+    return [Matcher(matcher.tags, Pattern(x, strict=True)) for x in list_case_variants(c, entity, pattern.needle)]
 
 
 def find_tracks_matching_rule(

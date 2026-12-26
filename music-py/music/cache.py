@@ -113,7 +113,7 @@ def maybe_invalidate_cache_database(c: Config) -> None:
         "cover_art_stems": c.cover_art_stems,
         "valid_art_exts": c.valid_art_exts,
         "ignore_release_directories": c.ignore_release_directories,
-        # Whether a track's tags are in the canonical format depends on this.
+        # Whether flushing a track's tags would change the file depends on this.
         "write_parent_genres": c.write_parent_genres,
     }
     config_hash = sha256(json.dumps(config_hash_fields).encode()).hexdigest()
@@ -368,12 +368,14 @@ def find_release_datafile(release_dir: Path) -> Path | None:
     return min((f for f in release_dir.iterdir() if STORED_DATA_FILE_REGEX.match(f.name)), default=None)
 
 
-def _loses_duplicate_id(candidate: Path, holder: Path, holder_exists: bool) -> bool:
+def _loses_duplicate_id(candidate: Path, holder: Path) -> bool:
     """
     When multiple paths on disk claim the same ID, the alphanumerically first path keeps the ID and
-    the others are ignored. `holder` is the path that the ID is currently assigned to.
+    the others are ignored. `holder` is the path that the ID is currently assigned to. The caller
+    checks that the holder still claims the ID, and only if this returns true, as that check reads
+    the disk.
     """
-    return holder != candidate and holder < candidate and holder_exists
+    return holder < candidate
 
 
 def _release_dir_has_id(release_dir: Path, release_id: str) -> bool:
@@ -587,7 +589,7 @@ def _update_cache_for_releases_executor(
     # 2. Fetch all tracks in a single query, and then associates each track with a release.
     # The tracks are stored as a dict of source_path -> Track.
     cached_releases: dict[str, tuple[Release, dict[str, Track]]] = {}
-    # Track ID -> (tags_canonical, has_embedded_art). These are not on the Track dataclass because
+    # Track ID -> (needs_tag_flush, has_embedded_art). These are not on the Track dataclass because
     # they describe the file's encoding rather than the track's metadata.
     cached_reflush_states: dict[str, tuple[bool, bool]] = {}
     with connect(c) as conn:
@@ -614,7 +616,7 @@ def _update_cache_for_releases_executor(
         )
         num_tracks_found = 0
         for row in cursor:
-            cached_reflush_states[row["id"]] = (bool(row["tags_canonical"]), bool(row["has_embedded_art"]))
+            cached_reflush_states[row["id"]] = (bool(row["needs_tag_flush"]), bool(row["has_embedded_art"]))
             cached_releases[row["release_id"]][1][row["source_path"]] = cached_track_from_view(
                 c,
                 row,
@@ -706,10 +708,8 @@ def _update_cache_for_releases_executor(
 
         # If another directory with this release ID is in the cache, the alphanumerically first
         # directory keeps the release ID and the other one is ignored.
-        if _loses_duplicate_id(
-            source_path,
-            release.source_path,
-            source_path != release.source_path and _release_dir_has_id(release.source_path, release.id),
+        if _loses_duplicate_id(source_path, release.source_path) and _release_dir_has_id(
+            release.source_path, release.id
         ):
             logger.warning(
                 f"Ignoring release directory {source_path}: its release ID {release.id} is already "
@@ -866,8 +866,10 @@ def _update_cache_for_releases_executor(
                     if track_lookup is None:
                         track_lookup = track_lookup_conn.enter_context(connect(c))
                     row = track_lookup.execute("SELECT source_path FROM tracks WHERE id = ?", (tags.id,)).fetchone()
-                    if row and _loses_duplicate_id(
-                        f, Path(row["source_path"]), _track_file_has_id(Path(row["source_path"]), tags.id)
+                    if (
+                        row
+                        and _loses_duplicate_id(f, Path(row["source_path"]))
+                        and _track_file_has_id(Path(row["source_path"]), tags.id)
                     ):
                         winner = Path(row["source_path"])
                 if winner:
@@ -971,7 +973,7 @@ def _update_cache_for_releases_executor(
                 try:
                     tags.flush(c)
                     # A flush always leaves the tags in the canonical format.
-                    file_state.tags_canonical = True
+                    file_state.needs_tag_flush = False
                     # And refresh the mtime because we've just written to the file.
                     track_id = tags.id
                     track_mtime = str(os.stat(f).st_mtime)
@@ -998,7 +1000,7 @@ def _update_cache_for_releases_executor(
                 release=release,
             )
             tracks.append(track)
-            cached_reflush_states[track.id] = (file_state.tags_canonical, file_state.has_embedded_art)
+            cached_reflush_states[track.id] = (file_state.needs_tag_flush, file_state.has_embedded_art)
             track_paths_by_id[track.id] = f
             track_ids_to_insert.add(track.id)
             totals_ctr[track.discnumber] += 1
@@ -1120,7 +1122,7 @@ def _update_cache_for_releases_executor(
             old_path = Path(row["source_path"])
             if old_path == new_path or not _release_dir_has_id(old_path, row["id"]):
                 continue
-            if _loses_duplicate_id(new_path, old_path, True):
+            if _loses_duplicate_id(new_path, old_path):
                 logger.warning(
                     f"Ignoring release directory {new_path}: its release ID {row['id']} is already used by {old_path}"
                 )
@@ -1142,7 +1144,7 @@ def _update_cache_for_releases_executor(
                 continue
             new_path = new_track_paths[row["id"]]
             old_path = Path(row["source_path"])
-            if _loses_duplicate_id(new_path, old_path, _track_file_has_id(old_path, row["id"])):
+            if _loses_duplicate_id(new_path, old_path) and _track_file_has_id(old_path, row["id"]):
                 logger.warning(f"Ignoring track {new_path}: its track ID {row['id']} is already used by {old_path}")
                 lost_track_ids.add(row["id"])
         if lost_release_ids:
@@ -1315,7 +1317,7 @@ def _update_cache_for_releases_executor(
                   , tracktotal
                   , discnumber
                   , duration_seconds
-                  , tags_canonical
+                  , needs_tag_flush
                   , has_embedded_art
                   , metahash
                 )
@@ -1329,7 +1331,7 @@ def _update_cache_for_releases_executor(
                   , tracktotal                 = excluded.tracktotal
                   , discnumber                 = excluded.discnumber
                   , duration_seconds           = excluded.duration_seconds
-                  , tags_canonical             = excluded.tags_canonical
+                  , needs_tag_flush            = excluded.needs_tag_flush
                   , has_embedded_art           = excluded.has_embedded_art
                   , metahash                   = excluded.metahash
                 """,
@@ -1493,11 +1495,9 @@ def _drop_duplicate_names(
     """
     rval: dict[str, tuple[Path, str, os.DirEntry[str]]] = {}
     for file in sorted(files, key=lambda x: normalize_unicode(x[2].name) != x[2].name):
-        _, name, f = file
-        if name in rval:
-            logger.warning(f"Ignoring {f.path}: {rval[name][2].path} has the same name in a different Unicode form")
-            continue
-        rval[name] = file
+        kept = rval.setdefault(file[1], file)
+        if kept is not file:
+            logger.warning(f"Ignoring {file[2].path}: {kept[2].path} has the same name in a different Unicode form")
     return list(rval.values())
 
 
@@ -2304,23 +2304,57 @@ def get_tracks_of_releases(
     return rval
 
 
+def list_releases_of_tracks(c: Config, track_ids: list[str]) -> list[tuple[str, Path, int, dict[str, Path]]]:
+    """
+    Fetch the releases that the given tracks belong to, as tuples of (release ID, release source
+    path, disctotal, tracks). The tracks are all of the tracks of the release, as a map of track ID
+    to source path.
+    """
+    releases: dict[str, tuple[Path, int, list[tuple[Path, str]]]] = {}
+    with connect(c) as conn:
+        cursor = conn.execute(
+            f"""
+            SELECT
+                t.id AS track_id
+              , t.source_path AS track_path
+              , r.id AS release_id
+              , r.source_path AS release_path
+              , r.disctotal
+            FROM tracks t
+            JOIN releases r ON r.id = t.release_id
+            WHERE t.release_id IN (
+                SELECT release_id FROM tracks WHERE id IN ({",".join(["?"] * len(track_ids))})
+            )
+            """,
+            track_ids,
+        )
+        for row in cursor:
+            release = releases.setdefault(row["release_id"], (Path(row["release_path"]), row["disctotal"], []))
+            release[2].append((Path(row["track_path"]), row["track_id"]))
+    # Sort as paths, like the cache update does, so that we agree with it on the first track.
+    return [
+        (release_id, source_path, disctotal, {track_id: path for path, track_id in sorted(tracks)})
+        for release_id, (source_path, disctotal, tracks) in releases.items()
+    ]
+
+
 def list_reflushable_track_ids(c: Config) -> tuple[set[str], set[str]]:
     """
-    Fetch the tracks that a reflush has work to do on: the IDs of the tracks whose tags are not in
-    the canonical format, and the IDs of the tracks that have an embedded image.
+    Fetch the tracks that a reflush has work to do on: the IDs of the tracks whose tags a flush
+    would change, and the IDs of the tracks that have an embedded image.
     """
-    noncanonical: set[str] = set()
+    needing_tag_flush: set[str] = set()
     with_embedded_art: set[str] = set()
     with connect(c) as conn:
         cursor = conn.execute(
-            "SELECT id, tags_canonical, has_embedded_art FROM tracks WHERE NOT tags_canonical OR has_embedded_art"
+            "SELECT id, needs_tag_flush, has_embedded_art FROM tracks WHERE needs_tag_flush OR has_embedded_art"
         )
         for row in cursor:
-            if not row["tags_canonical"]:
-                noncanonical.add(row["id"])
+            if row["needs_tag_flush"]:
+                needing_tag_flush.add(row["id"])
             if row["has_embedded_art"]:
                 with_embedded_art.add(row["id"])
-    return noncanonical, with_embedded_art
+    return needing_tag_flush, with_embedded_art
 
 
 def track_within_release(
