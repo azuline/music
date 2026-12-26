@@ -342,7 +342,8 @@ way to rewrite every tag in the canonical format (see
 The command updates the read cache first, and then rewrites the tags of the tracks in the release
 that are not already in the canonical format. Tracks that are already canonical are not opened or
 rewritten, so running the command on a library that is mostly canonical is fast and leaves the
-modification times of those files alone. If the `rename_source_files`
+modification times of those files alone. Fields without a value are not written as tags, and a file
+is not rewritten only to remove an empty tag or to add a missing one. If the `rename_source_files`
 configuration option is true, it then renames the release directory and track files per the
 `path_templates.source.release` and `path_templates.source.track` templates. Pass `--rename` or
 `--no-rename` to override the configuration option. Without a release argument, the command runs on

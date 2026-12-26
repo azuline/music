@@ -402,23 +402,36 @@ class AudioTags:
         if isinstance(m, mutagen.mp4.MP4):
             if m.tags is None:
                 m.tags = mutagen.mp4.MP4Tags()
-            m.tags["----:net.sunsetglow.rose:ID"] = (self.id or "").encode()
-            m.tags["----:net.sunsetglow.rose:RELEASEID"] = (self.release_id or "").encode()
-            m.tags["\xa9nam"] = self.tracktitle or ""
-            m.tags["\xa9day"] = str(self.releasedate)
-            m.tags["----:net.sunsetglow.rose:ORIGINALDATE"] = str(self.originaldate).encode()
-            m.tags["----:net.sunsetglow.rose:COMPOSITIONDATE"] = str(self.compositiondate).encode()
-            m.tags["\xa9alb"] = self.releasetitle or ""
-            m.tags["\xa9gen"] = _format_genre_tag(c, self.genre)
-            m.tags["----:net.sunsetglow.rose:SECONDARYGENRE"] = _format_genre_tag(c, self.secondarygenre).encode()
-            m.tags["----:net.sunsetglow.rose:DESCRIPTOR"] = ";".join(self.descriptor).encode()
-            m.tags["----:com.apple.iTunes:LABEL"] = ";".join(self.label).encode()
-            m.tags["----:com.apple.iTunes:CATALOGNUMBER"] = (self.catalognumber or "").encode()
-            m.tags["----:com.apple.iTunes:MEDIA"] = (self.media or "").encode()
-            m.tags["----:net.sunsetglow.rose:EDITION"] = (self.edition or "").encode()
-            m.tags["----:com.apple.iTunes:RELEASETYPE"] = self.releasetype.encode()
-            m.tags["aART"] = format_artist_string(self.releaseartists)
-            m.tags["\xa9ART"] = format_artist_string(self.trackartists)
+
+            def _write_text_tag(key: str, value: str | None) -> None:
+                if value:
+                    m.tags[key] = value
+                else:
+                    m.tags.pop(key, None)
+
+            def _write_freeform_tag(key: str, value: str | None) -> None:
+                if value:
+                    m.tags[key] = value.encode()
+                else:
+                    m.tags.pop(key, None)
+
+            _write_freeform_tag("----:net.sunsetglow.rose:ID", self.id)
+            _write_freeform_tag("----:net.sunsetglow.rose:RELEASEID", self.release_id)
+            _write_text_tag("\xa9nam", self.tracktitle)
+            _write_text_tag("\xa9day", str(self.releasedate))
+            _write_freeform_tag("----:net.sunsetglow.rose:ORIGINALDATE", str(self.originaldate))
+            _write_freeform_tag("----:net.sunsetglow.rose:COMPOSITIONDATE", str(self.compositiondate))
+            _write_text_tag("\xa9alb", self.releasetitle)
+            _write_text_tag("\xa9gen", _format_genre_tag(c, self.genre))
+            _write_freeform_tag("----:net.sunsetglow.rose:SECONDARYGENRE", _format_genre_tag(c, self.secondarygenre))
+            _write_freeform_tag("----:net.sunsetglow.rose:DESCRIPTOR", ";".join(self.descriptor))
+            _write_freeform_tag("----:com.apple.iTunes:LABEL", ";".join(self.label))
+            _write_freeform_tag("----:com.apple.iTunes:CATALOGNUMBER", self.catalognumber)
+            _write_freeform_tag("----:com.apple.iTunes:MEDIA", self.media)
+            _write_freeform_tag("----:net.sunsetglow.rose:EDITION", self.edition)
+            _write_freeform_tag("----:com.apple.iTunes:RELEASETYPE", self.releasetype)
+            _write_text_tag("aART", format_artist_string(self.releaseartists))
+            _write_text_tag("\xa9ART", format_artist_string(self.trackartists))
             # Wipe the alt. role artist tags, since we encode the full artist into the main tag.
             with contextlib.suppress(KeyError):
                 del m.tags["----:com.apple.iTunes:REMIXER"]
@@ -467,25 +480,33 @@ class AudioTags:
                 else:
                     m.tags = mutagen.oggopus.OggOpusVComment()
             assert not isinstance(m.tags, mutagen.flac.MetadataBlock)
-            m.tags["roseid"] = self.id or ""
-            m.tags["rosereleaseid"] = self.release_id or ""
-            m.tags["title"] = self.tracktitle or ""
-            m.tags["date"] = str(self.releasedate)
-            m.tags["originaldate"] = str(self.originaldate)
-            m.tags["compositiondate"] = str(self.compositiondate)
-            m.tags["tracknumber"] = self.tracknumber or ""
-            m.tags["discnumber"] = self.discnumber or ""
-            m.tags["album"] = self.releasetitle or ""
-            m.tags["genre"] = _format_genre_tag(c, self.genre)
-            m.tags["secondarygenre"] = _format_genre_tag(c, self.secondarygenre)
-            m.tags["descriptor"] = ";".join(self.descriptor)
-            m.tags["label"] = ";".join(self.label)
-            m.tags["catalognumber"] = self.catalognumber or ""
-            m.tags["media"] = self.media or ""
-            m.tags["edition"] = self.edition or ""
-            m.tags["releasetype"] = self.releasetype
-            m.tags["albumartist"] = format_artist_string(self.releaseartists)
-            m.tags["artist"] = format_artist_string(self.trackartists)
+
+            def _write_tag(key: str, value: str | None) -> None:
+                if value:
+                    m.tags[key] = value
+                else:
+                    with contextlib.suppress(KeyError):
+                        del m.tags[key]
+
+            _write_tag("roseid", self.id)
+            _write_tag("rosereleaseid", self.release_id)
+            _write_tag("title", self.tracktitle)
+            _write_tag("date", str(self.releasedate))
+            _write_tag("originaldate", str(self.originaldate))
+            _write_tag("compositiondate", str(self.compositiondate))
+            _write_tag("tracknumber", self.tracknumber)
+            _write_tag("discnumber", self.discnumber)
+            _write_tag("album", self.releasetitle)
+            _write_tag("genre", _format_genre_tag(c, self.genre))
+            _write_tag("secondarygenre", _format_genre_tag(c, self.secondarygenre))
+            _write_tag("descriptor", ";".join(self.descriptor))
+            _write_tag("label", ";".join(self.label))
+            _write_tag("catalognumber", self.catalognumber)
+            _write_tag("media", self.media)
+            _write_tag("edition", self.edition)
+            _write_tag("releasetype", self.releasetype)
+            _write_tag("albumartist", format_artist_string(self.releaseartists))
+            _write_tag("artist", format_artist_string(self.trackartists))
             # Wipe the alt. role artist tags, since we encode the full artist into the main tag.
             with contextlib.suppress(KeyError):
                 del m.tags["remixer"]
@@ -547,6 +568,10 @@ def _snapshot_tags(m: Any) -> Any:
     Capture the tags of an in-memory mutagen file as a value that compares equal to another
     snapshot only if the two would be saved as the same tags. Embedded images are left out: we never
     modify them when writing tags, and they are large.
+
+    Empty tags are left out too. We do not write them, but files that older versions flushed have
+    them, and stripping them is not worth rewriting those files for. They are stripped whenever the
+    file is rewritten for another change.
     """
     import mutagen.mp3
     import mutagen.mp4
@@ -554,11 +579,19 @@ def _snapshot_tags(m: Any) -> Any:
     if m.tags is None:
         return None
     if isinstance(m, mutagen.mp3.MP3):
+        # Mutagen does not save empty ID3 frames, so there are none to leave out.
         return sorted((k, repr(frame)) for k, frame in m.tags.items() if not k.startswith("APIC"))
     if isinstance(m, mutagen.mp4.MP4):
         # Mutagen reads every value as a list, but accepts single values on write.
-        return {k: v if isinstance(v, list) else [v] for k, v in m.tags.items() if k != "covr"}
-    return sorted((k, v) for k, v in m.tags if k.lower() != "metadata_block_picture")
+        snapshot = {}
+        for k, v in m.tags.items():
+            if k == "covr":
+                continue
+            values = [x for x in (v if isinstance(v, list) else [v]) if x not in ("", b"")]
+            if values:
+                snapshot[k] = values
+        return snapshot
+    return sorted((k, v) for k, v in m.tags if v and k.lower() != "metadata_block_picture")
 
 
 def _with_previous_total(number: str | None, previous: str | None) -> str | None:
