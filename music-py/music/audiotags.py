@@ -501,6 +501,12 @@ class AudioTags:
             _write_tag("secondarygenre", _format_genre_tag(c, self.secondarygenre))
             _write_tag("descriptor", ";".join(self.descriptor))
             _write_tag("label", ";".join(self.label))
+            if not self.label:
+                # We also read the label from these tags. Without a label tag to shadow them, they
+                # would bring a cleared label back.
+                for key in ["organization", "recordlabel"]:
+                    with contextlib.suppress(KeyError):
+                        del m.tags[key]
             _write_tag("catalognumber", self.catalognumber)
             _write_tag("media", self.media)
             _write_tag("edition", self.edition)
@@ -569,7 +575,7 @@ def _snapshot_tags(m: Any) -> Any:
     snapshot only if the two would be saved as the same tags. Embedded images are left out: we never
     modify them when writing tags, and they are large.
 
-    Empty tags are left out too. We do not write them, but files that older versions flushed have
+    Tags that only have empty values are left out too. We do not write them, but files that older versions flushed have
     them, and stripping them is not worth rewriting those files for. They are stripped whenever the
     file is rewritten for another change.
     """
@@ -585,13 +591,13 @@ def _snapshot_tags(m: Any) -> Any:
         # Mutagen reads every value as a list, but accepts single values on write.
         snapshot = {}
         for k, v in m.tags.items():
-            if k == "covr":
-                continue
-            values = [x for x in (v if isinstance(v, list) else [v]) if x not in ("", b"")]
-            if values:
+            values = v if isinstance(v, list) else [v]
+            if k != "covr" and any(values):
                 snapshot[k] = values
         return snapshot
-    return sorted((k, v) for k, v in m.tags if v and k.lower() != "metadata_block_picture")
+    # A tag with multiple values is only empty if all of its values are.
+    nonempty_keys = {k.lower() for k, v in m.tags if v}
+    return sorted((k, v) for k, v in m.tags if k.lower() in nonempty_keys and k.lower() != "metadata_block_picture")
 
 
 def _with_previous_total(number: str | None, previous: str | None) -> str | None:

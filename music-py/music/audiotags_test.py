@@ -195,6 +195,37 @@ def test_flush_empty_tags(
     assert read_audio_file_state(config, fpath).tags_canonical
 
 
+@pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
+def test_flush_cleared_label_with_alternate_label_tag(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that a cleared label does not come back from the other tags that we read the label from."""
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    # The test file stores its label in the organization tag.
+    assert "label" not in mutagen.File(fpath).tags  # type: ignore
+
+    af = AudioTags.from_file(fpath)
+    assert af.label == ["A Cool Label"]
+    af.label = []
+    af.flush(config)
+    assert AudioTags.from_file(fpath).label == []
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track2.m4a", "track4.vorbis.ogg", "track5.opus.ogg"])
+def test_flush_tag_with_empty_and_nonempty_values(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that an empty value next to a nonempty value of the same tag is not ignored."""
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    key = "\xa9nam" if filename.endswith(".m4a") else "title"
+    m = mutagen.File(fpath)  # type: ignore
+    m.tags[key] = ["", "Title"]
+    m.save()
+
+    af = AudioTags.from_file(fpath)
+    af.tracktitle = "Title"
+    af.flush(config)
+    assert mutagen.File(fpath).tags[key] == ["Title"]  # type: ignore
+
+
 def test_write_parent_genres(config: Config, isolated_dir: Path) -> None:
     config = replace(config, write_parent_genres=True)
 
