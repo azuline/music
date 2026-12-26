@@ -734,6 +734,41 @@ def test_reflush_releases_only_rewrites_noncanonical_tracks(config: Config) -> N
     assert (release_dir / "02.m4a").stat().st_mtime_ns == mtimes[release_dir / "02.m4a"]
 
 
+def test_reflush_releases_ignores_empty_and_missing_tags(config: Config) -> None:
+    release_dir = config.music_source_dir / TEST_RELEASE_1.name
+    shutil.copytree(TEST_RELEASE_1, release_dir)
+    update_cache(config)
+    reflush_releases(config)
+
+    # Make the tracks look like an older version flushed them: empty tags for the unset fields, and
+    # no tag for a field that did not exist yet.
+    for f in release_dir.glob("*.m4a"):
+        m = mutagen.File(f)  # type: ignore
+        m.tags["----:net.sunsetglow.rose:EDITION"] = b""
+        m.tags["----:com.apple.iTunes:CATALOGNUMBER"] = b""
+        m.tags.pop("----:com.apple.iTunes:MEDIA", None)
+        m.save()
+    update_cache(config)
+    contents = {f: f.read_bytes() for f in release_dir.glob("*.m4a")}
+    mtimes = {f: f.stat().st_mtime_ns for f in release_dir.glob("*.m4a")}
+
+    reflush_releases(config)
+    assert {f: f.read_bytes() for f in release_dir.glob("*.m4a")} == contents
+    assert {f: f.stat().st_mtime_ns for f in release_dir.glob("*.m4a")} == mtimes
+
+    # A track that is rewritten for another reason loses its empty tags.
+    m = mutagen.File(release_dir / "01.m4a")  # type: ignore
+    m.tags["\xa9ART"] = "BLACKPINK / JISOO"
+    m.save()
+    reflush_releases(config)
+    tags = mutagen.File(release_dir / "01.m4a").tags  # type: ignore
+    assert tags["\xa9ART"] == ["BLACKPINK;JISOO"]
+    assert "----:net.sunsetglow.rose:EDITION" not in tags
+    assert "----:com.apple.iTunes:CATALOGNUMBER" not in tags
+    assert "----:com.apple.iTunes:MEDIA" not in tags
+    assert (release_dir / "02.m4a").read_bytes() == contents[release_dir / "02.m4a"]
+
+
 def test_reflush_releases_enforces_max_len(config: Config) -> None:
     """Test that renamed directories and files respect max_filename_bytes."""
     config = dataclasses.replace(config, rename_source_files=True, max_filename_bytes=15)
