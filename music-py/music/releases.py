@@ -782,9 +782,9 @@ def run_actions_on_release(
 
 def reflush_releases(
     c: Config,
+    *,
     # Leave as None to reflush all releases.
     release_ids: list[str] | None = None,
-    *,
     # Leave as None to follow the `rename_source_files` configuration option.
     rename: bool | None = None,
     # Leave as None to follow the `extract_embedded_cover_arts` configuration option.
@@ -807,22 +807,22 @@ def reflush_releases(
         rename = c.rename_source_files
     if extract_covers is None:
         extract_covers = c.extract_embedded_cover_arts
-    releases = list_releases(c, release_ids)
     if release_ids is None:
         update_cache_for_releases(c)
         update_cache_evict_nonexistent_releases(c)
     else:
+        releases = list_releases(c, release_ids)
         missing = set(release_ids) - {r.id for r in releases}
         if missing:
             raise ReleaseDoesNotExistError(f"Release {', '.join(sorted(missing))} does not exist")
         update_cache_for_releases(c, [r.source_path for r in releases])
     releases = list_releases(c, release_ids)
 
-    noncanonical, with_embedded_art = list_reflushable_track_ids(c)
+    needing_tag_flush, with_embedded_art = list_reflushable_track_ids(c)
     reflushed_dirs: list[Path] = []
     for release, tracks in get_tracks_of_releases(c, releases):
         extract = extract_covers and any(t.id in with_embedded_art for t in tracks)
-        if not extract and not any(t.id in noncanonical for t in tracks):
+        if not extract and not any(t.id in needing_tag_flush for t in tracks):
             continue
         logtext = make_release_logtext(
             title=release.releasetitle,
@@ -831,48 +831,46 @@ def reflush_releases(
         )
         with lock(c, release_lock_name(release.id), timeout=900.0):
             # Fetch the tracks again now that we hold the lock. The flush itself reads the file and
-            # leaves it alone if it turned canonical in the meantime.
+            # leaves it alone if it no longer needs a flush.
             tracks = get_tracks_of_release(c, release)
             for track in tracks:
-                if track.id in noncanonical:
+                if track.id in needing_tag_flush:
                     AudioTags.from_file(track.source_path).flush(c)
             if extract:
                 _extract_release_cover_art(c, release, [t for t in tracks if t.id in with_embedded_art], logtext)
         reflushed_dirs.append(release.source_path)
         logger.info(f"Reflushed release {logtext}")
+    logger.info(f"Reflushed {len(reflushed_dirs)} of {len(releases)} releases: the others had nothing to reflush")
     if reflushed_dirs:
         update_cache_for_releases(c, reflushed_dirs)
-    logger.info(f"Reflushed {len(reflushed_dirs)} of {len(releases)} releases: the others were already canonical")
+        # Fetch the releases again: rewriting the tags may have normalized the values that the path
+        # templates are evaluated with.
+        releases = list_releases(c, [r.id for r in releases])
     if not rename:
         return
 
-    # Fetch the releases again: rewriting the tags may have normalized the values that the path
-    # templates are evaluated with.
     renamed_dirs: list[Path] = []
-    for release, tracks in get_tracks_of_releases(c, list_releases(c, [r.id for r in releases])):
-        _strip_artist_aliases_for_source_templates(release, tracks)
-        if _source_paths_match_templates(c, release, tracks):
+    for release, tracks in get_tracks_of_releases(c, releases):
+        # Check from the cached paths alone, without touching the disk, if there is nothing to rename.
+        _strip_artist_aliases(release, tracks)
+        if _wanted_release_dirname(c, release) == release.source_path.name and all(
+            _wanted_track_filename(c, t) == str(t.source_path).removeprefix(f"{release.source_path}/") for t in tracks
+        ):
             continue
         with lock(c, release_lock_name(release.id), timeout=900.0):
             tracks = get_tracks_of_release(c, release)
-            _strip_artist_aliases_for_source_templates(release, tracks)
+            _strip_artist_aliases(release, tracks)
             if _rename_release_source_files(c, release, tracks):
                 renamed_dirs.append(release.source_path)
     if renamed_dirs:
         update_cache_for_releases(c, renamed_dirs)
 
 
-def _strip_artist_aliases_for_source_templates(release: Release, tracks: list[Track]) -> None:
-    # The source path templates are evaluated without artist aliases.
-    _strip_artist_aliases(release.releaseartists)
-    for track in tracks:
-        _strip_artist_aliases(track.trackartists)
-        _strip_artist_aliases(track.release.releaseartists)
-
-
-def _strip_artist_aliases(mapping: ArtistMapping) -> None:
-    for _, artists in mapping.items():
-        artists[:] = [a for a in artists if not a.alias]
+def _strip_artist_aliases(release: Release, tracks: list[Track]) -> None:
+    """Remove the artist aliases in place: the source path templates are evaluated without them."""
+    for mapping in [release.releaseartists, *(m for t in tracks for m in (t.trackartists, t.release.releaseartists))]:
+        for _, artists in mapping.items():
+            artists[:] = [a for a in artists if not a.alias]
 
 
 def _wanted_release_dirname(c: Config, release: Release) -> str:
@@ -883,15 +881,6 @@ def _wanted_release_dirname(c: Config, release: Release) -> str:
 def _wanted_track_filename(c: Config, track: Track) -> str:
     wanted_filename = evaluate_track_template(c.path_templates.source.track, track)
     return sanitize_filename(c, wanted_filename, True, sanitize_diacritics=True)
-
-
-def _source_paths_match_templates(c: Config, release: Release, tracks: list[Track]) -> bool:
-    """Check from the cached paths alone, without touching the disk, if a rename has nothing to do."""
-    if _wanted_release_dirname(c, release) != release.source_path.name:
-        return False
-    return all(
-        _wanted_track_filename(c, t) == str(t.source_path).removeprefix(f"{release.source_path}/") for t in tracks
-    )
 
 
 def _rename_release_source_files(c: Config, release: Release, tracks: list[Track]) -> bool:

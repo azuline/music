@@ -850,17 +850,21 @@ class MusicLogicalCore:
         # Artists, Genres, Descriptors, and Labels
         if entity := self._get_tag_entity(p):
             tag, name = entity
-            if not self._tag_entity_exists(tag, name):
+            if tag == "artist":
+                exists = artist_exists(self.config, name) and self.can_show.artist(name)
+            elif tag == "genre":
+                exists = genre_exists(self.config, name) and self.can_show.genre(name)
+            elif tag == "descriptor":
+                exists = descriptor_exists(self.config, name) and self.can_show.descriptor(name)
+            else:
+                exists = label_exists(self.config, name) and self.can_show.label(name)
+            if not exists:
                 raise llfuse.FUSEError(errno.ENOENT)
             # Test the entity against the view's matcher for its own directory and its `!All Tracks`
             # directory. Releases resolve through the name stores, which only contain names that were
             # listed in this view.
             is_entity_dir = not p.file and (p.release is None or p.release == ALL_TRACKS)
-            release_ids = self._matching_release_ids(p.view) if is_entity_dir else None
-            if release_ids is not None and not any(
-                r.id in release_ids
-                for r in find_releases_matching_rule(self.config, self._release_matcher_for_tag_entity(tag, name))
-            ):
+            if is_entity_dir and p.view.matcher and not self._list_tag_entity_releases(p.view, tag, name):
                 raise llfuse.FUSEError(errno.ENOENT)
 
         # Tracks that are listed outside of their release.
@@ -875,34 +879,25 @@ class MusicLogicalCore:
 
     def _get_tag_entity(self, p: VirtualPath) -> tuple[TagEntity, str] | None:
         """Get the kind and unsanitized name of the artist, genre, descriptor, or label that a path is in."""
-        if p.artist:
-            return "artist", self.sanitizer.unsanitize("artist", p.artist, p.entity_parent)
-        if p.genre:
-            return "genre", self.sanitizer.unsanitize("genre", p.genre, p.entity_parent)
-        if p.descriptor:
-            return "descriptor", self.sanitizer.unsanitize("descriptor", p.descriptor, p.entity_parent)
-        if p.label:
-            return "label", self.sanitizer.unsanitize("label", p.label, p.entity_parent)
+        entities: list[tuple[TagEntity, str | None]] = [
+            ("artist", p.artist),
+            ("genre", p.genre),
+            ("descriptor", p.descriptor),
+            ("label", p.label),
+        ]
+        for tag, sanitized in entities:
+            if sanitized:
+                return tag, self.sanitizer.unsanitize(tag, sanitized, p.entity_parent)
         return None
 
-    def _tag_entity_exists(self, tag: TagEntity, name: str) -> bool:
-        if tag == "artist":
-            return artist_exists(self.config, name) and self.can_show.artist(name)
-        if tag == "genre":
-            return genre_exists(self.config, name) and self.can_show.genre(name)
-        if tag == "descriptor":
-            return descriptor_exists(self.config, name) and self.can_show.descriptor(name)
-        return label_exists(self.config, name) and self.can_show.label(name)
-
-    @staticmethod
-    def _release_matcher_for_tag_entity(tag: TagEntity, name: str) -> Matcher:
-        return Matcher(["releaseartist" if tag == "artist" else tag], Pattern(name, strict=True))
-
-    def _matching_release_ids(self, view: VirtualViewConfig) -> set[str] | None:
-        """The releases with a track that matches the view's matcher, or None if there is no matcher."""
+    def _list_tag_entity_releases(self, view: VirtualViewConfig, tag: TagEntity, name: str) -> list[Release]:
+        """List the releases of an artist, genre, descriptor, or label that the view's matcher selects."""
+        matcher = Matcher(["releaseartist" if tag == "artist" else tag], Pattern(name, strict=True))
+        releases = find_releases_matching_rule(self.config, matcher)
         if view.matcher is None:
-            return None
-        return {r.id for r in find_releases_with_matching_track(self.config, view.matcher)}
+            return releases
+        release_ids = {r.id for r in find_releases_with_matching_track(self.config, view.matcher)}
+        return [r for r in releases if r.id in release_ids]
 
     def _without_loose_tracks(self, view: VirtualViewConfig, releases: list[Release]) -> list[Release]:
         """
@@ -990,9 +985,7 @@ class MusicLogicalCore:
             releases = get_collage_releases(self.config, p.collage)
         else:
             if entity := self._get_tag_entity(p):
-                releases = find_releases_matching_rule(self.config, self._release_matcher_for_tag_entity(*entity))
-                if (release_ids := self._matching_release_ids(p.view)) is not None:
-                    releases = [r for r in releases if r.id in release_ids]
+                releases = self._list_tag_entity_releases(p.view, *entity)
             elif p.view.matcher:
                 releases = find_releases_with_matching_track(self.config, p.view.matcher)
             else:

@@ -507,9 +507,9 @@ class AudioFileState:
     """What the read cache remembers about an audio file so that a reflush can skip it."""
 
     tags: AudioTags
-    # Whether the file already stores its tags in the canonical format, meaning that flushing them
-    # back unmodified would not change the file.
-    tags_canonical: bool
+    # Whether flushing the tags back unmodified would change the file, meaning that the file does not
+    # yet store its tags in the canonical format.
+    needs_tag_flush: bool
     has_embedded_art: bool
 
 
@@ -523,18 +523,18 @@ def read_audio_file_state(c: Config, p: Path) -> AudioFileState:
     try:
         # Replay on a copy, as writing may normalize the fields of the tags.
         dataclasses.replace(tags)._write_to_mutagen(c, m)
-        tags_canonical = _snapshot_tags(m) == before
+        needs_tag_flush = _snapshot_tags(m) != before
     except UnsupportedTagValueTypeError:
         # The flush would fail. Leave the track reflushable so that the reflush reports the error.
-        tags_canonical = False
-    return AudioFileState(tags=tags, tags_canonical=tags_canonical, has_embedded_art=has_embedded_art)
+        needs_tag_flush = True
+    return AudioFileState(tags=tags, needs_tag_flush=needs_tag_flush, has_embedded_art=has_embedded_art)
 
 
 @no_type_check
 def _open_audio_file(p: Path, *, check_extension: bool = True) -> Any:
     import mutagen
 
-    if check_extension and not any(p.suffix.lower() == ext for ext in SUPPORTED_AUDIO_EXTENSIONS):
+    if check_extension and p.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS:
         raise UnsupportedFiletypeError(f"{p.suffix} not a supported filetype")
     try:
         return mutagen.File(p)
@@ -572,10 +572,6 @@ def _with_previous_total(number: str | None, previous: str | None) -> str | None
 _FRONT_COVER_PICTURE_TYPE = 3
 
 
-def _sort_front_cover_first(pictures: list[tuple[int, bytes]]) -> list[bytes]:
-    return [data for _, data in sorted(pictures, key=lambda x: x[0] != _FRONT_COVER_PICTURE_TYPE)]
-
-
 def read_embedded_arts(p: Path) -> list[bytes]:
     """
     Read the images embedded in an audio file. The front cover is returned first if the file marks
@@ -592,22 +588,21 @@ def _embedded_arts(m: Any, p: Path) -> list[bytes]:
     import mutagen.oggopus
     import mutagen.oggvorbis
 
+    if isinstance(m, mutagen.mp4.MP4):
+        return [bytes(x) for x in (m.tags or {}).get("covr", [])]
     if isinstance(m, mutagen.mp3.MP3):
-        if m.tags is None:
-            return []
-        return _sort_front_cover_first([(f.type, f.data) for f in m.tags.getall("APIC")])
-    if isinstance(m, mutagen.flac.FLAC):
-        return _sort_front_cover_first([(pic.type, pic.data) for pic in m.pictures])
-    if isinstance(m, mutagen.oggvorbis.OggVorbis | mutagen.oggopus.OggOpus):
+        pictures = m.tags.getall("APIC") if m.tags is not None else []
+    elif isinstance(m, mutagen.flac.FLAC):
+        pictures = m.pictures
+    elif isinstance(m, mutagen.oggvorbis.OggVorbis | mutagen.oggopus.OggOpus):
         pictures = []
         for encoded in (m.tags or {}).get("metadata_block_picture", []):
             with contextlib.suppress(Exception):
-                pic = mutagen.flac.Picture(base64.b64decode(encoded))
-                pictures.append((pic.type, pic.data))
-        return _sort_front_cover_first(pictures)
-    if isinstance(m, mutagen.mp4.MP4):
-        return [bytes(x) for x in (m.tags or {}).get("covr", [])]
-    raise UnsupportedFiletypeError(f"{p} is not a supported audio file")
+                pictures.append(mutagen.flac.Picture(base64.b64decode(encoded)))
+    else:
+        raise UnsupportedFiletypeError(f"{p} is not a supported audio file")
+    # The sort is stable, so the other images keep their on-disk order.
+    return [pic.data for pic in sorted(pictures, key=lambda pic: pic.type != _FRONT_COVER_PICTURE_TYPE)]
 
 
 @no_type_check
