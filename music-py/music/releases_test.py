@@ -713,6 +713,27 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
     ]
 
 
+def test_reflush_releases_only_rewrites_noncanonical_tracks(config: Config) -> None:
+    release_dir = config.music_source_dir / TEST_RELEASE_1.name
+    shutil.copytree(TEST_RELEASE_1, release_dir)
+    update_cache(config)
+    reflush_releases(config)
+
+    # Tracks that are already in the canonical format are not rewritten.
+    mtimes = {f: f.stat().st_mtime_ns for f in release_dir.glob("*.m4a")}
+    reflush_releases(config)
+    assert {f: f.stat().st_mtime_ns for f in release_dir.glob("*.m4a")} == mtimes
+
+    # A track that another tool wrote in a different format is rewritten, even though the cache has
+    # not been updated since. The other track is still left alone.
+    m = mutagen.File(release_dir / "01.m4a")  # type: ignore
+    m.tags["\xa9ART"] = "BLACKPINK / JISOO"
+    m.save()
+    reflush_releases(config)
+    assert mutagen.File(release_dir / "01.m4a").tags["\xa9ART"] == ["BLACKPINK;JISOO"]  # type: ignore
+    assert (release_dir / "02.m4a").stat().st_mtime_ns == mtimes[release_dir / "02.m4a"]
+
+
 def test_reflush_releases_enforces_max_len(config: Config) -> None:
     """Test that renamed directories and files respect max_filename_bytes."""
     config = dataclasses.replace(config, rename_source_files=True, max_filename_bytes=15)

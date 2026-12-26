@@ -86,6 +86,12 @@ CREATE TABLE tracks (
     tracktotal INTEGER NOT NULL,
     discnumber TEXT NOT NULL,
     duration_seconds INTEGER NOT NULL,
+    -- Whether the file already stores its tags in the canonical format. A reflush only rewrites
+    -- the tags of the tracks where this is false.
+    tags_canonical BOOLEAN NOT NULL,
+    -- Whether the file has an embedded image. A reflush only looks for embedded cover arts to
+    -- extract in the tracks where this is true.
+    has_embedded_art BOOLEAN NOT NULL,
     -- A sha256 of the release object, which can be used as a performant cache
     -- key.
     metahash TEXT NOT NULL UNIQUE
@@ -288,6 +294,8 @@ CREATE VIEW tracks_view AS
       , t.tracktotal
       , t.discnumber
       , t.duration_seconds
+      , t.tags_canonical
+      , t.has_embedded_art
       , t.metahash
       , COALESCE(a.names, '') AS trackartist_names
       , COALESCE(a.roles, '') AS trackartist_roles
