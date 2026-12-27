@@ -71,8 +71,8 @@ files, and the cache, which a stub cannot reproduce.
    in `music-py`. The CLI, VFS, and watcher tests are brief walkthroughs that spot-check that the
    frontend reaches the library.
 6. **Build state through the shared fixtures.** `config` gives an isolated source directory, cache,
-   and mount point. `source_dir` copies `testdata/` in and runs a real cache update; use it for
-   anything that writes. `seeded_cache` inserts a fixed set of rows for read-path tests.
+   and mount point. `source_dir` gives a copy of `testdata/` and of a real cache update over it (run
+   once per test process); use it for anything that writes. `seeded_cache` inserts a fixed set of rows for read-path tests.
    `static_cache` is the same with fixed paths for snapshots. Add a case to `testdata/` or the seed
    before writing a one-off fixture.
 7. **Prefer fewer, denser tests.** One test may walk a whole workflow with a comment per step, as
