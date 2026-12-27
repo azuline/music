@@ -1097,6 +1097,9 @@ def test_rules_compositiondate_range(config: Config, source_dir: Path) -> None:
     run("releasetitle:Blackpink", ["originaldate/replace:1804-1808", "compositiondate/replace:1804-1808"])
     assert compositiondates("Test Release 1") == [span, span]
     assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").originaldate is None
+    run("releasetitle:Blackpink", ["originaldate/replace:1804-03-01//1808", "releasedate/replace:1804-03-01//1808"])
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").originaldate is None
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").releasedate is None
 
     # A delete action clears the range.
     run("compositiondate:^1804-1808$", ["compositiondate/delete"])

@@ -370,6 +370,9 @@ def _parse_date_tag(tag: Tag, value: str | None) -> MusicDate | MusicDateRange |
     # release has a single date.
     if tag == "compositiondate":
         return MusicDateRange.parse(value)
+    # A date parses leniently and ignores what trails it, which would take the start of a range.
+    if isinstance(MusicDateRange.parse(value), MusicDateRange):
+        return None
     return MusicDate.parse(value)
 
 
