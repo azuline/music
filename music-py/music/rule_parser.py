@@ -586,18 +586,20 @@ class _MatcherExpressionParser:
         if token := self._peek():
             # The only token that ends an expression without being consumed is a closing parenthesis.
             raise self._error(token.start, "Unmatched closing parenthesis: no opening parenthesis found.")
-        # Whitespace used to be part of the pattern. Do not silently broaden a matcher like
-        # `tracktitle: ` into `tracktitle:`, which matches everything, by dropping it. Any other
-        # trailing whitespace is ignored, so that a multiline rule can end with a newline.
+        # Whitespace used to be part of the pattern. Do not silently change a matcher like
+        # `tracktitle:^Intro ` into `tracktitle:^Intro` by dropping it. Whitespace after a closing
+        # quote is unambiguous, and trailing newlines are ignored so that a multiline rule can end
+        # with one.
         end = len(self.raw.rstrip())
-        if end != len(self.raw) and self.tokens[-1].kind == "matcher":
-            last = list_matchers(matcher)[-1].pattern
-            if last.needle == "" and not (last.strict_start and last.strict_end):
-                raise self._error(
-                    end,
-                    "Trailing whitespace found after an empty pattern. If it is part of the pattern, wrap the "
-                    "matcher in quotes. Otherwise, remove it.",
-                )
+        if (
+            end != len(self.raw.rstrip("\r\n"))
+            and self.tokens[-1].kind == "matcher"
+            and self.raw[end - 1] not in MATCHER_QUOTES
+        ):
+            raise self._error(
+                end,
+                "Trailing whitespace found. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.",
+            )
         return matcher
 
     def _parse_or(self) -> MatcherExpression:
