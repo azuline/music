@@ -132,8 +132,12 @@ def test_compositiondate_range(config: Config) -> None:
         {% if compositiondate %}
         [{{ compositiondate }}]
         {{ compositiondate.year }}
+        {% if compositiondate.end %}
         {{ compositiondate.start }} to {{ compositiondate.end }}
         ({{ compositiondate.start.year }}-{{ compositiondate.end.year }})
+        {% else %}
+        (single)
+        {% endif %}
         {% else %}
         Unknown
         {% endif %}
@@ -142,8 +146,8 @@ def test_compositiondate_range(config: Config) -> None:
     )
     _, _, (debussy, track) = get_sample_music(config)
 
-    # A date is a range that starts and ends on itself.
-    assert evaluate_release_template(template, debussy) == "[1907] 1907 1907 to 1907 (1907-1907) Images"
+    # Only a range has a start and an end.
+    assert evaluate_release_template(template, debussy) == "[1907] 1907 (single) Images"
 
     release = deepcopy(debussy)
     release.compositiondate = MusicDateRange(MusicDate(1905), MusicDate(1912))

@@ -612,8 +612,6 @@ def test_parse_date_range(
 
 
 def test_date_range_parts() -> None:
-    date = MusicDate(1804, 3, 1)
-    assert (date.start, date.end) == (date, date)
     span = MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808))
     assert (span.year, span.month, span.day) == (1804, 3, 1)
     assert (span.end.year, span.end.month, span.end.day) == (1808, None, None)

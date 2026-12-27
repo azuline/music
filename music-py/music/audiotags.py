@@ -107,16 +107,6 @@ class MusicDate:
             return MusicDate(year=int(m[1]), month=int(m[2]), day=int(m[3]))
         return None
 
-    # A date is a range of a single date. These let a path template treat a tag that can hold either
-    # one uniformly.
-    @property
-    def start(self) -> MusicDate:
-        return self
-
-    @property
-    def end(self) -> MusicDate:
-        return self
-
     def __str__(self) -> str:
         if self.month is None and self.day is None:
             return f"{self.year:04}"

@@ -231,9 +231,13 @@ always renders only the year.
 
 `compositiondate` can be a range, which renders as `YYYY-YYYY` (e.g. `1804-1808`), or as the two
 dates separated by a slash if either is a full date. Its `start` and `end` are the two dates of the
-range, and its `year`, `month`, and `day` are those of the start. On a single date, `start` and `end`
-are both that date, so `{{ compositiondate.start.year }}` and `{{ compositiondate.end.year }}` work
-for either.
+range, and its `year`, `month`, and `day` are those of the start, so `{{ compositiondate.year }}`
+works for both a date and a range. A single date has no `start` and `end`; test for one to tell the
+two apart:
+
+```jinja2
+{% if compositiondate.end %}{{ compositiondate.start.year }} to {{ compositiondate.end.year }}{% else %}{{ compositiondate.year }}{% endif %}
+```
 
 > [!NOTE]
 > The template variables are named differently from the JSON keys printed by the `print` commands.
