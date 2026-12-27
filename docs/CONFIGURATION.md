@@ -192,7 +192,7 @@ default.release = """
 {% if releasetype == "single" %}- {{ releasetype | releasetypefmt }}{% endif %}
 """
 default.track = """
-{% if disctotal > 1 %}{{ discnumber.rjust(2, '0') }}-{% endif %}{{ tracknumber.rjust(2, '0') }}.
+{% if disctotal > 1 %}{{ discnumber | rjust(2, '0') }}-{% endif %}{{ tracknumber | rjust(2, '0') }}.
 {{ tracktitle }}
 {% if trackartists.guest %}(feat. {{ trackartists.guest | artistsarrayfmt }}){% endif %}
 """

@@ -15,7 +15,7 @@ from functools import cached_property
 from typing import Any
 
 from music.audiotags import MusicDate
-from music.common import Artist, ArtistMapping, MusicExpectedError
+from music.common import Artist, ArtistMapping, MusicExpectedError, ported, ported_as
 
 if typing.TYPE_CHECKING:
     import jinja2
@@ -96,6 +96,11 @@ def lastname(x: str) -> str:
         return x
 
 
+def rjust(x: object, width: int, fillchar: str = " ") -> str:
+    """Right-justify a value by padding it on the left up to width."""
+    return str(x).rjust(width, fillchar)
+
+
 # Global variable cache for a lazy initialization. We lazily initialize the Jinja environment to
 # improve the CLI startup time.
 __environment: jinja2.Environment | None = None
@@ -115,15 +120,21 @@ def get_environment() -> jinja2.Environment:
     __environment.filters["releasetypefmt"] = releasetypefmt
     __environment.filters["sortorder"] = sortorder
     __environment.filters["lastname"] = lastname
+    __environment.filters["rjust"] = rjust
     return __environment
 
 
+@ported
 class InvalidPathTemplateError(MusicExpectedError):
     def __init__(self, message: str, key: str):
         super().__init__(message)
         self.key = key
 
+    def __reduce__(self) -> tuple[type[InvalidPathTemplateError], tuple[str, str]]:
+        return type(self), (str(self), self.key)
 
+
+@ported
 @dataclasses.dataclass
 class PathTemplate:
     """
@@ -155,6 +166,7 @@ class PathTemplateTriad:
     track: PathTemplate
     all_tracks: PathTemplate
 
+    @ported_as("path_template_triad_parse")
     def parse(self) -> None:
         """
         Attempt to parse the templates into Jinja templates (which will be cached on the cached
@@ -181,7 +193,7 @@ DEFAULT_RELEASE_TEMPLATE = PathTemplate(
 
 DEFAULT_TRACK_TEMPLATE = PathTemplate(
     """
-{% if disctotal > 1 %}{{ discnumber.rjust(2, '0') }}-{% endif %}{{ tracknumber.rjust(2, '0') }}.
+{% if disctotal > 1 %}{{ discnumber | rjust(2, '0') }}-{% endif %}{{ tracknumber | rjust(2, '0') }}.
 {{ tracktitle }}
 {% if trackartists.guest %}(feat. {{ trackartists.guest | artistsarrayfmt }}){% endif %}
 """
@@ -260,6 +272,7 @@ class PathTemplateConfig:
             ),
         )
 
+    @ported_as("path_template_config_parse")
     def parse(self) -> None:
         """
         Attempt to parse all the templates into Jinja templates (which will be cached on the
@@ -267,76 +280,17 @@ class PathTemplateConfig:
         """
         import jinja2
 
-        key = ""
-        try:
-            key = "source.release"
-            _ = self.source.release.compiled
-            key = "source.track"
-            _ = self.source.track.compiled
-            key = "source.all_tracks"
-            _ = self.source.all_tracks.compiled
-            key = "releases.release"
-            _ = self.releases.release.compiled
-            key = "releases.track"
-            _ = self.releases.track.compiled
-            key = "releases.all_tracks"
-            _ = self.releases.all_tracks.compiled
-            key = "releases_new.release"
-            _ = self.releases_new.release.compiled
-            key = "releases_new.track"
-            _ = self.releases_new.track.compiled
-            key = "releases_new.all_tracks"
-            _ = self.releases_new.all_tracks.compiled
-            key = "releases_added_on.release"
-            _ = self.releases_added_on.release.compiled
-            key = "releases_added_on.track"
-            _ = self.releases_added_on.track.compiled
-            key = "releases_added_on.all_tracks"
-            _ = self.releases_added_on.all_tracks.compiled
-            key = "releases_released_on.release"
-            _ = self.releases_released_on.release.compiled
-            key = "releases_released_on.track"
-            _ = self.releases_released_on.track.compiled
-            key = "releases_released_on.all_tracks"
-            _ = self.releases_released_on.all_tracks.compiled
-            key = "artists.release"
-            _ = self.artists.release.compiled
-            key = "artists.track"
-            _ = self.artists.track.compiled
-            key = "artists.all_tracks"
-            _ = self.artists.all_tracks.compiled
-            key = "genres.release"
-            _ = self.genres.release.compiled
-            key = "genres.track"
-            _ = self.genres.track.compiled
-            key = "genres.all_tracks"
-            _ = self.genres.all_tracks.compiled
-            key = "descriptors.release"
-            _ = self.descriptors.release.compiled
-            key = "descriptors.track"
-            _ = self.descriptors.track.compiled
-            key = "descriptors.all_tracks"
-            _ = self.descriptors.all_tracks.compiled
-            key = "labels.release"
-            _ = self.labels.release.compiled
-            key = "labels.track"
-            _ = self.labels.track.compiled
-            key = "loose_tracks.release"
-            _ = self.loose_tracks.release.compiled
-            key = "loose_tracks.track"
-            _ = self.loose_tracks.track.compiled
-            key = "labels.all_tracks"
-            _ = self.labels.all_tracks.compiled
-            key = "collages.release"
-            _ = self.collages.release.compiled
-            key = "collages.track"
-            _ = self.collages.track.compiled
-            key = "collages.all_tracks"
-            _ = self.collages.all_tracks.compiled
-            key = "playlists"
-            _ = self.playlists.compiled
-        except jinja2.exceptions.TemplateSyntaxError as e:
-            raise InvalidPathTemplateError(f"Failed to compile template: {e}", key=key) from e
+        for field in dataclasses.fields(self):
+            value = getattr(self, field.name)
+            if isinstance(value, PathTemplateTriad):
+                templates = [(f"{field.name}.{k}", getattr(value, k)) for k in ["release", "track", "all_tracks"]]
+            else:
+                templates = [(field.name, value)]
+            for key, template in templates:
+                try:
+                    _ = template.compiled
+                except jinja2.exceptions.TemplateSyntaxError as e:
+                    raise InvalidPathTemplateError(f"Failed to compile template: {e}", key=key) from e
 
 
 @dataclasses.dataclass
@@ -349,15 +303,17 @@ class PathContext:
     playlist: str | None
 
 
+@ported
 def evaluate_release_template(
     template: PathTemplate,
     release: Release,
     context: PathContext | None = None,
     position: str | None = None,
 ) -> str:
-    return _collapse_spacing(template.compiled.render(context=context, **_calc_release_variables(release, position)))
+    return _collapse_spacing(_render(template, context=context, **_calc_release_variables(release, position)))
 
 
+@ported
 def evaluate_track_template(
     template: PathTemplate,
     track: Track,
@@ -365,9 +321,18 @@ def evaluate_track_template(
     position: str | None = None,
 ) -> str:
     return (
-        _collapse_spacing(template.compiled.render(context=context, **_calc_track_variables(track, position)))
+        _collapse_spacing(_render(template, context=context, **_calc_track_variables(track, position)))
         + track.source_path.suffix
     )
+
+
+def _render(template: PathTemplate, **variables: Any) -> str:
+    import jinja2
+
+    try:
+        return template.compiled.render(**variables)
+    except (jinja2.TemplateError, ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as e:
+        raise InvalidPathTemplateError(f"Failed to render template: {e}", key="") from e
 
 
 def _calc_release_variables(release: Release, position: str | None) -> dict[str, Any]:
@@ -436,6 +401,7 @@ def _collapse_spacing(x: str) -> str:
     return COLLAPSE_SPACING_REGEX.sub(" ", x).strip()
 
 
+@ported
 def get_sample_music(
     c: Config,
 ) -> tuple[tuple[Release, Track], tuple[Release, Track], tuple[Release, Track]]:

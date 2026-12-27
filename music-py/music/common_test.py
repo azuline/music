@@ -94,3 +94,92 @@ def test_rust_extension_version() -> None:
     from music import _rust
 
     assert _rust.VERSION == VERSION
+
+
+# Prints everything that is observable of the leaf types that are ported to Rust. Run under each
+# implementation by test_implementations_agree.
+DIFFERENTIAL_SCRIPT = r"""
+import copy, hashlib, json, pickle
+import music
+from music import audiotags, collages, common, config, genre_hierarchy, playlists, releases, rule_parser, rules
+from music import templates, tracks
+from music.audiotags import MusicDate, MusicDateRange
+
+print("# Errors")
+for module in [audiotags, collages, common, config, playlists, releases, rule_parser, rules, templates, tracks]:
+    for name, cls in sorted(vars(module).items()):
+        if not (isinstance(cls, type) and issubclass(cls, common.MusicError) and cls.__module__ == module.__name__):
+            continue
+        if name == "RuleSyntaxError":
+            # Constructed by the rule parser, which is not ported.
+            print(cls.__module__, cls.__qualname__, [f"{b.__module__}.{b.__qualname__}" for b in cls.__mro__])
+            continue
+        args = ("message", "key") if name == "InvalidPathTemplateError" else ("message",)
+        e = cls(*args)
+        unpickled = pickle.loads(pickle.dumps(e))
+        print(
+            cls.__module__, cls.__qualname__, [f"{b.__module__}.{b.__qualname__}" for b in cls.__mro__],
+            str(e), type(unpickled) is cls, str(unpickled), getattr(music, name, None) is cls,
+        )
+        try:
+            raise e
+        except common.MusicError as caught:
+            assert caught is e
+
+print("# MusicDate.parse")
+for x in [
+    "2021", " 2021\n", "+2021", "2_021", "90", "-5", "２０２１", "2021-07-08", "2021-07-08T12:34:56Z",
+    "2021-00-00", "2021-13-99", "", " ", "hello", "2021-07", "2021-7-8", " 2021-07-08", "2021.5", None,
+    "0", "0000", "12345", "2021-07-08 ", "2021-07-0a", "٢٠٢١",
+]:
+    d = MusicDate.parse(x)
+    print(repr(x), repr(d), str(d))
+
+print("# MusicDateRange.parse")
+for x in [
+    "1907", "1907-05-06", "1905-1912", "1905–1912", " 1905 - 1912 ", "1905/1912", "1905-10-01/1912-03-04",
+    "1905-10-01 / 1912", "1905/1905-03-04", "1905-1905", "1905-10-01/1905-10-01", "1912-1905", "1905-03-04/1905",
+    "1905-", "-1912", "1905/", "/1912", "1905/hello", "1905/1908/1912", "190-1912", "1905-10-01-1912-03-04", "",
+    None,
+]:
+    d = MusicDateRange.parse(x)
+    print(repr(x), repr(d), str(d))
+
+print("# Date values")
+dates = [
+    MusicDate(2021), MusicDate(2021, 7), MusicDate(2021, None, 8), MusicDate(2021, 7, 8), MusicDate(2021, 0, 0),
+    MusicDate(90), MusicDate(12345), MusicDate(year=1, month=2, day=3),
+    MusicDateRange(MusicDate(1905), MusicDate(1912)),
+    MusicDateRange(start=MusicDate(1905, 10, 1), end=MusicDate(1912, 3, 4)),
+]
+for d in dates:
+    print(
+        repr(d), str(d), d.year, d.month, d.day,
+        pickle.loads(pickle.dumps(d)) == d, copy.copy(d) == d, copy.deepcopy(d) == d, hash(d) == hash(copy.copy(d)),
+        [d == other for other in dates],
+    )
+print(len(set(dates + dates)), {MusicDate(2021): 1}[MusicDate(2021)])
+print(MusicDate(2021) == 2021, MusicDate(2021) != MusicDate(2021, 1), MusicDate(2021) == "2021")
+r = MusicDateRange(MusicDate(1905, 10, 1), MusicDate(1912))
+print(r.start, r.end, r.start == MusicDate(1905, 10, 1), r == r.start)
+
+print("# Genres")
+for name in ["TRANSITIVE_PARENT_GENRES", "TRANSITIVE_CHILD_GENRES", "IMMEDIATE_CHILD_GENRES"]:
+    table = getattr(genre_hierarchy, name)
+    print(name, len(table), hashlib.sha256(json.dumps(table, sort_keys=True).encode()).hexdigest())
+print(genre_hierarchy.TRANSITIVE_PARENT_GENRES["K-Pop"], genre_hierarchy.IMMEDIATE_CHILD_GENRES["Dance-Pop"])
+"""
+
+
+def test_implementations_agree() -> None:
+    """The errors, dates, and genres of the Rust library are indistinguishable from those of Python."""
+
+    def run(music_impl: str) -> str:
+        env = {**os.environ, "MUSIC_IMPL": music_impl, "PYTHONHASHSEED": "0"}
+        proc = subprocess.run([sys.executable, "-c", DIFFERENTIAL_SCRIPT], env=env, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout
+
+    rust = run("rust").splitlines()
+    assert len(rust) > 80
+    assert rust == run("python").splitlines()

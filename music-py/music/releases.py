@@ -43,6 +43,7 @@ from music.common import (
     ArtistMapping,
     MusicError,
     MusicExpectedError,
+    ported,
     sanitize_dirname,
     sanitize_filename,
     uniq,
@@ -71,26 +72,32 @@ from music.tracks import expand_case_insensitive_matcher, find_tracks_matching_r
 logger = logging.getLogger(__name__)
 
 
+@ported
 class InvalidCoverArtFileError(MusicExpectedError):
     pass
 
 
+@ported
 class ReleaseDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 class ReleaseEditFailedError(MusicExpectedError):
     pass
 
 
+@ported
 class InvalidReleaseEditResumeFileError(MusicExpectedError):
     pass
 
 
+@ported
 class UnknownArtistRoleError(MusicExpectedError):
     pass
 
 
+@ported
 class InvalidRatingValueError(MusicExpectedError):
     pass
 

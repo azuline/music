@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 
 import appdirs
 
-from music.common import ILLEGAL_FS_CHARS_REGEX, MusicExpectedError, normalize_unicode
+from music.common import ILLEGAL_FS_CHARS_REGEX, MusicExpectedError, normalize_unicode, ported, ported_as
 from music.rule_parser import Matcher, MatcherExpression, Pattern, Rule, RuleSyntaxError
 from music.templates import (
     DEFAULT_TEMPLATE_PAIR,
@@ -40,18 +40,22 @@ XDG_CACHE_MUSIC.mkdir(parents=True, exist_ok=True)
 logger = logging.getLogger(__name__)
 
 
+@ported
 class ConfigNotFoundError(MusicExpectedError):
     pass
 
 
+@ported
 class ConfigDecodeError(MusicExpectedError):
     pass
 
 
+@ported
 class MissingConfigKeyError(MusicExpectedError):
     pass
 
 
+@ported
 class InvalidConfigValueError(MusicExpectedError, ValueError):
     pass
 
@@ -390,6 +394,7 @@ class Config:
     vfs: VirtualFSConfig
 
     @classmethod
+    @ported_as("config_parse")
     def parse(cls, config_path_override: Path | None = None) -> Config:
         # As we parse, delete consumed values from the data dictionary. If any are left over at the
         # end of the config, warn that unknown config keys were found.

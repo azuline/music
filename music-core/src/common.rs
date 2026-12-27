@@ -2,7 +2,11 @@
 //! _typically_ a bad idea, we have few enough things in it that it's OK for now.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::hash::Hash;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -18,6 +22,196 @@ pub fn normalize_unicode(x: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(x.nfc().collect())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Artist {
+    pub name: String,
+    pub alias: bool,
+}
+
+impl Artist {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            alias: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ArtistMapping {
+    pub main: Vec<Artist>,
+    pub guest: Vec<Artist>,
+    pub remixer: Vec<Artist>,
+    pub producer: Vec<Artist>,
+    pub composer: Vec<Artist>,
+    pub conductor: Vec<Artist>,
+    pub djmixer: Vec<Artist>,
+}
+
+impl ArtistMapping {
+    /// The artists of every role, without duplicates.
+    pub fn all(&self) -> Vec<Artist> {
+        uniq(
+            self.items()
+                .into_iter()
+                .flat_map(|(_, artists)| artists.iter().cloned()),
+        )
+    }
+
+    /// The roles and their artists, in the order that they are displayed and stored in.
+    pub fn items(&self) -> [(&'static str, &[Artist]); 7] {
+        [
+            ("main", &self.main),
+            ("guest", &self.guest),
+            ("remixer", &self.remixer),
+            ("producer", &self.producer),
+            ("composer", &self.composer),
+            ("conductor", &self.conductor),
+            ("djmixer", &self.djmixer),
+        ]
+    }
+}
+
+/// Remove the duplicates, keeping the first occurrence of each value.
+pub fn uniq<T: Clone + Eq + Hash>(xs: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = HashSet::new();
+    xs.into_iter().filter(|x| seen.insert(x.clone())).collect()
+}
+
+/// Whether Python considers the character to be whitespace (`str.isspace`), which is what `\s`
+/// matches and what `str.strip` strips. This is Unicode whitespace and the four ASCII separator
+/// control characters. Tags, templates, and the files that users edit were always processed with this
+/// definition, so we keep it.
+pub fn is_whitespace(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// Strip the leading and trailing whitespace, as defined by `is_whitespace`.
+pub fn strip(x: &str) -> &str {
+    x.trim_matches(is_whitespace)
+}
+
+// The characters that Python escapes in the repr of a string: everything that `str.isprintable`
+// rejects, which is the control, format, surrogate, private use, and unassigned characters, and the
+// separators other than the ASCII space.
+static UNPRINTABLE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}--\x20]$").unwrap());
+
+/// Quote a string the way that Python's `repr` does. Error messages and rendered templates show
+/// values in this format, and they keep doing so.
+pub fn repr_str(x: &str) -> String {
+    // Python prefers single quotes, and only switches if that avoids escaping.
+    let quote = if x.contains('\'') && !x.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut repr = String::with_capacity(x.len() + 2);
+    repr.push(quote);
+    for c in x.chars() {
+        match c {
+            '\\' => repr.push_str("\\\\"),
+            '\n' => repr.push_str("\\n"),
+            '\r' => repr.push_str("\\r"),
+            '\t' => repr.push_str("\\t"),
+            c if c == quote => {
+                repr.push('\\');
+                repr.push(c);
+            }
+            ' '..='~' => repr.push(c),
+            c if c.is_ascii() || UNPRINTABLE_REGEX.is_match(c.encode_utf8(&mut [0; 4])) => match c as u32 {
+                n @ ..=0xff => repr.push_str(&format!("\\x{n:02x}")),
+                n @ ..=0xffff => repr.push_str(&format!("\\u{n:04x}")),
+                n => repr.push_str(&format!("\\U{n:08x}")),
+            },
+            c => repr.push(c),
+        }
+    }
+    repr.push(quote);
+    repr
+}
+
+/// Format a float the way that Python's `repr` does: the shortest digits that round-trip, always
+/// with a decimal point or an exponent.
+pub fn repr_float(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".to_owned();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.to_owned();
+    }
+    // Rust and Python both print the shortest digits that round-trip. They differ in when they
+    // switch to an exponent and in how they write it.
+    let scientific = format!("{x:e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("{:e} always has an exponent");
+    let exponent: i32 = exponent.parse().expect("{:e} always has an integer exponent");
+    if (-4..16).contains(&exponent) {
+        let positional = format!("{x}");
+        return if positional.contains('.') {
+            positional
+        } else {
+            positional + ".0"
+        };
+    }
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}e{sign}{:02}", exponent.abs())
+}
+
+static DECIMAL_DIGIT_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{Nd}$").unwrap());
+
+/// The value of a decimal digit of any script, such as `٣` (Arabic-Indic) or `３` (fullwidth).
+pub fn decimal_digit_value(c: char) -> Option<u32> {
+    if c.is_ascii() {
+        return c.to_digit(10);
+    }
+    let is_decimal_digit = |c: char| DECIMAL_DIGIT_REGEX.is_match(c.encode_utf8(&mut [0; 4]));
+    if !is_decimal_digit(c) {
+        return None;
+    }
+    // Unicode encodes the digits of a script as ten consecutive code points, from zero to nine. A
+    // run of digits can be several scripts long, so count from the start of the run.
+    let mut start = c as u32;
+    while char::from_u32(start - 1).is_some_and(is_decimal_digit) {
+        start -= 1;
+    }
+    Some((c as u32 - start) % 10)
+}
+
+/// Parse an integer the way that Python's `int` parses a string, which is how the values of numeric
+/// tags and of options have always been read: surrounded by whitespace, signed, in the digits of any
+/// script, and with single underscores between the digits.
+///
+/// Returns None if the string is not an integer, or if the integer does not fit into an i64.
+pub fn parse_int(x: &str) -> Option<i64> {
+    let x = strip(x);
+    let (negative, digits) = match x.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, x.strip_prefix('+').unwrap_or(x)),
+    };
+    let mut value: i64 = 0;
+    // An underscore must have a digit on both sides.
+    let mut after_digit = false;
+    for c in digits.chars() {
+        if c == '_' {
+            if !after_digit {
+                return None;
+            }
+            after_digit = false;
+            continue;
+        }
+        let digit = i64::from(decimal_digit_value(c)?);
+        // Accumulate negatively so that i64::MIN parses.
+        value = value.checked_mul(10)?;
+        value = if negative {
+            value.checked_sub(digit)?
+        } else {
+            value.checked_add(digit)?
+        };
+        after_digit = true;
+    }
+    after_digit.then_some(value)
 }
 
 #[cfg(test)]
@@ -75,6 +269,188 @@ mod tests {
         ] {
             let once = normalize_unicode(x).into_owned();
             assert_eq!(normalize_unicode(&once), once);
+        }
+    }
+
+    #[test]
+    fn test_artist_mapping_all() {
+        let a = |name: &str| Artist::new(name);
+        let alias = Artist {
+            name: "A".to_owned(),
+            alias: true,
+        };
+        let mapping = ArtistMapping {
+            main: vec![a("A"), a("B")],
+            guest: vec![a("B"), a("C"), alias.clone()],
+            djmixer: vec![a("A"), a("D")],
+            ..Default::default()
+        };
+        // Deduplicated in role order. An alias is a different artist than the name it aliases.
+        assert_eq!(mapping.all(), vec![a("A"), a("B"), a("C"), alias, a("D")]);
+        assert_eq!(ArtistMapping::default().all(), vec![]);
+    }
+
+    #[test]
+    fn test_artist_mapping_items() {
+        let mapping = ArtistMapping {
+            conductor: vec![Artist::new("C")],
+            ..Default::default()
+        };
+        let roles: Vec<_> = mapping
+            .items()
+            .iter()
+            .map(|(role, artists)| (*role, artists.len()))
+            .collect();
+        assert_eq!(
+            roles,
+            vec![
+                ("main", 0),
+                ("guest", 0),
+                ("remixer", 0),
+                ("producer", 0),
+                ("composer", 0),
+                ("conductor", 1),
+                ("djmixer", 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn test_uniq() {
+        assert_eq!(uniq([3, 1, 3, 2, 1]), vec![3, 1, 2]);
+        assert_eq!(uniq(Vec::<i32>::new()), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn test_is_whitespace() {
+        for c in " \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f\u{85}\u{a0}\u{1680}\u{2000}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+            .chars()
+        {
+            assert!(is_whitespace(c), "{c:?} is whitespace");
+        }
+        // Zero-width characters and the other control characters are not whitespace.
+        for c in "a0_\0\x1b\x7f\u{200b}\u{200d}\u{2060}\u{feff}".chars() {
+            assert!(!is_whitespace(c), "{c:?} is not whitespace");
+        }
+        assert_eq!(strip("\x1f\u{3000} a b \n\x1c"), "a b");
+        assert_eq!(strip(" \t"), "");
+    }
+
+    #[test]
+    fn test_decimal_digit_value() {
+        for (digits, name) in [
+            ("0123456789", "ASCII"),
+            ("٠١٢٣٤٥٦٧٨٩", "Arabic-Indic"),
+            ("०१२३४५६७८९", "Devanagari"),
+            ("０１２３４５６７８９", "fullwidth"),
+            // The mathematical digits are five scripts in one run of fifty code points.
+            ("𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗", "mathematical bold"),
+            ("𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡", "mathematical double-struck"),
+            ("𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿", "mathematical monospace"),
+        ] {
+            let values: Vec<_> = digits.chars().map(decimal_digit_value).collect();
+            assert_eq!(values, (0..10).map(Some).collect::<Vec<_>>(), "{name}");
+        }
+        // Numeric characters that are not decimal digits.
+        for c in "²½Ⅷ一①a ".chars() {
+            assert_eq!(decimal_digit_value(c), None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_int() {
+        for (x, expected) in [
+            ("0", 0),
+            ("2021", 2021),
+            ("0007", 7),
+            ("+12", 12),
+            ("-12", -12),
+            ("-0", 0),
+            (" 12\n", 12),
+            ("\x1f12\u{3000}", 12),
+            ("1_000", 1000),
+            ("1_0_0", 100),
+            ("２０２１", 2021),
+            ("٢٠٢١", 2021),
+            ("2０2１", 2021),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+        ] {
+            assert_eq!(parse_int(x), Some(expected), "{x:?}");
+        }
+        for x in [
+            "",
+            " ",
+            "+",
+            "-",
+            "+-1",
+            "--1",
+            "- 1",
+            "1 2",
+            "_1",
+            "1_",
+            "1__0",
+            "-_1",
+            "1.0",
+            "1e3",
+            "0x10",
+            "A1",
+            "²",
+            "2021-01-01",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            assert_eq!(parse_int(x), None, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn test_repr_str() {
+        for (x, expected) in [
+            ("", "''"),
+            ("abc", "'abc'"),
+            ("it's", "\"it's\""),
+            ("say \"hi\"", "'say \"hi\"'"),
+            ("it's \"both\"", "'it\\'s \"both\"'"),
+            ("a\\b", "'a\\\\b'"),
+            ("a\nb\rc\td", "'a\\nb\\rc\\td'"),
+            ("\0\x1b\x7f", "'\\x00\\x1b\\x7f'"),
+            // Printable non-ASCII characters are kept.
+            ("Préludes 花樣年華 🎵", "'Préludes 花樣年華 🎵'"),
+            // Unprintable ones are escaped: C1 controls, separators, format and private use
+            // characters, and unassigned code points.
+            ("\u{85}\u{a0}\u{ad}", "'\\x85\\xa0\\xad'"),
+            ("\u{2028}\u{200b}\u{3000}\u{feff}", "'\\u2028\\u200b\\u3000\\ufeff'"),
+            ("\u{e000}\u{378}", "'\\ue000\\u0378'"),
+            ("\u{e0001}\u{10ffff}", "'\\U000e0001\\U0010ffff'"),
+        ] {
+            assert_eq!(repr_str(x), expected, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn test_repr_float() {
+        for (x, expected) in [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
+            (-2.5, "-2.5"),
+            (0.1, "0.1"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (123456789.125, "123456789.125"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1.5e300, "1.5e+300"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (1.25e-7, "1.25e-07"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "nan"),
+        ] {
+            assert_eq!(repr_float(x), expected);
         }
     }
 }

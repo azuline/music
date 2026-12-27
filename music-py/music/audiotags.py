@@ -26,6 +26,7 @@ from music.common import (
     MusicExpectedError,
     flatten,
     normalize_unicode,
+    ported,
     uniq,
 )
 from music.genre_hierarchy import TRANSITIVE_PARENT_GENRES
@@ -82,14 +83,17 @@ def _normalize_rtype(x: str | None) -> str:
     return "unknown"
 
 
+@ported
 class UnsupportedFiletypeError(MusicExpectedError):
     pass
 
 
+@ported
 class UnsupportedTagValueTypeError(MusicExpectedError):
     pass
 
 
+@ported
 @dataclass(frozen=True)
 class MusicDate:
     year: int
@@ -113,6 +117,7 @@ class MusicDate:
         return f"{self.year:04}-{self.month or 1:02}-{self.day or 1:02}"
 
 
+@ported
 @dataclass(frozen=True)
 class MusicDateRange:
     """

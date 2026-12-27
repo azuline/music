@@ -43,7 +43,7 @@ from music.cache import (
     release_lock_name,
     update_cache_for_releases,
 )
-from music.common import Artist, MusicError, MusicExpectedError, uniq
+from music.common import Artist, MusicError, MusicExpectedError, ported, uniq
 from music.config import Config
 from music.rule_parser import (
     COLLECTION_TAGS,
@@ -70,14 +70,17 @@ from music.rule_parser import (
 logger = logging.getLogger(__name__)
 
 
+@ported
 class TrackTagNotAllowedError(MusicExpectedError):
     pass
 
 
+@ported
 class MissingConfirmerError(MusicError):
     pass
 
 
+@ported
 class InvalidReplacementValueError(MusicExpectedError):
     pass
 

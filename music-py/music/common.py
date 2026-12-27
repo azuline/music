@@ -4,6 +4,7 @@ _typically_ a bad idea, we have few enough things in it that it's OK for now.
 """
 
 import dataclasses
+import functools
 import hashlib
 import logging
 import logging.handlers
@@ -25,17 +26,14 @@ with (Path(__file__).parent / ".version").open("r") as fp:
     VERSION = fp.read().strip()
 
 
-class MusicError(Exception):
-    pass
-
-
 def _read_implementation() -> Literal["rust", "python"]:
     implementation = os.environ.get("MUSIC_IMPL", "rust")
     if implementation == "rust":
         return "rust"
     if implementation == "python":
         return "python"
-    raise MusicError(f'Invalid MUSIC_IMPL environment variable {implementation!r}: must be "rust" or "python"')
+    # Not a MusicError, because the implementation decides which class MusicError is.
+    raise ValueError(f'Invalid MUSIC_IMPL environment variable {implementation!r}: must be "rust" or "python"')
 
 
 # The library is being ported to Rust one function at a time. This is the implementation that the
@@ -45,14 +43,7 @@ def _read_implementation() -> Literal["rust", "python"]:
 IMPLEMENTATION: Literal["rust", "python"] = _read_implementation()
 
 
-def ported[F: Callable[..., Any]](fn: F) -> F:
-    """
-    Mark a function as ported to Rust: replace it with the function of the same name in the
-    `music._rust` extension module, unless the Python implementation is selected. The extension
-    module is built from the music-py crate, whose `music/_rust.pyi` declares its types.
-    """
-    if IMPLEMENTATION == "python":
-        return fn
+def _import_rust() -> Any:
     try:
         from music import _rust
     except ImportError as e:
@@ -60,27 +51,70 @@ def ported[F: Callable[..., Any]](fn: F) -> F:
             "The Rust extension module music._rust is not built: run `make build`, "
             "or set MUSIC_IMPL=python to run the Python implementation"
         ) from e
-    return cast(F, getattr(_rust, fn.__name__))
+    return _rust
 
 
+def ported[F: Callable[..., Any]](fn: F) -> F:
+    """
+    Mark a function or a class as ported to Rust: replace it with the function or class of the same
+    name in the `music._rust` extension module, unless the Python implementation is selected. The
+    extension module is built from the music-py crate, whose `music/_rust.pyi` declares its types.
+    """
+    if IMPLEMENTATION == "python":
+        return fn
+    return cast(F, getattr(_import_rust(), fn.__name__))
+
+
+def ported_as[F: Callable[..., Any]](name: str) -> Callable[[F], F]:
+    """
+    Mark a method as ported to Rust: replace it with a call to the function `name` in the
+    `music._rust` extension module, unless the Python implementation is selected. The function takes
+    the same arguments as the method, starting with `self` or `cls`.
+    """
+
+    def decorator(fn: F) -> F:
+        if IMPLEMENTATION == "python":
+            return fn
+        rust_fn = getattr(_import_rust(), name)
+
+        # A Rust function does not bind to an instance, so wrap it in a Python function, which does.
+        @functools.wraps(fn)
+        def method(*args: Any, **kwargs: Any) -> Any:
+            return rust_fn(*args, **kwargs)
+
+        return cast(F, method)
+
+    return decorator
+
+
+@ported
+class MusicError(Exception):
+    pass
+
+
+@ported
 class MusicExpectedError(MusicError):
     """These errors are printed without traceback."""
 
     pass
 
 
+@ported
 class GenreDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 class LabelDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 class DescriptorDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 class ArtistDoesNotExistError(MusicExpectedError):
     pass
 

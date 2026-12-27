@@ -22,7 +22,7 @@ from music.cache import (
     update_cache_for_playlists,
 )
 from music.collages import DescriptionMismatchError
-from music.common import MusicExpectedError, find_normalized_path, is_adjacent_file
+from music.common import MusicExpectedError, find_normalized_path, is_adjacent_file, ported
 from music.config import Config
 from music.releases import InvalidCoverArtFileError
 from music.templates import artistsfmt
@@ -31,14 +31,17 @@ from music.tracks import TrackDoesNotExistError
 logger = logging.getLogger(__name__)
 
 
+@ported
 class PlaylistModifiedDuringEditError(MusicExpectedError):
     pass
 
 
+@ported
 class PlaylistDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 class PlaylistAlreadyExistsError(MusicExpectedError):
     pass
 

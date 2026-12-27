@@ -17,25 +17,29 @@ from music.cache import (
     update_cache_evict_nonexistent_collages,
     update_cache_for_collages,
 )
-from music.common import MusicExpectedError, find_normalized_path, is_adjacent_file
+from music.common import MusicExpectedError, find_normalized_path, is_adjacent_file, ported
 from music.config import Config
 from music.releases import ReleaseDoesNotExistError
 
 logger = logging.getLogger(__name__)
 
 
+@ported
 class DescriptionMismatchError(MusicExpectedError):
     pass
 
 
+@ported
 class CollageModifiedDuringEditError(MusicExpectedError):
     pass
 
 
+@ported
 class CollageDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 class CollageAlreadyExistsError(MusicExpectedError):
     pass
 

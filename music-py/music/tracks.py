@@ -15,7 +15,7 @@ from music.cache import (
     list_case_variants,
     list_tracks,
 )
-from music.common import MusicExpectedError, uniq
+from music.common import MusicExpectedError, ported, uniq
 from music.config import Config
 from music.rule_parser import ALL_TAGS, Action, Matcher, MatcherAnd, MatcherExpression, MatcherNot, Pattern
 from music.rules import (
@@ -29,6 +29,7 @@ from music.rules import (
 logger = logging.getLogger(__name__)
 
 
+@ported
 class TrackDoesNotExistError(MusicExpectedError):
     pass
 

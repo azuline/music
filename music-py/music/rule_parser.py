@@ -17,11 +17,12 @@ from typing import Literal
 
 import click
 
-from music.common import MusicError, MusicExpectedError, normalize_unicode, uniq
+from music.common import MusicError, MusicExpectedError, normalize_unicode, ported, uniq
 
 logger = logging.getLogger(__name__)
 
 
+@ported
 class InvalidRuleError(MusicExpectedError):
     pass
 

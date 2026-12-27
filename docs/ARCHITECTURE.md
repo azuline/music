@@ -210,3 +210,9 @@ replaces it with the function of the same name in `music._rust`. Callers and the
 `music` do not change. The Python implementation stays in place: setting the environment variable
 `MUSIC_IMPL=python` selects it instead, and the test suite runs once on each implementation so that
 the two cannot diverge. Functions that are not ported yet always run in Python.
+
+The error classes, `MusicDate` and `MusicDateRange`, the genre hierarchy, the parsing of the
+configuration file, and path templates are ported. Ported classes are Rust types: the errors are
+real Python exception classes that keep the module and base classes of their Python definitions.
+The path templates are rendered by MiniJinja in Rust and by Jinja2 in Python; the default templates
+only use what the two have in common.
