@@ -104,6 +104,215 @@ def test_migration(config: Config) -> None:
         assert cursor.fetchone()[0] == 1
 
 
+def test_migration_replaces_stale_views(config: Config) -> None:
+    """Test that a cache created with an older definition of the views is rebuilt with the current ones."""
+    config.cache_database_path.unlink()
+    with connect(config) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE releases (id TEXT PRIMARY KEY);
+            INSERT INTO releases (id) VALUES ('stale');
+            CREATE VIEW releases_view AS SELECT id AS stale_id FROM releases;
+            CREATE VIEW tracks_view AS SELECT id AS stale_id FROM releases;
+            CREATE TABLE _schema_hash (
+                schema_hash TEXT
+              , config_hash TEXT
+              , version TEXT
+              , PRIMARY KEY (schema_hash, config_hash, version)
+            );
+            INSERT INTO _schema_hash (schema_hash, config_hash, version) VALUES ('haha', 'lala', 'blabla');
+            """
+        )
+
+    maybe_invalidate_cache_database(config)
+    with connect(config) as conn:
+        # The stale rows are gone, and the views have the current columns.
+        cursor = conn.execute("SELECT id, genres, releaseartist_names, releaseartist_roles FROM releases_view")
+        assert cursor.fetchall() == []
+        cursor = conn.execute("SELECT id, release_id, trackartist_names, trackartist_roles FROM tracks_view")
+        assert cursor.fetchall() == []
+
+
+def test_releases_view_aggregates_relations(config: Config) -> None:
+    """Test that the releases view joins each relation of a release into one delimited column."""
+    with connect(config) as conn:
+        # Positions are inserted out of order and have gaps, and differ from the alphabetical order.
+        # `full` and `other` share values, to check that the relations of one release do not leak
+        # into another. `bare` has no relations at all.
+        conn.executescript(
+            """
+            INSERT INTO releases
+                   (id     , source_path, added_at, datafile_mtime, title  , releasetype, disctotal, metahash)
+            VALUES ('bare' , '/bare'    , '0000'  , '999'         , 'Bare' , 'album'    , 1        , '1')
+                 , ('full' , '/full'    , '0000'  , '999'         , 'Full' , 'album'    , 1        , '2')
+                 , ('other', '/other'   , '0000'  , '999'         , 'Other', 'album'    , 1        , '3');
+
+            INSERT INTO releases_genres (release_id, genre, position)
+            VALUES ('full', 'Techno', 7), ('other', 'Techno', 1), ('full', 'Ambient, Dub', 9), ('full', 'K-Pop', 2);
+
+            INSERT INTO releases_secondary_genres (release_id, genre, position)
+            VALUES ('full', 'Electronic', 3), ('other', 'Dance', 1), ('full', 'Pop', 1);
+
+            INSERT INTO releases_descriptors (release_id, descriptor, position)
+            VALUES ('full', 'warm', 2), ('other', 'cold', 1), ('full', 'lush', 1);
+
+            INSERT INTO releases_labels (release_id, label, position)
+            VALUES ('full', 'Warp', 2), ('other', 'Warp', 1), ('full', 'A Label', 4), ('full', 'Zzz', 1);
+
+            -- An artist can have multiple roles. The names and the roles must stay aligned.
+            INSERT INTO releases_artists (release_id, artist, role, position)
+            VALUES ('full' , 'Zed'   , 'producer', 4)
+                 , ('other', 'Zed'   , 'main'    , 1)
+                 , ('full' , 'Abel'  , 'guest'   , 6)
+                 , ('full' , 'Zed'   , 'main'    , 1)
+                 , ('full' , 'Middle', 'main'    , 2);
+            """
+        )
+        cursor = conn.execute(
+            """
+            SELECT id, genres, secondary_genres, descriptors, labels, releaseartist_names, releaseartist_roles
+            FROM releases_view
+            ORDER BY id
+            """
+        )
+        assert [tuple(row) for row in cursor] == [
+            ("bare", "", "", "", "", "", ""),
+            (
+                "full",
+                "K-Pop ¬ Techno ¬ Ambient, Dub",
+                "Pop ¬ Electronic",
+                "lush ¬ warm",
+                "Zzz ¬ Warp ¬ A Label",
+                "Zed ¬ Middle ¬ Zed ¬ Abel",
+                "main ¬ main ¬ producer ¬ guest",
+            ),
+            ("other", "Techno", "Dance", "cold", "Warp", "Zed", "main"),
+        ]
+
+        # A lookup of one release returns the same row as the listing.
+        cursor = conn.execute("SELECT id, genres, releaseartist_names FROM releases_view WHERE id = 'full'")
+        assert [tuple(row) for row in cursor] == [
+            ("full", "K-Pop ¬ Techno ¬ Ambient, Dub", "Zed ¬ Middle ¬ Zed ¬ Abel")
+        ]
+
+        # The aggregated columns are filterable.
+        cursor = conn.execute("SELECT id FROM releases_view WHERE genres = '' OR labels = 'Warp' ORDER BY id")
+        assert [row["id"] for row in cursor] == ["bare", "other"]
+
+
+def test_tracks_view_aggregates_artists(config: Config) -> None:
+    """Test that the tracks view joins the artists of a track into delimited columns."""
+    with connect(config) as conn:
+        conn.executescript(
+            """
+            INSERT INTO releases
+                   (id  , source_path, added_at, datafile_mtime, title, releasetype, disctotal, metahash)
+            VALUES ('r1', '/r1'      , '0000'  , '999'         , 'R1' , 'album'    , 1        , '1')
+                 , ('r2', '/r2'      , '0000'  , '999'         , 'R2' , 'album'    , 1        , '2');
+
+            INSERT INTO tracks
+                   (id     , source_path, source_mtime, title  , release_id, tracknumber, tracktotal, discnumber, duration_seconds, needs_tag_flush, has_embedded_art, metahash)
+            VALUES ('bare' , '/r1/1'    , '999'       , 'Bare' , 'r1'      , '1'        , 2         , '1'       , 1               , false          , false           , '1')
+                 , ('full' , '/r1/2'    , '999'       , 'Full' , 'r1'      , '2'        , 2         , '1'       , 1               , false          , false           , '2')
+                 , ('other', '/r2/1'    , '999'       , 'Other', 'r2'      , '1'        , 1         , '1'       , 1               , false          , false           , '3');
+
+            -- The release artists must not show up on the tracks.
+            INSERT INTO releases_artists (release_id, artist, role, position)
+            VALUES ('r1', 'Release Artist', 'main', 1);
+
+            INSERT INTO tracks_artists (track_id, artist, role, position)
+            VALUES ('full' , 'Zed'   , 'remixer', 5)
+                 , ('other', 'Zed'   , 'main'   , 1)
+                 , ('full' , 'Abel'  , 'guest'  , 8)
+                 , ('full' , 'Zed'   , 'main'   , 1)
+                 , ('full' , 'Middle', 'main'   , 3);
+            """
+        )
+        expected = [
+            ("bare", "r1", "", ""),
+            ("full", "r1", "Zed ¬ Middle ¬ Zed ¬ Abel", "main ¬ main ¬ remixer ¬ guest"),
+            ("other", "r2", "Zed", "main"),
+        ]
+        columns = "id, release_id, trackartist_names, trackartist_roles"
+        cursor = conn.execute(f"SELECT {columns} FROM tracks_view ORDER BY id")
+        assert [tuple(row) for row in cursor] == expected
+
+        # Lookups of one track and of the tracks of one release return the same rows as the listing.
+        cursor = conn.execute(f"SELECT {columns} FROM tracks_view WHERE id = 'full'")
+        assert [tuple(row) for row in cursor] == expected[1:2]
+        cursor = conn.execute(f"SELECT {columns} FROM tracks_view WHERE release_id = 'r1' ORDER BY id")
+        assert [tuple(row) for row in cursor] == expected[:2]
+
+        # The two views can be joined.
+        cursor = conn.execute(
+            """
+            SELECT t.id, t.trackartist_names, r.releaseartist_names
+            FROM tracks_view t
+            JOIN releases_view r ON r.id = t.release_id
+            WHERE t.id IN ('full', 'other')
+            ORDER BY t.id
+            """
+        )
+        assert [tuple(row) for row in cursor] == [
+            ("full", "Zed ¬ Middle ¬ Zed ¬ Abel", "Release Artist"),
+            ("other", "Zed", ""),
+        ]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM releases_view WHERE id = 'r1'",
+        "SELECT * FROM releases_view WHERE id IN ('r1', 'r2')",
+        "SELECT * FROM releases_view WHERE source_path = '/r1'",
+        "SELECT * FROM tracks_view WHERE id = 't1'",
+        "SELECT * FROM tracks_view WHERE id IN ('t1', 't2')",
+        "SELECT * FROM tracks_view WHERE release_id = 'r1'",
+        "SELECT * FROM tracks_view WHERE release_id IN ('r1', 'r2')",
+        "SELECT * FROM tracks_view WHERE source_path = '/r1/1'",
+        "SELECT t.*, r.* FROM tracks_view t JOIN releases_view r ON r.id = t.release_id WHERE t.id = 't1'",
+        """
+        SELECT r.* FROM releases_view r
+        JOIN collages_releases cr ON cr.release_id = r.id
+        WHERE cr.collage_name = 'c' AND NOT cr.missing
+        """,
+        """
+        SELECT t.* FROM tracks_view t
+        JOIN playlists_tracks pt ON pt.track_id = t.id
+        WHERE pt.playlist_name = 'p' AND NOT pt.missing
+        """,
+    ],
+)
+@pytest.mark.usefixtures("seeded_cache")
+def test_views_lookups_do_not_scan_library(config: Config, query: str) -> None:
+    """
+    Test that a lookup of specific releases or tracks seeks into indexes, instead of reading or
+    aggregating the tables of the whole library.
+    """
+    library_tables = [
+        "releases",
+        "releases_genres",
+        "releases_secondary_genres",
+        "releases_descriptors",
+        "releases_labels",
+        "releases_artists",
+        "tracks",
+        "tracks_artists",
+    ]
+    with connect(config) as conn:
+        plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}")]
+
+    accesses = [(step.split()[0], step.split()[1]) for step in plan if step.split()[1] in library_tables + ["r", "t"]]
+    # Every relation is read, and every read is an index seek.
+    assert accesses
+    assert [a for a in accesses if a[0] != "SEARCH"] == [], plan
+    # Nothing is aggregated up front and then joined against.
+    assert [step for step in plan if "MATERIALIZE" in step or "AUTOMATIC" in step] == [], plan
+    relations = library_tables[1:6] if "releases_view" in query else []
+    relations += ["tracks_artists"] if "tracks_view" in query else []
+    assert {table for _, table in accesses} >= set(relations), plan
+
+
 def test_locks(config: Config) -> None:
     """Test that taking locks works."""
     lock_name = "lol"

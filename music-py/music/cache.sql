@@ -212,40 +212,13 @@ CREATE VIRTUAL TABLE rules_engine_fts USING fts5 (
 
 -- These are views that we use when fetching entities. They aggregate associated relations into a
 -- single view. We use ` ¬ ` as a delimiter for joined values, hoping that there are no conflicts.
+--
+-- Each relation is aggregated in a correlated subquery, which seeks into the relation's
+-- `(release_id, position)` or `(track_id, position)` index. A lookup of one release or track then
+-- only reads the rows of that release or track. Joining against a `GROUP BY` over each relation
+-- instead makes SQLite aggregate the relations of the whole library on every lookup.
 
 CREATE VIEW releases_view AS
-    WITH genres AS (
-        SELECT
-            release_id
-          , GROUP_CONCAT(genre, ' ¬ ') AS genres
-        FROM (SELECT * FROM releases_genres ORDER BY position)
-        GROUP BY release_id
-    ), secondary_genres AS (
-        SELECT
-            release_id
-          , GROUP_CONCAT(genre, ' ¬ ') AS genres
-        FROM (SELECT * FROM releases_secondary_genres ORDER BY position)
-        GROUP BY release_id
-    ), descriptors AS (
-        SELECT
-            release_id
-          , GROUP_CONCAT(descriptor, ' ¬ ') AS descriptors
-        FROM (SELECT * FROM releases_descriptors ORDER BY position)
-        GROUP BY release_id
-    ), labels AS (
-        SELECT
-            release_id
-          , GROUP_CONCAT(label, ' ¬ ') AS labels
-        FROM (SELECT * FROM releases_labels ORDER BY position)
-        GROUP BY release_id
-    ), artists AS (
-        SELECT
-            release_id
-          , GROUP_CONCAT(artist, ' ¬ ') AS names
-          , GROUP_CONCAT(role, ' ¬ ') AS roles
-        FROM (SELECT * FROM releases_artists ORDER BY release_id, position)
-        GROUP BY release_id
-    )
     SELECT
         r.id
       , r.source_path
@@ -265,28 +238,33 @@ CREATE VIEW releases_view AS
       , r.favorite
       , r.rating
       , r.metahash
-      , COALESCE(g.genres, '') AS genres
-      , COALESCE(s.genres, '') AS secondary_genres
-      , COALESCE(d.descriptors, '') AS descriptors
-      , COALESCE(l.labels, '') AS labels
-      , COALESCE(a.names, '') AS releaseartist_names
-      , COALESCE(a.roles, '') AS releaseartist_roles
-    FROM releases r
-    LEFT JOIN genres g ON g.release_id = r.id
-    LEFT JOIN secondary_genres s ON s.release_id = r.id
-    LEFT JOIN descriptors d ON d.release_id = r.id
-    LEFT JOIN labels l ON l.release_id = r.id
-    LEFT JOIN artists a ON a.release_id = r.id;
+      , COALESCE((
+            SELECT GROUP_CONCAT(genre, ' ¬ ')
+            FROM (SELECT genre FROM releases_genres WHERE release_id = r.id ORDER BY position)
+        ), '') AS genres
+      , COALESCE((
+            SELECT GROUP_CONCAT(genre, ' ¬ ')
+            FROM (SELECT genre FROM releases_secondary_genres WHERE release_id = r.id ORDER BY position)
+        ), '') AS secondary_genres
+      , COALESCE((
+            SELECT GROUP_CONCAT(descriptor, ' ¬ ')
+            FROM (SELECT descriptor FROM releases_descriptors WHERE release_id = r.id ORDER BY position)
+        ), '') AS descriptors
+      , COALESCE((
+            SELECT GROUP_CONCAT(label, ' ¬ ')
+            FROM (SELECT label FROM releases_labels WHERE release_id = r.id ORDER BY position)
+        ), '') AS labels
+      , COALESCE((
+            SELECT GROUP_CONCAT(artist, ' ¬ ')
+            FROM (SELECT artist FROM releases_artists WHERE release_id = r.id ORDER BY position)
+        ), '') AS releaseartist_names
+      , COALESCE((
+            SELECT GROUP_CONCAT(role, ' ¬ ')
+            FROM (SELECT role FROM releases_artists WHERE release_id = r.id ORDER BY position)
+        ), '') AS releaseartist_roles
+    FROM releases r;
 
 CREATE VIEW tracks_view AS
-    WITH artists AS (
-        SELECT
-            track_id
-          , GROUP_CONCAT(artist, ' ¬ ') AS names
-          , GROUP_CONCAT(role, ' ¬ ') AS roles
-        FROM (SELECT * FROM tracks_artists ORDER BY track_id, position)
-        GROUP BY track_id
-    )
     SELECT
         t.id
       , t.source_path
@@ -300,7 +278,12 @@ CREATE VIEW tracks_view AS
       , t.needs_tag_flush
       , t.has_embedded_art
       , t.metahash
-      , COALESCE(a.names, '') AS trackartist_names
-      , COALESCE(a.roles, '') AS trackartist_roles
-    FROM tracks t
-    LEFT JOIN artists a ON a.track_id = t.id;
+      , COALESCE((
+            SELECT GROUP_CONCAT(artist, ' ¬ ')
+            FROM (SELECT artist FROM tracks_artists WHERE track_id = t.id ORDER BY position)
+        ), '') AS trackartist_names
+      , COALESCE((
+            SELECT GROUP_CONCAT(role, ' ¬ ')
+            FROM (SELECT role FROM tracks_artists WHERE track_id = t.id ORDER BY position)
+        ), '') AS trackartist_roles
+    FROM tracks t;
