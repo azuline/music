@@ -232,6 +232,11 @@ RELEASE_TEMPLATE_CASES = [
         "{{ '5' | rjust(3, '0') }}|{{ '12345' | rjust(3, '0') }}|[{{ 'x' | rjust(3) }}]|{{ 7 | rjust(2, '0') }}",
         "005|12345|[ x]|07",
     ),
+    # The parameters of a filter can be passed by name.
+    (
+        "{{ '5' | rjust(width=3, fillchar='0') }}|{{ '5' | rjust(3, fillchar='0') }}|[{{ '5' | rjust(width=2) }}]",
+        "005|005|[ 5]",
+    ),
     # A value that is not a number converts to the default, which is zero.
     ("{{ 'A1' | int }}|{{ '' | int }}|{{ '12' | int }}|{{ 'x' | int(7) }}|{{ '3.9' | int }}", "0|0|12|7|3"),
     ("{{ rating | int }}|{{ '1.5' | float }}|{{ 'x' | float }}", "0|1.5|0.0"),

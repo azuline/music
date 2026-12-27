@@ -440,8 +440,18 @@ fn build_environment() -> Environment<'static> {
     env.add_filter("lastname", |x: &str| lastname(x));
     env.add_filter(
         "rjust",
-        |x: Value, width: usize, fillchar: Option<&str>| -> Result<String, minijinja::Error> {
-            let mut chars = fillchar.unwrap_or(" ").chars();
+        |x: Value, width: Option<usize>, fillchar: Option<&str>, kwargs: Kwargs| -> Result<String, minijinja::Error> {
+            // Both parameters can be passed by name.
+            let width = match width {
+                Some(width) => width,
+                None => kwargs.get("width")?,
+            };
+            let fillchar = match fillchar {
+                Some(fillchar) => fillchar,
+                None => kwargs.get::<Option<&str>>("fillchar")?.unwrap_or(" "),
+            };
+            kwargs.assert_all_used()?;
+            let mut chars = fillchar.chars();
             match (chars.next(), chars.next()) {
                 (Some(fillchar), None) => Ok(rjust(&str(&x), width, fillchar)),
                 _ => Err(minijinja::Error::new(
@@ -1157,6 +1167,10 @@ mod tests {
                 "{{ '5' | rjust(3, '0') }}|{{ '12345' | rjust(3, '0') }}|[{{ 'x' | rjust(3) }}]|{{ 7 | rjust(2, '0') }}",
                 "005|12345|[ x]|07",
             ),
+            (
+                "{{ '5' | rjust(width=3, fillchar='0') }}|{{ '5' | rjust(3, fillchar='0') }}|[{{ '5' | rjust(width=2) }}]",
+                "005|005|[ 5]",
+            ),
             // The width is counted in characters.
             ("{{ 'é' | rjust(3, '花') }}", "花花é"),
             (
@@ -1286,6 +1300,8 @@ mod tests {
             "{{ 1 / 0 }}",
             "{{ releasetitle | artistsfmt }}",
             "{{ '5' | rjust(3, 'ab') }}",
+            "{{ '5' | rjust }}",
+            "{{ '5' | rjust(3, nope='0') }}",
             // The documented differences from Jinja2: no methods of Python values and no % formatting.
             "{{ releasetitle.upper() }}",
             "{{ '%02d' % 5 }}",
