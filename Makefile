@@ -17,6 +17,9 @@ test: build
 	MUSIC_IMPL=rust pytest -n logical .
 	MUSIC_IMPL=python pytest -n logical .
 
+snapshot: build
+	pytest --snapshot-update .
+
 lintcheck:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- --deny warnings
@@ -34,4 +37,4 @@ lint:
 clean:
 	git clean -xdf
 
-.PHONY: check build test typecheck lintcheck lint clean
+.PHONY: check build test typecheck snapshot lintcheck lint clean
