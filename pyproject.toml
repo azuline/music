@@ -71,9 +71,6 @@ exclude = [
 module = "fuse"
 ignore_missing_imports = true
 [[tool.mypy.overrides]]
-module = "pytest_cov.embed"
-ignore_missing_imports = true
-[[tool.mypy.overrides]]
 module = "llfuse"
 ignore_missing_imports = true
 [[tool.mypy.overrides]]
@@ -91,8 +88,6 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 addopts = [
-  "--cov=.",
-  "--cov-branch",
   "--import-mode=importlib",
   "--ignore=result",
 ]

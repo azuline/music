@@ -5,7 +5,6 @@ typecheck:
 
 test:
 	pytest -n logical .
-	coverage html
 
 snapshot:
 	pytest --snapshot-update .

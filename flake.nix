@@ -48,7 +48,6 @@
             mypy
             pytest
             pytest-timeout
-            pytest-cov
             pytest-xdist
             syrupy
             ;
@@ -77,14 +76,7 @@
               paths = [
                 pkgs.ruff
                 pkgs.nodePackages.prettier
-                pkgs.pyright
                 python-with-deps
-                # Rust toolchain
-                pkgs.rustc
-                pkgs.cargo
-                pkgs.rustfmt
-                pkgs.clippy
-                pkgs.rust-analyzer
               ];
             })
           ];

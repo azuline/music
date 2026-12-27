@@ -1,26 +1,28 @@
 name: build
 on: push
+# A newer push to a branch supersedes the run in progress; master and release runs always finish.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/release' }}
 jobs:
   build:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runners are slow to schedule, so they only run on master and release.
+        os: ${{ fromJSON((github.ref == 'refs/heads/master' || github.ref == 'refs/heads/release') && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     env:
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
     steps:
       - uses: actions/checkout@v3
-      - name: Install macFUSE
-        if: matrix.os == 'macos-latest'
-        run: brew install --cask macfuse
       - uses: cachix/install-nix-action@v20
       - uses: cachix/cachix-action@v12
         with:
           name: rose
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
       - name: Build Nix
-        run: nix build -j8 .#devShells.x86_64-linux.default
+        run: nix build -j8 ".#devShells.$(nix eval --impure --raw --expr builtins.currentSystem).default"
       - name: Typecheck
         if: success() || failure() # Means that we run all steps even if one fails.
         run: nix develop --command make typecheck
