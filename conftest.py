@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import hashlib
 import logging
@@ -52,6 +53,10 @@ def isolated_dir() -> Iterator[Path]:
 
 @pytest.fixture
 def config(isolated_dir: Path) -> Config:
+    return _make_config(isolated_dir)
+
+
+def _make_config(isolated_dir: Path) -> Config:
     cache_dir = isolated_dir / "cache"
     cache_dir.mkdir()
 
@@ -306,14 +311,52 @@ VALUES ('Lala Lisa'  , 't1'    , 1       , false)
             (config.music_source_dir / "!playlists" / f"{pn}.toml").touch()
 
 
-@pytest.fixture
-def source_dir(config: Config) -> Path:
+@pytest.fixture(scope="session")
+def source_dir_template(tmp_path_factory: pytest.TempPathFactory) -> Config:
+    """
+    The testdata copied into a source directory and run through a real cache update. This is built
+    once per test process (so once per pytest-xdist worker), because the cache update dominates the
+    setup time of the tests that use `source_dir`. Each of those tests gets its own copy.
+    """
+    initialize_logging(output="stderr")
+    config = _make_config(tmp_path_factory.mktemp("source_dir_template"))
     shutil.copytree(TEST_RELEASE_1, config.music_source_dir / TEST_RELEASE_1.name)
     shutil.copytree(TEST_RELEASE_2, config.music_source_dir / TEST_RELEASE_2.name)
     shutil.copytree(TEST_RELEASE_3, config.music_source_dir / TEST_RELEASE_3.name)
     shutil.copytree(TEST_COLLAGE_1, config.music_source_dir / "!collages")
     shutil.copytree(TEST_PLAYLIST_1, config.music_source_dir / "!playlists")
     update_cache(config)
+    return config
+
+
+@pytest.fixture
+def source_dir(config: Config, source_dir_template: Config) -> Path:
+    # The copy preserves mtimes, so the copied cache stays in sync with the copied files.
+    shutil.copytree(source_dir_template.music_source_dir, config.music_source_dir, dirs_exist_ok=True)
+    old = str(source_dir_template.music_source_dir)
+    new = str(config.music_source_dir)
+    with (
+        contextlib.closing(sqlite3.connect(source_dir_template.cache_database_path)) as src,
+        contextlib.closing(sqlite3.connect(config.cache_database_path)) as dst,
+    ):
+        src.backup(dst)
+        # The cache stores absolute paths, and the metahashes cover them.
+        dst.create_function("rehash", 1, lambda h: hashlib.sha256(f"{h}{new}".encode()).hexdigest())
+        with dst:
+            dst.execute(
+                """
+                UPDATE releases
+                SET source_path = replace(source_path, :old, :new)
+                  , cover_image_path = replace(cover_image_path, :old, :new)
+                  , metahash = rehash(metahash)
+                """,
+                {"old": old, "new": new},
+            )
+            dst.execute(
+                "UPDATE tracks SET source_path = replace(source_path, :old, :new), metahash = rehash(metahash)",
+                {"old": old, "new": new},
+            )
+            dst.execute("UPDATE playlists SET cover_path = replace(cover_path, :old, :new)", {"old": old, "new": new})
     return config.music_source_dir
 
 
