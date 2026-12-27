@@ -31,6 +31,19 @@ mod _rust {
         remove_embedded_arts,
     };
     #[pymodule_export]
+    use crate::cache::{
+        artist_exists, collage_lock_name, descriptor_exists, filter_releases, filter_tracks, find_release_datafile,
+        genre_exists, get_collage, get_collage_releases, get_playlist, get_playlist_tracks, get_release,
+        get_release_logtext, get_track, get_track_logtext, get_tracks_of_release, get_tracks_of_releases, label_exists,
+        list_artists, list_case_variants, list_collages, list_descriptors, list_genres, list_labels, list_playlists,
+        list_reflushable_track_ids, list_release_ids_in_collages, list_releases, list_releases_of_tracks,
+        list_track_ids_in_playlists, list_tracks, lock, make_release_logtext, make_track_logtext,
+        maybe_invalidate_cache_database, playlist_lock_name, release_lock_name, release_within_collage,
+        track_within_playlist, track_within_release, update_cache, update_cache_evict_nonexistent_collages,
+        update_cache_evict_nonexistent_playlists, update_cache_evict_nonexistent_releases, update_cache_for_collages,
+        update_cache_for_playlists, update_cache_for_releases,
+    };
+    #[pymodule_export]
     use crate::collages::{
         CollageAlreadyExistsError, CollageDoesNotExistError, CollageModifiedDuringEditError, DescriptionMismatchError,
     };

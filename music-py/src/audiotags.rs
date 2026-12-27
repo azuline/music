@@ -258,7 +258,7 @@ impl MusicDateRange {
 // modifies their fields in place. They are converted to and from the types of `music_core` wherever
 // a ported function takes or returns them.
 
-fn audio_tags_error(e: audiotags::AudioTagsError) -> PyErr {
+pub fn audio_tags_error(e: audiotags::AudioTagsError) -> PyErr {
     match e {
         audiotags::AudioTagsError::UnsupportedFiletype(m) => UnsupportedFiletypeError::new_err(m),
         audiotags::AudioTagsError::UnsupportedTagValueType(m) => UnsupportedTagValueTypeError::new_err(m),
