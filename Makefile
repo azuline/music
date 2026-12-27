@@ -14,7 +14,7 @@ typecheck: build
 
 test: build
 	cargo test --workspace
-	pytest -n logical .
+	MUSIC_IMPL=rust pytest -n logical .
 	MUSIC_IMPL=python pytest -n logical .
 
 lintcheck:
