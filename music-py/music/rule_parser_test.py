@@ -127,7 +127,8 @@ def test_rule_parse_matcher_expression() -> None:
     assert Matcher.parse("(genre:a or genre:b) and label:c") == MatcherAnd([MatcherOr([a, b]), c])
     assert Matcher.parse("not(genre:a or genre:b)and label:c") == MatcherAnd([MatcherNot(MatcherOr([a, b])), c])
     assert Matcher.parse("((genre:a))") == a
-    assert Matcher.parse("  genre:a \t and\n(genre:b)  ") == MatcherAnd([a, b])
+    assert Matcher.parse("  genre:a \t and\ngenre:b  ") == MatcherAnd([a, b])
+    assert Matcher.parse('genre:a and\n"genre:b"\n') == MatcherAnd([a, b])
 
     # Quotes can open and close anywhere inside of a matcher, and both kinds of quotes work.
     dream_pop = Matcher(["genre"], Pattern("Dream Pop"))
@@ -250,7 +251,7 @@ Failed to parse matcher, invalid syntax:
 
     tracktitle: 
                ^
-               Trailing whitespace found. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.
+               Trailing whitespace found after an empty pattern. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.
 """,
     )
     # The caret points at the right character of the input even when quotes shift the matcher.
