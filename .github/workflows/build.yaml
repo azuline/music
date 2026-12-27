@@ -1,9 +1,10 @@
 name: build
 on: push
-# A newer push to a branch supersedes the run in progress; master and release runs always finish.
+# A newer push to a branch supersedes the run in progress. Master and release runs get a group per
+# commit, so that none of them is cancelled or replaced while queued.
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/release' }}
+  group: build-${{ github.ref }}-${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/release') && github.sha || 'latest' }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ${{ matrix.os }}
@@ -16,6 +17,10 @@ jobs:
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
     steps:
       - uses: actions/checkout@v3
+      # llfuse loads the macFUSE library at import, so the tests need it even though they never mount.
+      - name: Install macFUSE
+        if: runner.os == 'macOS'
+        run: brew install --cask macfuse
       - uses: cachix/install-nix-action@v20
       - uses: cachix/cachix-action@v12
         with:
