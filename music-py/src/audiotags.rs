@@ -2,7 +2,7 @@
 
 use music_core::audiotags::{self, MusicDateOrRange};
 use pyo3::create_exception;
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyInt, PyString, PyTuple, PyType};
 
@@ -39,11 +39,17 @@ impl<'py> DateInput<'py> {
         if let Ok(text) = value.cast::<PyString>() {
             return Ok(DateInput::Text(text.clone()));
         }
+        // A number that is not a year is an error rather than a missing date, so that a mistake in
+        // an edited file does not clear the date.
+        let out_of_range = || PyValueError::new_err(format!("{value} is not a year"));
         let year = if value.is_instance_of::<PyInt>() {
-            // A year that does not fit is not a date.
-            value.extract::<i32>().ok()
+            value.extract::<i32>().map_err(|_| out_of_range())?
         } else if let Ok(year) = value.cast::<PyFloat>() {
-            Some(year.value() as i32)
+            let year = year.value().trunc();
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&year) {
+                return Err(out_of_range());
+            }
+            year as i32
         } else {
             return Err(PyTypeError::new_err(format!(
                 "a date must be a str or a number, not {}",
@@ -51,9 +57,11 @@ impl<'py> DateInput<'py> {
             )));
         };
         // Zero is how an absent year is written in a TOML file, which has no null.
-        Ok(year
-            .filter(|year| *year != 0)
-            .map_or(DateInput::Missing, DateInput::Year))
+        Ok(if year == 0 {
+            DateInput::Missing
+        } else {
+            DateInput::Year(year)
+        })
     }
 }
 

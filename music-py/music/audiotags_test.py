@@ -620,6 +620,19 @@ def test_date_range_parts() -> None:
     assert MusicDate.parse("1804/1808") is None
 
 
+def test_parse_date_number() -> None:
+    """An unquoted year in an edited TOML file is a number."""
+    for parse in [MusicDate.parse, MusicDateRange.parse]:
+        assert parse(2021) == MusicDate(2021)  # type: ignore[arg-type]
+        assert parse(2021.0) == MusicDate(2021)  # type: ignore[arg-type]
+        # Zero is how an absent year is written, as TOML has no null.
+        assert parse(0) is None  # type: ignore[arg-type]
+        # A number that is not a year is an error, and not an absent date that would clear the tag.
+        for invalid in [float("nan"), float("inf"), float("-inf")]:
+            with pytest.raises((ArithmeticError, TypeError, ValueError)):
+                parse(invalid)  # type: ignore[arg-type]
+
+
 def test_split_tag() -> None:
     assert _split_tag(r"a \\ b") == ["a", "b"]
     assert _split_tag(r"a \ b") == [r"a \ b"]
