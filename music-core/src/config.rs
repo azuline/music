@@ -752,7 +752,8 @@ fn expanduser(path: &str) -> Option<PathBuf> {
     let expanded = match path.strip_prefix('~') {
         None => PathBuf::from(path),
         Some("") => home_dir(),
-        Some(rest) => home_dir().join(rest.strip_prefix('/')?),
+        // The rest must not start with a separator, or joining it would replace the home directory.
+        Some(rest) => home_dir().join(rest.strip_prefix('/')?.trim_start_matches('/')),
     };
     let normalized: PathBuf = expanded.components().collect();
     Some(if normalized.as_os_str().is_empty() {
@@ -1123,6 +1124,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn test_expanduser() {
+        let home = home_dir();
+        assert_eq!(expanduser("~"), Some(home.clone()));
+        assert_eq!(expanduser("~/"), Some(home.clone()));
+        assert_eq!(expanduser("~/Music"), Some(home.join("Music")));
+        assert_eq!(expanduser("~//Music/./a//b/"), Some(home.join("Music/a/b")));
+        assert_eq!(expanduser("~someone/Music"), None);
+        assert_eq!(expanduser("/a//b/./c/"), Some(PathBuf::from("/a/b/c")));
+        assert_eq!(expanduser("a/~/b"), Some(PathBuf::from("a/~/b")));
+        assert_eq!(expanduser(""), Some(PathBuf::from(".")));
     }
 
     #[test]
