@@ -947,9 +947,7 @@ def test_rules_execution_negated_matcher_on_missing_tags(config: Config, source_
         ("not 'tracktitle:^Unknown Title$' and releasetitle:Blackpink", [r1t1, r1t2]),
         ("releasetitle:Carly or not tracktitle:Track", [r1t1, r2t1, r2t2]),
     ]
-    value = 100
-    for matcher, expected in cases:
-        value += 1
+    for value, (matcher, expected) in enumerate(cases, start=101):
         assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
 
     # Above READ_CACHE_FILTER_THRESHOLD matched tracks, the rule engine filters the matches with the
@@ -963,8 +961,7 @@ def test_rules_execution_negated_matcher_on_missing_tags(config: Config, source_
         shutil.copyfile(TEST_TAGGER / "track5.opus.ogg", big_release / f"{i:03d}.opus")
     update_cache(config)
     big_tags = [AudioTags.from_file(big_release / f"{i:03d}.opus") for i in (0, READ_CACHE_FILTER_THRESHOLD - 1)]
-    for matcher, expected in cases:
-        value += 1
+    for value, (matcher, expected) in enumerate(cases, start=201):
         # An expression in which every matcher is negated cannot be narrowed by the fast search.
         only_negated = not list_matchers(Matcher.parse(matcher), include_negated=False)
         matcher = f"({matcher}) and not 'releasetitle:^A Cool Album$'"
@@ -999,9 +996,7 @@ def test_rules_execution_de_morgan_and_double_negation(config: Config, source_di
         (f"{a} or not {a}", everything),
         (f"not ({a} or not {a})", []),
     ]
-    value = 100
-    for matcher, expected in cases:
-        value += 1
+    for value, (matcher, expected) in enumerate(cases, start=101):
         assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
         update_cache(config)
 

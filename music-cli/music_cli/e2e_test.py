@@ -102,6 +102,19 @@ def test_releases(music: Music, isolated_dir: Path) -> None:
     assert {r["releasetitle"] for r in releases} == {"I Love Blackpink", "I Love NewJeans", "I Love Carly"}
     assert len(_json(music("releases", "print-all", "releasetitle:NewJeans"))) == 1
 
+    def titles(matcher: str) -> set[str]:
+        return {r["releasetitle"] for r in _json(music("releases", "print-all", matcher))}
+
+    assert titles("releasetitle:NewJeans or releaseartist:BLACKPINK") == {"I Love NewJeans", "I Love Blackpink"}
+    assert titles("not (releasetitle:NewJeans or releaseartist:BLACKPINK)") == {"I Love Carly"}
+    assert titles("not ('releasetitle:^I Love' and genre:^K-Pop$)") == {"I Love Carly"}
+    assert titles("not not releasetitle:'I Love Carly'") == {"I Love Carly"}
+    # A matcher that fails to parse prints where it went wrong.
+    res = music("releases", "print-all", "releasetitle:I Love Carly", exit_code=1)
+    assert "Expected `and` or `or` between matchers" in str(res.exception)
+    res = music("releases", "print-all", "releasetitle:NewJeans and tracktitle:Track", exit_code=1)
+    assert "tracktitle" in str(res.exception)
+
     # Releases can be addressed by both UUID and source path.
     release = _release(music, "I Love Blackpink")
     rid, rpath = release["id"], release["source_path"]
@@ -165,6 +178,10 @@ def test_tracks(music: Music) -> None:
     assert (
         len(_json(music("tracks", "print-all", "tracktitle:'^Track 1$' and not releasetitle:'I Love Blackpink'"))) == 2
     )
+    assert len(_json(music("tracks", "print-all", "not ('tracktitle:^Track 1$' and releaseartist:BLACKPINK)"))) == 5
+    assert len(_json(music("tracks", "print-all", "not ('tracktitle:^Track 1$' or releaseartist:BLACKPINK)"))) == 2
+    assert len(_json(music("tracks", "print-all", "not not 'tracktitle:^Track 1$'"))) == 3
+    assert "Unclosed parenthesis" in str(music("tracks", "print-all", "(tracktitle:Track", exit_code=1).exception)
 
     # Tracks can be addressed by both UUID and source path.
     track = tracks[0]
@@ -237,6 +254,32 @@ def test_rules(music: Music, config_path: Path) -> None:
     music("rules", "run", "--yes", "releasetitle:Blackpink", "genre/add:K-Pop Girl Group")
     assert "K-Pop Girl Group" in _release(music, "I Love Blackpink")["genres"]
 
+    # The matcher and the ignore matchers can be boolean expressions.
+    music(
+        "rules",
+        "run",
+        "--yes",
+        "not (releasetitle:Blackpink or releasetitle:'I Love Carly')",
+        "genre/add:Not Blackpink",
+        "--ignore",
+        "'tracktitle:^Track 2$' and not tracknumber:^2$",
+    )
+    assert [
+        t
+        for t in ["I Love Blackpink", "I Love NewJeans", "I Love Carly"]
+        if "Not Blackpink" in _release(music, t)["genres"]
+    ] == ["I Love NewJeans"]
+    music(
+        "rules", "run", "--yes", "not not releasetitle:Carly and not genre:^K-Pop$", "tracktitle/replace:Call Me Maybe"
+    )
+    assert sorted(
+        (t["releasetitle"], t["tracktitle"])
+        for t in _json(music("tracks", "print-all", "tracktitle:Call or not genre:Pop"))
+    ) == [("I Love Carly", "Call Me Maybe"), ("I Love Carly", "Call Me Maybe")]
+    res = music("rules", "run", "--yes", "releasetitle:Carly and", "genre/add:Broken", exit_code=1)
+    assert "Expected a matcher, found end of string" in str(res.exception)
+    assert "Broken" not in _release(music, "I Love Carly")["genres"]
+
     # Without --yes, the rule waits for confirmation. Decline it.
     res = CliRunner().invoke(
         cli,
@@ -252,6 +295,25 @@ def test_rules(music: Music, config_path: Path) -> None:
     music("rules", "run-stored", "--yes")
     assert "Stored" in _release(music, "I Love NewJeans")["genres"]
     assert "Stored" not in _release(music, "I Love Blackpink")["genres"]
+
+    # A stored rule can spread a boolean expression with quoted patterns over multiple lines.
+    with config_path.open("a") as fp:
+        fp.write(
+            '''
+[[stored_metadata_rules]]
+matcher = """
+not (
+    releasetitle:'I Love NewJeans'
+    or "releasetitle:^I Love Carly$"
+)
+and not tracktitle:"^Track 2$"
+"""
+actions = ["tracktitle/replace:Stored Multiline"]
+'''
+        )
+    music("rules", "run-stored", "--yes")
+    stored = _json(music("tracks", "print-all", "'tracktitle:^Stored Multiline$'"))
+    assert [(t["releasetitle"], t["tracknumber"]) for t in stored] == [("I Love Blackpink", "1")]
 
 
 def test_cache_update_picks_up_source_changes(music: Music, isolated_dir: Path) -> None:

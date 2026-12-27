@@ -98,12 +98,29 @@ def test_find_matching_tracks_boolean_expression(config: Config) -> None:
     assert find("not ('artist:^Techno Man$' or descriptor:^Wet$)") == everything - {"t1", "t2", "t3"}
     assert find("'artist:^Techno Man$' and not 'tracktitle:Track 2'") == {"t1"}
     assert find("not not descriptor:^Wet$") == {"t3"}
+    assert find("not not not descriptor:^Wet$") == everything - {"t3"}
+    # De Morgan: negating a group is the same as negating its matchers and swapping the operator.
+    assert find("not ('artist:^Techno Man$' and 'tracktitle:Track 2')") == everything - {"t2"}
+    assert find("not 'artist:^Techno Man$' or not 'tracktitle:Track 2'") == everything - {"t2"}
+    assert find("not 'artist:^Techno Man$' and not descriptor:^Wet$") == everything - {"t1", "t2", "t3"}
+    assert find("not (not 'artist:^Techno Man$' or not 'tracktitle:Track 2')") == {"t2"}
+    assert find("not (not 'artist:^Techno Man$' and not descriptor:^Wet$)") == {"t1", "t2", "t3"}
+    assert find("not ('artist:^Techno Man$' and not 'tracktitle:Track 2')") == everything - {"t1"}
+    # A contradiction matches nothing and a tautology matches everything.
+    assert find("descriptor:^Wet$ and not descriptor:^Wet$") == set()
+    assert find("descriptor:^Wet$ or not descriptor:^Wet$") == everything
+    assert find("not tracktitle:lalala") == everything
+    assert find("not tracktitle:") == set()
     # `and` binds tighter than `or`, unless parentheses say otherwise.
     assert find("descriptor:Wet or 'artist:Techno Man' and 'tracktitle:Track 2'") == {"t2", "t3"}
     assert find("(descriptor:Wet or 'artist:Techno Man') and 'tracktitle:Track 2'") == {"t2"}
     # The search can be limited to some of the tracks.
     assert find("'artist:^Techno Man$' or descriptor:^Wet$", ["t2", "t3"]) == {"t2", "t3"}
     assert find("not descriptor:^Wet$", ["t2", "t3"]) == {"t2"}
+    assert find("not ('artist:^Techno Man$' and 'tracktitle:Track 2')", ["t2", "t3"]) == {"t3"}
+    assert find("not ('artist:^Techno Man$' or descriptor:^Wet$)", ["t2", "t3"]) == set()
+    assert find("not not descriptor:^Wet$", ["t1", "t2"]) == set()
+    assert find("not tracktitle:lalala", []) == set()
     assert find("'artist:^Techno Man$' and not 'tracktitle:Track 2'", ["t2", "t3"]) == set()
     # A matcher matches the same aliases inside of an expression as it does on its own.
     aliased = dataclasses.replace(

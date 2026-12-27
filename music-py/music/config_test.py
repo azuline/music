@@ -20,6 +20,9 @@ from music.config import (
 from music.rule_parser import (
     Action,
     Matcher,
+    MatcherAnd,
+    MatcherNot,
+    MatcherOr,
     Pattern,
     ReplaceAction,
     Rule,
@@ -314,6 +317,142 @@ def test_config_full() -> None:
                 pinned_prefix="+",
             ),
         )
+
+
+def test_config_stored_metadata_rules_boolean_expression(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    config = 'music_source_dir = "~/.music-src"\nvfs.mount_dir = "~/music"\n'
+    # Boolean expressions can be split over multiple lines with multi-line strings. Literal strings
+    # (single quotes) keep double quotes and backslashes as they are, basic strings (double quotes)
+    # need them escaped.
+    path.write_text(
+        config
+        + '''
+[[stored_metadata_rules]]
+matcher = """
+(genre:^K-Pop$ or "genre:^Dream Pop$")
+and not label:"^SM Entertainment$"
+"""
+actions = ["genre/add:Pop"]
+ignore = ["""
+releasetitle:Live
+or not releasetype:^album$
+"""]
+
+[[stored_metadata_rules]]
+matcher = \'\'\'
+not (
+    tracktitle:"^Intro$" and
+    not 'releaseartist:^Guns N'' Roses$'
+) or
+    tracktitle:'(Live)$':i
+\'\'\'
+actions = ["tracktitle/replace:x"]
+
+[[stored_metadata_rules]]
+matcher = "not \\"tracktitle:^The \\"\\"Best\\"\\" Song$\\" and genre:'not'"
+actions = ["genre/replace:Best"]
+'''
+    )
+    rules = Config.parse(config_path_override=path).stored_metadata_rules
+    assert [(r.matcher, r.ignore) for r in rules] == [
+        (
+            MatcherAnd([
+                MatcherOr([
+                    Matcher(["genre"], Pattern("K-Pop", strict_start=True, strict_end=True)),
+                    Matcher(["genre"], Pattern("Dream Pop", strict_start=True, strict_end=True)),
+                ]),
+                MatcherNot(Matcher(["label"], Pattern("SM Entertainment", strict_start=True, strict_end=True))),
+            ]),
+            [
+                MatcherOr([
+                    Matcher(["releasetitle"], Pattern("Live")),
+                    MatcherNot(Matcher(["releasetype"], Pattern("album", strict_start=True, strict_end=True))),
+                ])
+            ],
+        ),
+        (
+            MatcherOr([
+                MatcherNot(
+                    MatcherAnd([
+                        Matcher(["tracktitle"], Pattern("Intro", strict_start=True, strict_end=True)),
+                        MatcherNot(
+                            Matcher(
+                                ["releaseartist"],
+                                Pattern("Guns N' Roses", strict_start=True, strict_end=True),
+                            )
+                        ),
+                    ])
+                ),
+                Matcher(["tracktitle"], Pattern("(Live)", strict_end=True, case_insensitive=True)),
+            ]),
+            [],
+        ),
+        (
+            MatcherAnd([
+                MatcherNot(Matcher(["tracktitle"], Pattern('The "Best" Song', strict_start=True, strict_end=True))),
+                Matcher(["genre"], Pattern("not")),
+            ]),
+            [],
+        ),
+    ]
+    # Stored rules print on a single line, which parses back into the same rule.
+    assert [str(r.matcher) for r in rules] == [
+        '(genre:^K-Pop$ or "genre:^Dream Pop$") and not "label:^SM Entertainment$"',
+        """not (tracktitle:^Intro$ and not "releaseartist:^Guns N' Roses$") or "tracktitle:(Live)$:i\"""",
+        'not "tracktitle:^The ""Best"" Song$" and genre:not',
+    ]
+    assert [Matcher.parse(str(r.matcher)) for r in rules] == [r.matcher for r in rules]
+
+    # A syntax error in a multi-line matcher points into the line that it is on.
+    path.write_text(
+        config
+        + '''
+[[stored_metadata_rules]]
+matcher = """
+genre:^K-Pop$
+and (genre:^Dream Pop$ or label:x)
+"""
+actions = ["genre/add:Pop"]
+'''
+    )
+    with pytest.raises(InvalidConfigValueError) as excinfo:
+        Config.parse(config_path_override=path)
+    assert (
+        click.unstyle(str(excinfo.value)).split(": ", 1)[1].split("Failed to parse matcher", 1)[1]
+        == """\
+, invalid syntax:
+
+    and (genre:^Dream Pop$ or label:x)
+                      ^
+                      Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.
+"""
+    )
+    # As does one in an ignore matcher.
+    path.write_text(
+        config
+        + '''
+[[stored_metadata_rules]]
+matcher = "genre:^K-Pop$"
+actions = ["genre/add:Pop"]
+ignore = ["""
+releasetitle:Live or
+not
+"""]
+'''
+    )
+    with pytest.raises(InvalidConfigValueError) as excinfo:
+        Config.parse(config_path_override=path)
+    assert (
+        click.unstyle(str(excinfo.value)).split("Failed to parse ignore", 1)[1]
+        == """\
+, invalid syntax:
+
+    not
+       ^
+       Expected a matcher, found end of string.
+"""
+    )
 
 
 def test_config_normalizes_unicode() -> None:

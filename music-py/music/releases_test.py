@@ -1221,6 +1221,18 @@ def test_find_matching_releases_boolean_expression(config: Config) -> None:
     assert find("'artist:^Techno Man$' and 'genre:Deep House'") == {"r1"}
     assert find("not 'artist:^Techno Man$'") == everything - {"r1"}
     assert find("not ('artist:^Techno Man$' or descriptor:^Wet$)") == everything - {"r1", "r2"}
+    assert find("not not descriptor:^Wet$") == {"r2"}
+    assert find("not not not descriptor:^Wet$") == everything - {"r2"}
+    # De Morgan: negating a group is the same as negating its matchers and swapping the operator.
+    assert find("not ('artist:^Techno Man$' and 'genre:Deep House')") == everything - {"r1"}
+    assert find("not 'artist:^Techno Man$' or not 'genre:Deep House'") == everything - {"r1"}
+    assert find("not ('artist:^Techno Man$' and descriptor:^Wet$)") == everything
+    assert find("not 'artist:^Techno Man$' and not descriptor:^Wet$") == everything - {"r1", "r2"}
+    assert find("not (not 'artist:^Techno Man$' or not 'genre:Deep House')") == {"r1"}
+    assert find("not (not 'artist:^Techno Man$' and not descriptor:^Wet$)") == {"r1", "r2"}
+    # A contradiction matches nothing and a tautology matches everything.
+    assert find("descriptor:^Wet$ and not descriptor:^Wet$") == set()
+    assert find("descriptor:^Wet$ or not descriptor:^Wet$") == everything
     assert find("releasetitle:Release and not descriptor:^Wet$") == find("releasetitle:Release") - {"r2"}
     assert find("not releasetitle:lalala", include_loose_tracks=False) == {
         r.id for r in list_releases(config, include_loose_tracks=False)
@@ -1235,6 +1247,14 @@ def test_find_matching_releases_boolean_expression(config: Config) -> None:
     assert {r.id for r in results} == {"r1", "r2"}
     results = find_releases_with_matching_track(config, Matcher.parse("not descriptor:^Wet$ and not genre:House"))
     assert {r.id for r in results} == everything - {"r1", "r2"}
+    results = find_releases_with_matching_track(config, Matcher.parse("not (descriptor:^Wet$ or genre:House)"))
+    assert {r.id for r in results} == everything - {"r1", "r2"}
+    # A release is found if any of its tracks match, so a negated track matcher excludes a release
+    # only if all of its tracks match the negated matcher.
+    results = find_releases_with_matching_track(config, Matcher.parse("not 'tracktitle:^Track 2$'"))
+    assert {r.id for r in results} == everything
+    results = find_releases_with_matching_track(config, Matcher.parse("not tracktitle:Track"))
+    assert "r1" not in {r.id for r in results}
 
 
 @pytest.mark.usefixtures("seeded_cache")

@@ -325,7 +325,11 @@ def test_rule_parse_matcher_expression_negation() -> None:
         table = []
         for bits in range(2 ** len(needles)):
             matching = {n for i, n in enumerate(needles) if bits & (1 << i)}
-            table.append(evaluate_matcher(matcher, lambda m, matching=matching: m.pattern.needle in matching))
+
+            def matches(m: Matcher, matching: set[str] = matching) -> bool:
+                return m.pattern.needle in matching
+
+            table.append(evaluate_matcher(matcher, matches))
         return table
 
     for left, right in [
