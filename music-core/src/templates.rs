@@ -448,7 +448,8 @@ fn build_environment() -> Environment<'static> {
             };
             let fillchar = match fillchar {
                 Some(fillchar) => fillchar,
-                None => kwargs.get::<Option<&str>>("fillchar")?.unwrap_or(" "),
+                None if kwargs.has("fillchar") => kwargs.get("fillchar")?,
+                None => " ",
             };
             kwargs.assert_all_used()?;
             let mut chars = fillchar.chars();
@@ -1302,6 +1303,7 @@ mod tests {
             "{{ '5' | rjust(3, 'ab') }}",
             "{{ '5' | rjust }}",
             "{{ '5' | rjust(3, nope='0') }}",
+            "{{ '5' | rjust(3, fillchar=none) }}",
             // The documented differences from Jinja2: no methods of Python values and no % formatting.
             "{{ releasetitle.upper() }}",
             "{{ '%02d' % 5 }}",
