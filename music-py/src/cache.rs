@@ -22,7 +22,10 @@ use crate::common::{artist_mapping_from_py, artist_mapping_to_py};
 fn cache_error(py: Python<'_>, e: CacheError) -> PyErr {
     match e {
         // What Python's sqlite3 module raises.
-        CacheError::Sqlite(e) => match py.import("sqlite3").and_then(|sqlite3| sqlite3.getattr("OperationalError")) {
+        CacheError::Sqlite(e) => match py
+            .import("sqlite3")
+            .and_then(|sqlite3| sqlite3.getattr("OperationalError"))
+        {
             Ok(class) => PyErr::from_type(class.cast_into().expect("an exception class is a type"), e.to_string()),
             Err(e) => e,
         },
@@ -266,7 +269,7 @@ pub fn maybe_invalidate_cache_database(c: &Bound<'_, PyAny>) -> PyResult<()> {
 }
 
 /// The context manager that `lock` returns. The lock is taken on entry and released on exit.
-#[pyclass(name = "Lock")]
+#[pyclass(module = "music.cache")]
 pub struct Lock {
     c: Config,
     name: String,
@@ -358,8 +361,14 @@ pub fn update_cache_for_releases(
 /// to update all collages.
 #[pyfunction]
 #[pyo3(signature = (c, collage_names = None, force = false))]
-pub fn update_cache_for_collages(c: &Bound<'_, PyAny>, collage_names: Option<Vec<String>>, force: bool) -> PyResult<()> {
-    run(c, |c| cache::update_cache_for_collages(c, collage_names.as_deref(), force))
+pub fn update_cache_for_collages(
+    c: &Bound<'_, PyAny>,
+    collage_names: Option<Vec<String>>,
+    force: bool,
+) -> PyResult<()> {
+    run(c, |c| {
+        cache::update_cache_for_collages(c, collage_names.as_deref(), force)
+    })
 }
 
 #[pyfunction]
@@ -376,7 +385,9 @@ pub fn update_cache_for_playlists(
     playlist_names: Option<Vec<String>>,
     force: bool,
 ) -> PyResult<()> {
-    run(c, |c| cache::update_cache_for_playlists(c, playlist_names.as_deref(), force))
+    run(c, |c| {
+        cache::update_cache_for_playlists(c, playlist_names.as_deref(), force)
+    })
 }
 
 #[pyfunction]
@@ -473,7 +484,9 @@ pub fn list_releases<'py>(
     release_ids: Option<Vec<String>>,
     include_loose_tracks: bool,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let releases = run(c, |c| cache::list_releases(c, release_ids.as_deref(), include_loose_tracks))?;
+    let releases = run(c, |c| {
+        cache::list_releases(c, release_ids.as_deref(), include_loose_tracks)
+    })?;
     releases_to_py(c.py(), &releases)
 }
 
@@ -491,13 +504,23 @@ pub fn get_release_logtext(c: &Bound<'_, PyAny>, release_id: &str) -> PyResult<O
 }
 
 #[pyfunction]
-pub fn make_release_logtext(title: &str, releasedate: Option<&MusicDate>, artists: &Bound<'_, PyAny>) -> PyResult<String> {
+pub fn make_release_logtext(
+    title: &str,
+    releasedate: Option<&MusicDate>,
+    artists: &Bound<'_, PyAny>,
+) -> PyResult<String> {
     Ok(cache::make_release_logtext(
         title,
         releasedate.map(|date| date.0),
         &artist_mapping_from_py(artists)?,
     ))
 }
+
+/// A release and its tracks, as Python `Release` and `Track` objects.
+type ReleaseAndTracks<'py> = (Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>);
+
+/// The ID, source path, and disc total of a release, and the source path of each of its tracks.
+type ReleaseOfTracks<'py> = (String, PathBuf, i64, Bound<'py, PyDict>);
 
 /// Fetch data associated with given track IDs. Pass None to fetch all.
 #[pyfunction]
@@ -529,7 +552,7 @@ pub fn get_tracks_of_release<'py>(
 pub fn get_tracks_of_releases<'py>(
     c: &Bound<'py, PyAny>,
     releases: Vec<Bound<'py, PyAny>>,
-) -> PyResult<Vec<(Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>)>> {
+) -> PyResult<Vec<ReleaseAndTracks<'py>>> {
     let core_releases = releases
         .iter()
         .map(|release| release_from_py(release).map(Arc::new))
@@ -555,7 +578,7 @@ pub fn get_tracks_of_releases<'py>(
 pub fn list_releases_of_tracks<'py>(
     c: &Bound<'py, PyAny>,
     track_ids: Vec<String>,
-) -> PyResult<Vec<(String, PathBuf, i64, Bound<'py, PyDict>)>> {
+) -> PyResult<Vec<ReleaseOfTracks<'py>>> {
     run(c, |c| cache::list_releases_of_tracks(c, &track_ids))?
         .into_iter()
         .map(|r| {

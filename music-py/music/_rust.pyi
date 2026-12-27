@@ -7,10 +7,10 @@ pickles and prints as that class.
 """
 
 from pathlib import Path
-from typing import Any, Final, Self, final
+from typing import Any, Final, Literal, Self, final
 
 from music.audiotags import AudioFileState, AudioTags
-from music.cache import Release, Track
+from music.cache import Collage, DescriptorEntry, GenreEntry, LabelEntry, Playlist, Release, Track
 from music.common import ArtistMapping
 from music.config import Config
 from music.templates import PathContext, PathTemplateConfig, PathTemplateTriad
@@ -34,6 +34,7 @@ __all__ = [
     "InvalidReplacementValueError",
     "InvalidRuleError",
     "LabelDoesNotExistError",
+    "Lock",
     "MissingConfigKeyError",
     "MissingConfirmerError",
     "MusicDate",
@@ -54,20 +55,67 @@ __all__ = [
     "UnsupportedFiletypeError",
     "UnsupportedTagValueTypeError",
     "VERSION",
+    "artist_exists",
     "audio_tags_flush",
     "audio_tags_from_file",
+    "collage_lock_name",
     "config_parse",
+    "descriptor_exists",
     "evaluate_release_template",
     "evaluate_track_template",
+    "filter_releases",
+    "filter_tracks",
+    "find_release_datafile",
     "format_artist_string",
+    "genre_exists",
+    "get_collage",
+    "get_collage_releases",
+    "get_playlist",
+    "get_playlist_tracks",
+    "get_release",
+    "get_release_logtext",
     "get_sample_music",
+    "get_track",
+    "get_track_logtext",
+    "get_tracks_of_release",
+    "get_tracks_of_releases",
+    "label_exists",
+    "list_artists",
+    "list_case_variants",
+    "list_collages",
+    "list_descriptors",
+    "list_genres",
+    "list_labels",
+    "list_playlists",
+    "list_reflushable_track_ids",
+    "list_release_ids_in_collages",
+    "list_releases",
+    "list_releases_of_tracks",
+    "list_track_ids_in_playlists",
+    "list_tracks",
+    "lock",
+    "make_release_logtext",
+    "make_track_logtext",
+    "maybe_invalidate_cache_database",
     "normalize_unicode",
     "parse_artist_string",
     "path_template_config_parse",
     "path_template_triad_parse",
+    "playlist_lock_name",
     "read_audio_file_state",
     "read_embedded_arts",
+    "release_lock_name",
+    "release_within_collage",
     "remove_embedded_arts",
+    "track_within_playlist",
+    "track_within_release",
+    "update_cache",
+    "update_cache_evict_nonexistent_collages",
+    "update_cache_evict_nonexistent_playlists",
+    "update_cache_evict_nonexistent_releases",
+    "update_cache_for_collages",
+    "update_cache_for_playlists",
+    "update_cache_for_releases",
 ]
 
 VERSION: Final[str]
@@ -234,3 +282,140 @@ def get_sample_music(c: Config) -> tuple[tuple[Release, Track], tuple[Release, T
 TRANSITIVE_PARENT_GENRES: Final[dict[str, list[str]]]
 TRANSITIVE_CHILD_GENRES: Final[dict[str, list[str]]]
 IMMEDIATE_CHILD_GENRES: Final[dict[str, list[str]]]
+
+# music.cache
+
+@final
+class Lock:
+    def __enter__(self) -> None: ...
+    def __exit__(self, *_args: object) -> bool: ...
+
+def maybe_invalidate_cache_database(c: Config) -> None: ...
+def lock(c: Config, name: str, timeout: float = 1.0) -> Lock: ...
+def release_lock_name(release_id: str) -> str: ...
+def collage_lock_name(collage_name: str) -> str: ...
+def playlist_lock_name(playlist_name: str) -> str: ...
+def find_release_datafile(release_dir: Path) -> Path | None: ...
+def update_cache(
+    c: Config,
+    force: bool = False,
+    force_multiprocessing: bool = False,
+) -> None: ...
+def update_cache_evict_nonexistent_releases(c: Config) -> None: ...
+def update_cache_for_releases(
+    c: Config,
+    release_dirs: list[Path] | None = None,
+    force: bool = False,
+    force_multiprocessing: bool = False,
+) -> None: ...
+def update_cache_for_collages(
+    c: Config,
+    collage_names: list[str] | None = None,
+    force: bool = False,
+) -> None: ...
+def update_cache_evict_nonexistent_collages(c: Config) -> None: ...
+def update_cache_for_playlists(
+    c: Config,
+    playlist_names: list[str] | None = None,
+    force: bool = False,
+) -> None: ...
+def update_cache_evict_nonexistent_playlists(c: Config) -> None: ...
+def filter_releases(
+    c: Config,
+    *,
+    release_artist_filter: str | None = None,
+    all_artist_filter: str | None = None,
+    genre_filter: str | None = None,
+    descriptor_filter: str | None = None,
+    label_filter: str | None = None,
+    release_type_filter: str | None = None,
+    new: bool | None = None,
+    favorite: bool | None = None,
+    include_loose_tracks: bool = True,
+) -> list[Release]: ...
+def filter_tracks(
+    c: Config,
+    track_artist_filter: str | None = None,
+    release_artist_filter: str | None = None,
+    all_artist_filter: str | None = None,
+    genre_filter: str | None = None,
+    descriptor_filter: str | None = None,
+    label_filter: str | None = None,
+    new: bool | None = None,
+    favorite: bool | None = None,
+    track_ids: list[str] | None = None,
+) -> list[Track]: ...
+def list_releases(
+    c: Config,
+    release_ids: list[str] | None = None,
+    *,
+    include_loose_tracks: bool = True,
+) -> list[Release]: ...
+def get_release(c: Config, release_id: str) -> Release | None: ...
+def get_release_logtext(c: Config, release_id: str) -> str | None: ...
+def make_release_logtext(
+    title: str,
+    releasedate: MusicDate | None,
+    artists: ArtistMapping,
+) -> str: ...
+def list_tracks(c: Config, track_ids: list[str] | None = None) -> list[Track]: ...
+def get_track(c: Config, uuid: str) -> Track | None: ...
+def get_tracks_of_release(
+    c: Config,
+    release: Release,
+) -> list[Track]: ...
+def get_tracks_of_releases(
+    c: Config,
+    releases: list[Release],
+) -> list[tuple[Release, list[Track]]]: ...
+def list_releases_of_tracks(c: Config, track_ids: list[str]) -> list[tuple[str, Path, int, dict[str, Path]]]: ...
+def list_reflushable_track_ids(c: Config) -> tuple[set[str], set[str]]: ...
+def track_within_release(
+    c: Config,
+    track_id: str,
+    release_id: str,
+) -> bool | None: ...
+def track_within_playlist(
+    c: Config,
+    track_id: str,
+    playlist_name: str,
+) -> bool: ...
+def release_within_collage(
+    c: Config,
+    release_id: str,
+    collage_name: str,
+) -> bool: ...
+def get_track_logtext(c: Config, track_id: str) -> str | None: ...
+def make_track_logtext(
+    title: str,
+    artists: ArtistMapping,
+    releasedate: MusicDate | None,
+    suffix: str,
+) -> str: ...
+def list_playlists(c: Config) -> list[str]: ...
+def get_playlist(c: Config, playlist_name: str) -> Playlist | None: ...
+def get_playlist_tracks(c: Config, playlist_name: str) -> list[Track]: ...
+def list_collages(c: Config) -> list[str]: ...
+def get_collage(c: Config, collage_name: str) -> Collage | None: ...
+def get_collage_releases(c: Config, collage_name: str) -> list[Release]: ...
+def list_release_ids_in_collages(
+    c: Config,
+    collage_names: list[str],
+    *,
+    release_ids: list[str] | None = None,
+) -> set[str]: ...
+def list_track_ids_in_playlists(
+    c: Config,
+    playlist_names: list[str],
+    *,
+    track_ids: list[str] | None = None,
+) -> set[str]: ...
+def list_artists(c: Config) -> list[str]: ...
+def artist_exists(c: Config, artist: str) -> bool: ...
+def list_genres(c: Config) -> list[GenreEntry]: ...
+def genre_exists(c: Config, genre: str) -> bool: ...
+def list_descriptors(c: Config) -> list[DescriptorEntry]: ...
+def descriptor_exists(c: Config, descriptor: str) -> bool: ...
+def list_labels(c: Config) -> list[LabelEntry]: ...
+def label_exists(c: Config, label: str) -> bool: ...
+def list_case_variants(c: Config, entity: Literal["artist", "genre", "label"], name: str) -> list[str]: ...

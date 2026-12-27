@@ -177,7 +177,9 @@ fn is_audio_file(p: &Path) -> bool {
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The modification time of a file as the cache stores it: in seconds, formatted the way that
@@ -185,7 +187,9 @@ fn file_name(p: &Path) -> String {
 /// whether a file has changed.
 fn mtime_of(p: &Path) -> io::Result<String> {
     let metadata = fs::metadata(p)?;
-    Ok(repr_float(metadata.mtime() as f64 + 1e-9 * metadata.mtime_nsec() as f64))
+    Ok(repr_float(
+        metadata.mtime() as f64 + 1e-9 * metadata.mtime_nsec() as f64,
+    ))
 }
 
 fn unix_time() -> f64 {
@@ -256,7 +260,9 @@ pub fn maybe_invalidate_cache_database(c: &Config) -> Result<()> {
     let config_hash = sha256_hex(config_hash_fields.as_bytes());
 
     debug!("beginning database migration process via cache invalidation schema hashes");
-    debug!("calculated cache invalidation schema hashes as schema_hash={schema_hash:?} and config_hash={config_hash:?}");
+    debug!(
+        "calculated cache invalidation schema hashes as schema_hash={schema_hash:?} and config_hash={config_hash:?}"
+    );
 
     {
         let conn = connect(c)?;
@@ -272,12 +278,16 @@ pub fn maybe_invalidate_cache_database(c: &Config) -> Result<()> {
         )?;
         if has_schema_hash {
             let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
-                .query_row("SELECT schema_hash, config_hash, version FROM _schema_hash", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
+                .query_row(
+                    "SELECT schema_hash, config_hash, version FROM _schema_hash",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
                 .optional()?;
             if let Some((db_schema_hash, db_config_hash, db_version)) = row {
-                debug!("current cache database has hashes schema_hash={db_schema_hash:?} and config_hash={db_config_hash:?}");
+                debug!(
+                    "current cache database has hashes schema_hash={db_schema_hash:?} and config_hash={db_config_hash:?}"
+                );
                 if db_schema_hash.as_deref() == Some(&schema_hash)
                     && db_config_hash.as_deref() == Some(&config_hash)
                     && db_version.as_deref() == Some(VERSION)
@@ -347,7 +357,9 @@ pub fn lock(c: &Config, name: &str, timeout: f64) -> Result<Lock> {
     loop {
         let conn = connect(c)?;
         let max_valid_until: Option<f64> =
-            conn.query_row("SELECT MAX(valid_until) FROM locks WHERE name = ?1", [name], |row| row.get(0))?;
+            conn.query_row("SELECT MAX(valid_until) FROM locks WHERE name = ?1", [name], |row| {
+                row.get(0)
+            })?;
         // If a lock exists, sleep until the lock is available. All locks should be very short
         // lived, so this shouldn't be a big performance penalty.
         if let Some(valid_until) = max_valid_until
@@ -663,7 +675,15 @@ impl MetaHasher {
     }
 
     fn artists(&mut self, x: &ArtistMapping) {
-        for role in [&x.composer, &x.conductor, &x.djmixer, &x.guest, &x.main, &x.producer, &x.remixer] {
+        for role in [
+            &x.composer,
+            &x.conductor,
+            &x.djmixer,
+            &x.guest,
+            &x.main,
+            &x.producer,
+            &x.remixer,
+        ] {
             for artist in role {
                 self.boolean(artist.alias);
                 self.text(&artist.name);
@@ -1000,7 +1020,11 @@ fn update_cache_for_releases_executor(
             let release = cached_release_from_view(c, row, false)?;
             cached_releases.insert(release.id.clone(), (release, HashMap::new()));
         }
-        debug!("Found {}/{} releases in cache", cached_releases.len(), release_dirs.len());
+        debug!(
+            "Found {}/{} releases in cache",
+            cached_releases.len(),
+            release_dirs.len()
+        );
 
         let mut stmt = conn.prepare("SELECT * FROM tracks_view WHERE release_id IN rarray(?1)")?;
         let mut rows = stmt.query([Rc::clone(&release_uuids)])?;
@@ -1056,8 +1080,14 @@ fn update_cache_for_releases_executor(
         // any tracks, skip it. And if it does not have any tracks, but is in the cache, remove
         // it from the cache.
         let Some(first_audio_file) = files.iter().find(|f| is_audio_file(f)) else {
-            debug!("Did not find any audio files in release {}, skipping", source_path.display());
-            debug!("Scheduling cache deletion for empty directory release {}", source_path.display());
+            debug!(
+                "Did not find any audio files in release {}, skipping",
+                source_path.display()
+            );
+            debug!(
+                "Scheduling cache deletion for empty directory release {}",
+                source_path.display()
+            );
             upd_delete_source_paths.push(path_str(&source_path));
             continue;
         };
@@ -1068,7 +1098,9 @@ fn update_cache_for_releases_executor(
 
         // Fetch the release from the cache. We will be updating this value on-the-fly, so
         // instantiate to zero values if we do not have a default value.
-        let cached = preexisting_release_id.as_ref().and_then(|id| cached_releases.remove(id));
+        let cached = preexisting_release_id
+            .as_ref()
+            .and_then(|id| cached_releases.remove(id));
         let (mut release, cached_tracks) = cached.unwrap_or_else(|| {
             debug!(
                 "First-time unidentified release found at release {}, writing UUID and new",
@@ -1121,7 +1153,10 @@ fn update_cache_for_releases_executor(
 
         // Handle source path change; if it's changed, update the release.
         if source_path != release.source_path {
-            debug!("Source path change detected for release {}, updating", source_path.display());
+            debug!(
+                "Source path change detected for release {}, updating",
+                source_path.display()
+            );
             release.source_path = source_path.clone();
             release_dirty = true;
         }
@@ -1137,7 +1172,10 @@ fn update_cache_for_releases_executor(
             Ok(DatafileSync::Changed) => release_dirty = true,
             Ok(DatafileSync::SkipRelease) => continue,
             Err(CacheError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                warn!("Skipping update on {}: directory no longer exists", source_path.display());
+                warn!(
+                    "Skipping update on {}: directory no longer exists",
+                    source_path.display()
+                );
                 continue;
             }
             Err(e) => return Err(e),
@@ -1150,7 +1188,10 @@ fn update_cache_for_releases_executor(
             .find(|f| valid_cover_arts.contains(&file_name(f).to_lowercase()))
             .cloned();
         if cover != release.cover_image_path {
-            debug!("Cover art file for release {} updated to path {cover:?}", source_path.display());
+            debug!(
+                "Cover art file for release {} updated to path {cover:?}",
+                source_path.display()
+            );
             release.cover_image_path = cover;
             release_dirty = true;
         }
@@ -1224,7 +1265,9 @@ fn update_cache_for_releases_executor(
                         None => track_lookup.insert(connect(c)?),
                     };
                     let holder: Option<String> = conn
-                        .query_row("SELECT source_path FROM tracks WHERE id = ?1", [track_id], |row| row.get(0))
+                        .query_row("SELECT source_path FROM tracks WHERE id = ?1", [track_id], |row| {
+                            row.get(0)
+                        })
                         .optional()?;
                     if let Some(holder) = holder.map(PathBuf::from)
                         && loses_duplicate_id(f, &holder)
@@ -1275,25 +1318,37 @@ fn update_cache_for_releases_executor(
                 }
 
                 if tags.originaldate != release.originaldate {
-                    debug!("Release original year change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release original year change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.originaldate = tags.originaldate;
                     release_dirty = true;
                 }
 
                 if tags.compositiondate != release.compositiondate {
-                    debug!("Release composition year change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release composition year change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.compositiondate = tags.compositiondate;
                     release_dirty = true;
                 }
 
                 if tags.edition != release.edition {
-                    debug!("Release edition change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release edition change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.edition = tags.edition.clone();
                     release_dirty = true;
                 }
 
                 if tags.catalognumber != release.catalognumber {
-                    debug!("Release catalog number change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release catalog number change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.catalognumber = tags.catalognumber.clone();
                     release_dirty = true;
                 }
@@ -1312,14 +1367,20 @@ fn update_cache_for_releases_executor(
                 }
 
                 if tags.secondarygenre != release.secondary_genres {
-                    debug!("Release secondary genre change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release secondary genre change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.secondary_genres = uniq(tags.secondarygenre.clone());
                     release.parent_secondary_genres = get_parent_genres(&release.secondary_genres);
                     release_dirty = true;
                 }
 
                 if tags.descriptor != release.descriptors {
-                    debug!("Release descriptor change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release descriptor change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.descriptors = uniq(tags.descriptor.clone());
                     release_dirty = true;
                 }
@@ -1331,7 +1392,10 @@ fn update_cache_for_releases_executor(
                 }
 
                 if tags.releaseartists != release.releaseartists {
-                    debug!("Release artists change detected for {}, updating", source_path.display());
+                    debug!(
+                        "Release artists change detected for {}, updating",
+                        source_path.display()
+                    );
                     release.releaseartists = tags.releaseartists.clone();
                     release_dirty = true;
                 }
@@ -1409,14 +1473,20 @@ fn update_cache_for_releases_executor(
         // Now set the tracktotals and disctotals.
         let disctotal = totals_ctr.len() as i64;
         if release.disctotal != disctotal {
-            debug!("Release disctotal change detected for {}, updating", release.source_path.display());
+            debug!(
+                "Release disctotal change detected for {}, updating",
+                release.source_path.display()
+            );
             release_dirty = true;
             release.disctotal = disctotal;
         }
         for track in &mut tracks {
             let tracktotal = totals_ctr[&track.discnumber];
             if tracktotal != track.tracktotal {
-                debug!("Track tracktotal change detected for {}, updating", track.source_path.display());
+                debug!(
+                    "Track tracktotal change detected for {}, updating",
+                    track.source_path.display()
+                );
                 track.tracktotal = tracktotal;
                 track_ids_to_insert.insert(track.id.clone());
             }
@@ -1439,7 +1509,10 @@ fn update_cache_for_releases_executor(
         }
 
         if release_dirty {
-            debug!("Scheduling upsert for dirty release in database: {}", release.source_path.display());
+            debug!(
+                "Scheduling upsert for dirty release in database: {}",
+                release.source_path.display()
+            );
             upd_releases.push(ReleaseUpsert {
                 metahash: sha256_release(&release),
                 release: release.clone(),
@@ -1450,7 +1523,10 @@ fn update_cache_for_releases_executor(
             if !track_ids_to_insert.contains(&track.id) {
                 continue;
             }
-            debug!("Scheduling upsert for dirty track in database: {}", track.source_path.display());
+            debug!(
+                "Scheduling upsert for dirty track in database: {}",
+                track.source_path.display()
+            );
             let (needs_tag_flush, has_embedded_art) = cached_reflush_states[&track.id];
             upd_tracks.push(TrackUpsert {
                 metahash: sha256_track(&track, &release),
@@ -1465,7 +1541,13 @@ fn update_cache_for_releases_executor(
     debug!("Release update scheduling loop time {:?}", loop_start.elapsed());
 
     let exec_start = Instant::now();
-    let updated = execute_release_updates(c, upd_delete_source_paths, upd_unknown_cached_tracks, upd_releases, upd_tracks)?;
+    let updated = execute_release_updates(
+        c,
+        upd_delete_source_paths,
+        upd_unknown_cached_tracks,
+        upd_releases,
+        upd_tracks,
+    )?;
     debug!("Database execution loop time {:?}", exec_start.elapsed());
     Ok(updated)
 }
@@ -1546,7 +1628,10 @@ fn read_datafile(
     release.favorite = datafile.favorite;
     release.rating = datafile.rating;
     release.added_at = datafile.added_at;
-    debug!("Updating values in stored data file for release {}", source_path.display());
+    debug!(
+        "Updating values in stored data file for release {}",
+        source_path.display()
+    );
     if new_resolved_data != diskdata {
         // And then write the data back to disk if it changed. This allows us to update datafiles
         // to contain newer default values.
@@ -1837,7 +1922,10 @@ fn execute_release_updates(
                 u.metahash,
             ])?;
         }
-        conn.execute("DELETE FROM tracks_artists WHERE track_id IN rarray(?1)", [Rc::clone(&upd_track_ids)])?;
+        conn.execute(
+            "DELETE FROM tracks_artists WHERE track_id IN rarray(?1)",
+            [Rc::clone(&upd_track_ids)],
+        )?;
         let mut insert =
             conn.prepare("INSERT INTO tracks_artists (track_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)")?;
         for u in &upd_tracks {
@@ -1963,7 +2051,9 @@ fn execute_release_updates(
     // update in the No Op case, not to optimize the invalidation case.
     let names = |query: &str, ids: &Rc<Vec<Value>>| -> Result<Vec<String>> {
         let mut stmt = conn.prepare(query)?;
-        let names = stmt.query_map([Rc::clone(ids)], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let names = stmt
+            .query_map([Rc::clone(ids)], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(names)
     };
     let update_collages = names(
@@ -1995,7 +2085,8 @@ type NamedFile = (PathBuf, String, PathBuf);
 /// List the collage/playlist files in a directory, along with every path in the directory. Pass
 /// None to list all of them, or the names to list.
 fn list_named_files(dir: &Path, names: Option<&[String]>, entity: &str) -> io::Result<(Vec<NamedFile>, Vec<PathBuf>)> {
-    let names: Option<Vec<String>> = names.map(|names| names.iter().map(|n| normalize_unicode(n).into_owned()).collect());
+    let names: Option<Vec<String>> =
+        names.map(|names| names.iter().map(|n| normalize_unicode(n).into_owned()).collect());
     let mut all_files_in_dir: Vec<PathBuf> = fs::read_dir(dir)?
         .map(|entry| entry.map(|e| e.path()))
         .collect::<io::Result<_>>()?;
@@ -2007,7 +2098,10 @@ fn list_named_files(dir: &Path, names: Option<&[String]>, entity: &str) -> io::R
             continue;
         }
         if !path.is_file() {
-            debug!("Skipping processing {entity} {} because it is not a file", file_name(path));
+            debug!(
+                "Skipping processing {entity} {} because it is not a file",
+                file_name(path)
+            );
             continue;
         }
         let name = normalize_unicode(&file_stem(path)).into_owned();
@@ -2019,7 +2113,9 @@ fn list_named_files(dir: &Path, names: Option<&[String]>, entity: &str) -> io::R
 }
 
 fn file_stem(p: &Path) -> String {
-    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Keep one file per collage/playlist name. Names are Unicode normalized, so two files can have the
@@ -2070,10 +2166,7 @@ fn toml_entries(data: &toml::Table, key: &str, source_path: &Path) -> Result<Vec
     let invalid = || CacheError::Decode(format!("Invalid `{key}` in {}", source_path.display()));
     match data.get(key) {
         None => Ok(vec![]),
-        Some(toml::Value::Array(xs)) => xs
-            .iter()
-            .map(|x| x.as_table().cloned().ok_or_else(invalid))
-            .collect(),
+        Some(toml::Value::Array(xs)) => xs.iter().map(|x| x.as_table().cloned().ok_or_else(invalid)).collect(),
         Some(_) => Err(invalid()),
     }
 }
@@ -2202,11 +2295,17 @@ pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, f
             continue;
         };
         if source_mtime == cached_collage.source_mtime && !force {
-            debug!("Collage cache hit (mtime) for {}, reusing cached data", source_path.display());
+            debug!(
+                "Collage cache hit (mtime) for {}, reusing cached data",
+                source_path.display()
+            );
             continue;
         }
 
-        debug!("Collage cache miss (mtime) for {}, reading data from disk", source_path.display());
+        debug!(
+            "Collage cache miss (mtime) for {}, reading data from disk",
+            source_path.display()
+        );
         cached_collage.source_mtime = source_mtime;
 
         let _lock = lock(c, &collage_lock_name(&name), DEFAULT_LOCK_TIMEOUT)?;
@@ -2226,7 +2325,11 @@ pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, f
             .iter()
             .map(|rls| toml_entry_str(rls, "uuid", &source_path))
             .collect::<Result<_>>()?;
-        debug!("Found {} release(s) (including missing) in {}", release_ids.len(), source_path.display());
+        debug!(
+            "Found {} release(s) (including missing) in {}",
+            release_ids.len(),
+            source_path.display()
+        );
 
         // Update the description_metas.
         let mut desc_map: HashMap<String, String> = HashMap::new();
@@ -2390,7 +2493,10 @@ pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>,
             continue;
         };
         if source_mtime == cached_playlist.source_mtime && !force && !dirty {
-            debug!("playlist cache hit (mtime) for {}, reusing cached data", source_path.display());
+            debug!(
+                "playlist cache hit (mtime) for {}, reusing cached data",
+                source_path.display()
+            );
             continue;
         }
 
@@ -2417,7 +2523,11 @@ pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>,
             .iter()
             .map(|trk| toml_entry_str(trk, "uuid", &source_path))
             .collect::<Result<_>>()?;
-        debug!("Found {} track(s) (including missing) in {}", track_ids.len(), source_path.display());
+        debug!(
+            "Found {} track(s) (including missing) in {}",
+            track_ids.len(),
+            source_path.display()
+        );
 
         // Update the description_metas.
         let mut desc_map: HashMap<String, String> = HashMap::new();
@@ -2941,7 +3051,12 @@ pub fn get_tracks_of_releases(c: &Config, releases: &[Arc<Release>]) -> Result<V
     }
     Ok(releases
         .iter()
-        .map(|release| (release.clone(), tracks_map.get(&release.id).cloned().unwrap_or_default()))
+        .map(|release| {
+            (
+                release.clone(),
+                tracks_map.get(&release.id).cloned().unwrap_or_default(),
+            )
+        })
         .collect())
 }
 
@@ -2958,7 +3073,9 @@ pub struct ReleaseOfTracks {
 
 /// Fetch the releases that the given tracks belong to.
 pub fn list_releases_of_tracks(c: &Config, track_ids: &[String]) -> Result<Vec<ReleaseOfTracks>> {
-    let mut releases: IndexMap<String, (PathBuf, i64, Vec<(PathBuf, String)>)> = IndexMap::new();
+    // The source path, the disc total, and the (path, ID) of each track of a release.
+    type Found = (PathBuf, i64, Vec<(PathBuf, String)>);
+    let mut releases: IndexMap<String, Found> = IndexMap::new();
     {
         let conn = connect(c)?;
         let mut stmt = conn.prepare(
@@ -3010,8 +3127,9 @@ pub fn list_reflushable_track_ids(c: &Config) -> Result<(HashSet<String>, HashSe
     let mut needing_tag_flush = HashSet::new();
     let mut with_embedded_art = HashSet::new();
     let conn = connect(c)?;
-    let mut stmt =
-        conn.prepare("SELECT id, needs_tag_flush, has_embedded_art FROM tracks WHERE needs_tag_flush OR has_embedded_art")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, needs_tag_flush, has_embedded_art FROM tracks WHERE needs_tag_flush OR has_embedded_art",
+    )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
@@ -3110,7 +3228,12 @@ fn path_suffix(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub fn make_track_logtext(title: &str, artists: &ArtistMapping, releasedate: Option<MusicDate>, suffix: &str) -> String {
+pub fn make_track_logtext(
+    title: &str,
+    artists: &ArtistMapping,
+    releasedate: Option<MusicDate>,
+    suffix: &str,
+) -> String {
     let title = if title.is_empty() { "Unknown Title" } else { title };
     let mut rval = format!("{} - {title}", artistsfmt(artists, &[]));
     if let Some(releasedate) = releasedate {
@@ -3123,7 +3246,9 @@ pub fn make_track_logtext(title: &str, artists: &ArtistMapping, releasedate: Opt
 fn query_strings(c: &Config, query: &str, args: &[Arg]) -> Result<Vec<String>> {
     let conn = connect(c)?;
     let mut stmt = conn.prepare(query)?;
-    let values = stmt.query_map(rusqlite::params_from_iter(args), |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let values = stmt
+        .query_map(rusqlite::params_from_iter(args), |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(values)
 }
 
@@ -3398,7 +3523,10 @@ pub fn list_case_variants(c: &Config, entity: CaseVariantEntity, name: &str) -> 
         ),
         CaseVariantEntity::Genre => (
             "SELECT genre FROM releases_genres UNION SELECT genre FROM releases_secondary_genres",
-            TRANSITIVE_CHILD_GENRES.iter().map(|(genre, _)| (*genre).to_owned()).collect(),
+            TRANSITIVE_CHILD_GENRES
+                .iter()
+                .map(|(genre, _)| (*genre).to_owned())
+                .collect(),
         ),
         CaseVariantEntity::Label => (
             "SELECT DISTINCT label FROM releases_labels",
