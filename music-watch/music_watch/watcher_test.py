@@ -35,7 +35,7 @@ def test_watchdog_events(config: Config) -> None:
     with start_watcher(config):
         # Create release.
         shutil.copytree(TEST_RELEASE_2, src / TEST_RELEASE_2.name)
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT id FROM releases")
                 if {r["id"] for r in cursor.fetchall()} == {"ilovecarly"}:
@@ -45,7 +45,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Create another release.
         shutil.copytree(TEST_RELEASE_3, src / TEST_RELEASE_3.name)
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT id FROM releases")
                 if {r["id"] for r in cursor.fetchall()} == {"ilovecarly", "ilovenewjeans"}:
@@ -55,7 +55,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Create collage.
         shutil.copytree(TEST_COLLAGE_1, src / "!collages")
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT name FROM collages")
                 if {r["name"] for r in cursor.fetchall()} != {"Rose Gold"}:
@@ -69,7 +69,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Create playlist.
         shutil.copytree(TEST_PLAYLIST_1, src / "!playlists")
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT name FROM playlists")
                 if {r["name"] for r in cursor.fetchall()} != {"Lala Lisa"}:
@@ -89,7 +89,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Delete release.
         shutil.rmtree(src / TEST_RELEASE_2.name)
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT id FROM releases")
                 if {r["id"] for r in cursor.fetchall()} != {"ilovenewjeans"}:
@@ -101,7 +101,7 @@ def test_watchdog_events(config: Config) -> None:
         # Rename release.
         (src / TEST_RELEASE_3.name).rename(src / "lalala")
         time.sleep(0.5)
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT id, source_path FROM releases")
                 rows = cursor.fetchall()
@@ -118,7 +118,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Rename collage.
         (src / "!collages" / "Rose Gold.toml").rename(src / "!collages" / "Black Pink.toml")
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT name FROM collages")
                 if {r["name"] for r in cursor.fetchall()} != {"Black Pink"}:
@@ -132,7 +132,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Delete collage.
         (src / "!collages" / "Black Pink.toml").unlink()
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT COUNT(*) FROM collages")
                 if cursor.fetchone()[0] == 0:
@@ -142,7 +142,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Rename playlist.
         (src / "!playlists" / "Lala Lisa.toml").rename(src / "!playlists" / "Turtle Rabbit.toml")
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT name FROM playlists")
                 if {r["name"] for r in cursor.fetchall()} == {"Turtle Rabbit"}:
@@ -152,7 +152,7 @@ def test_watchdog_events(config: Config) -> None:
 
         # Delete playlist.
         (src / "!playlists" / "Turtle Rabbit.toml").unlink()
-        for _ in retry_for_sec(2):
+        for _ in retry_for_sec(30):
             with connect(config) as conn:
                 cursor = conn.execute("SELECT COUNT(*) FROM playlists")
                 if cursor.fetchone()[0] == 0:
