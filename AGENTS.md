@@ -77,7 +77,7 @@ files, and the cache, which a stub cannot reproduce.
    before writing a one-off fixture.
 7. **Prefer fewer, denser tests.** One test may walk a whole workflow with a comment per step, as
    `virtualfs_test.py` and `watcher_test.py` do. Do not add a test per branch for coverage; coverage
-   is reported, not enforced.
+   is not measured.
 8. **Compare whole values.** Assert equality against the full expected dataclass or list, written
    out literally. Use syrupy snapshots only for large JSON output (`dump_test.py`).
 9. **Poll, do not sleep.** For asynchronous behavior, loop with `retry_for_sec` until the expected

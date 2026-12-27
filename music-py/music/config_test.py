@@ -469,8 +469,6 @@ print(Config.parse().cache_dir)
         "XDG_CONFIG_HOME": str(tmp_path / "config"),
         "XDG_CACHE_HOME": str(tmp_path / "cache"),
         "XDG_STATE_HOME": str(tmp_path / "state"),
-        # Coverage loads pytest into the child process, which otherwise turns the log handlers off.
-        "LOG_TEST": "1",
     }
     out = subprocess.run([sys.executable, "-c", script], env=env, check=True, capture_output=True, text=True)
     assert out.stdout.strip() == str(cache_home)
