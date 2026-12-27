@@ -1,20 +1,35 @@
 check: typecheck test lintcheck
 
-typecheck:
+# Build the Rust extension module and place it inside the Python package, which is where the dev
+# shell's PYTHONPATH finds it. The Nix package builds it with maturin instead.
+DYLIB_EXT := $(if $(filter Darwin,$(shell uname)),dylib,so)
+build:
+	cargo build --package music-py
+	cp target/debug/lib_rust.$(DYLIB_EXT) music-py/music/_rust.so.tmp
+	mv music-py/music/_rust.so.tmp music-py/music/_rust.so
+
+typecheck: build
 	mypy .
+	python -m mypy.stubtest music._rust
 
-test:
-	pytest -n logical .
+test: build
+	cargo test --workspace
+	MUSIC_IMPL=rust pytest -n logical .
+	MUSIC_IMPL=python pytest -n logical .
 
-snapshot:
+snapshot: build
 	pytest --snapshot-update .
 
 lintcheck:
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets -- --deny warnings
 	ruff format --check .
 	ruff check .
 	prettier --check .
 
 lint:
+	cargo fmt --all
+	cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged -- --deny warnings
 	ruff format .
 	ruff check --fix .
 	prettier --write .
@@ -22,4 +37,4 @@ lint:
 clean:
 	git clean -xdf
 
-.PHONY: check test typecheck lintcheck lint clean
+.PHONY: check build test typecheck snapshot lintcheck lint clean

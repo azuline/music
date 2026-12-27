@@ -1,0 +1,25 @@
+[package]
+name = "music-py"
+description = "Python bindings for music-core, built as the `music._rust` extension module."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "_rust"
+crate-type = ["cdylib"]
+# The bindings are tested from Python, and a test binary cannot link without libpython.
+test = false
+doctest = false
+
+[dependencies]
+music-core.workspace = true
+pyo3.workspace = true
+
+[build-dependencies]
+pyo3-build-config = "0.30"
+
+[lints]
+workspace = true

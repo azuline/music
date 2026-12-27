@@ -193,5 +193,20 @@ logs from the other processes on failure.
 # Language Choice
 
 Python was chosen to make this a quick project, but it is ultimately too slow for a virtual
-filesystem. Bad choice. A handful of optimizations keep the performance reasonable, and I do not
-have the time to port this to a faster language.
+filesystem. The library is therefore being ported to Rust incrementally, while its Python API stays
+as it is.
+
+The repository is a Cargo workspace whose crates sit next to the Python packages of the same name:
+
+- `music-core` is the library. Each of its modules is the port of the Python module of the same name
+  in `music-py/music`.
+- `music-py` binds `music-core` into the Python extension module `music._rust` with PyO3. Maturin
+  builds it into the `music` wheel.
+- `music-cli`, `music-vfs`, and `music-watch` are the frontends. They are placeholders until
+  `music-core` is complete; the Python frontends remain the ones in use.
+
+A function is switched to its port by decorating its Python implementation with `@ported`, which
+replaces it with the function of the same name in `music._rust`. Callers and the public exports of
+`music` do not change. The Python implementation stays in place: setting the environment variable
+`MUSIC_IMPL=python` selects it instead, and the test suite runs once on each implementation so that
+the two cannot diverge. Functions that are not ported yet always run in Python.
