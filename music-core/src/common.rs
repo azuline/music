@@ -221,7 +221,11 @@ pub fn parse_int(x: &str) -> Option<i64> {
 /// they have the same stem after Unicode normalization. If another collage/playlist file has the
 /// exact stem of the file, then the file belongs to that one instead.
 pub fn is_adjacent_file(f: &Path, source_path: &Path) -> bool {
-    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = |p: &Path| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     if normalize_unicode(&stem(f)) != normalize_unicode(&stem(source_path)) {
         return false;
     }

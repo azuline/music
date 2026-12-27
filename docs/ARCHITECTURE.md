@@ -216,3 +216,11 @@ configuration file, and path templates are ported. Ported classes are Rust types
 real Python exception classes that keep the module and base classes of their Python definitions.
 The path templates are rendered by MiniJinja in Rust and by Jinja2 in Python; the default templates
 only use what the two have in common.
+
+The read cache is ported: the cache update, the locks, and the read queries of `music.cache` run on
+rusqlite, with a bundled SQLite. The cache database is the same in the two implementations, row for
+row, and so are the hashes that invalidate it, so switching between them does not rebuild the cache.
+`Release`, `Track`, and the other dataclasses of the cache remain Python classes, which the port
+constructs. In Rust, the batches of a parallel cache update are threads of a Rayon pool rather than
+processes, and a list of IDs is bound to a query as one `rarray` parameter, so a query has the same
+number of parameters however large the library is.

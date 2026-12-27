@@ -29,7 +29,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -591,10 +591,39 @@ impl StoredDataFile {
             added_at: match data.get("added_at") {
                 None => now_iso8601(),
                 Some(toml::Value::String(s)) => s.clone(),
+                Some(toml::Value::Datetime(d)) => python_datetime_str(d),
                 Some(x) => x.to_string(),
             },
         })
     }
+}
+
+/// Format a TOML date and time as Python formats the `datetime` that it parses it into, which is
+/// what the datafiles that have a bare `added_at` were read as.
+fn python_datetime_str(d: &toml::value::Datetime) -> String {
+    let mut out = String::new();
+    if let Some(date) = d.date {
+        out += &format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
+    }
+    if let Some(time) = d.time {
+        if d.date.is_some() {
+            out.push(' ');
+        }
+        out += &format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second.unwrap_or(0));
+        let microsecond = time.nanosecond.unwrap_or(0) / 1000;
+        if microsecond != 0 {
+            out += &format!(".{microsecond:06}");
+        }
+    }
+    match d.offset {
+        None => {}
+        Some(toml::value::Offset::Z) => out += "+00:00",
+        Some(toml::value::Offset::Custom { minutes }) => {
+            let sign = if minutes < 0 { '-' } else { '+' };
+            out += &format!("{sign}{:02}:{:02}", minutes.abs() / 60, minutes.abs() % 60);
+        }
+    }
+    out
 }
 
 pub static STORED_DATA_FILE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\.rose\.([^.]+)\.toml$").unwrap());
@@ -1665,6 +1694,11 @@ fn execute_release_updates(
         || !upd_unknown_cached_tracks.is_empty()
         || !upd_releases.is_empty()
         || !upd_tracks.is_empty();
+    // The batches of a parallel update write one after the other. SQLite would make them wait for
+    // each other as well, but only for as long as the busy timeout, which the writes of a large
+    // library outlast.
+    static WRITE_LOCK: Mutex<()> = Mutex::new(());
+    let _write_guard = has_writes.then(|| WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner));
     if has_writes {
         conn.execute_batch("BEGIN IMMEDIATE")?;
     }
@@ -3638,4 +3672,247 @@ pub fn process_string_for_fts(x: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::config::{RuleSyntax, StoredRule};
+
+    struct NoRules;
+
+    impl RuleSyntax for NoRules {
+        fn check_matcher(&self, _: &str) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn check_rule(&self, _: &StoredRule) -> std::result::Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A directory for one test, which holds its configuration file, source directory, and cache.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let name = format!(
+                "music-cache-test-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            );
+            let dir = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("source")).unwrap();
+            fs::create_dir_all(dir.join("cache")).unwrap();
+            Self(dir)
+        }
+
+        fn config(&self) -> Config {
+            let path = self.0.join("config.toml");
+            let text = format!(
+                "music_source_dir = \"{0}/source\"\ncache_dir = \"{0}/cache\"\nvfs.mount_dir = \"{0}/mount\"\n\
+                 max_proc = 4\n",
+                self.0.display()
+            );
+            fs::write(&path, text).unwrap();
+            Config::parse(Some(&path), &NoRules).unwrap()
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn testdata(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata").join(name)
+    }
+
+    fn count(c: &Config, table: &str) -> i64 {
+        connect(c)
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn release_ids(c: &Config) -> Vec<String> {
+        list_releases(c, None, true)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    }
+
+    fn track_ids(c: &Config) -> Vec<String> {
+        list_tracks(c, None).unwrap().into_iter().map(|t| t.id).collect()
+    }
+
+    /// The largest number of parameters that a SQLite statement takes. A statement with one
+    /// parameter per ID fails with "too many SQL variables" on a list that is longer than this.
+    const SQLITE_MAX_VARIABLE_NUMBER: usize = 32766;
+
+    #[test]
+    fn test_update_cache_of_ten_thousand_releases() {
+        let dir = TestDir::new();
+        let c = dir.config();
+        maybe_invalidate_cache_database(&c).unwrap();
+        let track = testdata("Tagger/track5.opus.ogg");
+        for i in 0..10_000 {
+            let release = c.music_source_dir.join(format!("Release {i:05}"));
+            fs::create_dir(&release).unwrap();
+            fs::copy(&track, release.join("01.opus")).unwrap();
+        }
+        // A collage of every release, so that the update of the releases updates a collage whose
+        // list of releases is as long as the library.
+        fs::create_dir_all(c.music_source_dir.join("!collages")).unwrap();
+
+        update_cache(&c, false, false).unwrap();
+        let releases = list_releases(&c, None, true).unwrap();
+        assert_eq!(releases.len(), 10_000);
+        let tracks = list_tracks(&c, None).unwrap();
+        assert_eq!(tracks.len(), 10_000);
+        assert_eq!(count(&c, "releases_genres"), 20_000);
+        assert_eq!(count(&c, "tracks_artists"), 140_000);
+        assert_eq!(count(&c, "rules_engine_fts"), 10_000);
+
+        let entries: String = releases
+            .iter()
+            .map(|r| format!("[[releases]]\nuuid = \"{}\"\ndescription_meta = \"stale\"\n\n", r.id))
+            .collect();
+        fs::write(c.music_source_dir.join("!collages/Everything.toml"), entries).unwrap();
+        fs::create_dir_all(c.music_source_dir.join("!playlists")).unwrap();
+        let entries: String = tracks
+            .iter()
+            .map(|t| format!("[[tracks]]\nuuid = \"{}\"\ndescription_meta = \"stale\"\n\n", t.id))
+            .collect();
+        fs::write(c.music_source_dir.join("!playlists/Everything.toml"), entries).unwrap();
+
+        // A forced update rewrites every row and every relation of the library at once.
+        update_cache(&c, true, true).unwrap();
+        // The releases and the tracks keep their IDs. A comparison of lists this long must not
+        // print them when it fails.
+        let all_release_ids: Vec<String> = releases.iter().map(|r| r.id.clone()).collect();
+        let all_track_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+        assert!(release_ids(&c) == all_release_ids);
+        assert!(track_ids(&c) == all_track_ids);
+        assert_eq!(get_collage_releases(&c, "Everything").unwrap().len(), 10_000);
+        assert_eq!(get_playlist_tracks(&c, "Everything").unwrap().len(), 10_000);
+        assert_eq!(count(&c, "tracks_artists"), 140_000);
+        assert_eq!(count(&c, "rules_engine_fts"), 10_000);
+
+        // Every release but one is evicted when its directory is gone.
+        let kept = c.music_source_dir.join("kept");
+        fs::create_dir(&kept).unwrap();
+        for r in &releases[1..] {
+            fs::rename(&r.source_path, kept.join(r.source_path.file_name().unwrap())).unwrap();
+        }
+        fs::rename(&kept, dir.0.join("kept")).unwrap();
+        update_cache(&c, false, false).unwrap();
+        assert_eq!(release_ids(&c), vec![releases[0].id.clone()]);
+        assert_eq!(count(&c, "tracks"), 1);
+        assert_eq!(get_collage_releases(&c, "Everything").unwrap().len(), 1);
+        assert_eq!(get_playlist_tracks(&c, "Everything").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_reads_of_more_ids_than_sqlite_binds() {
+        let dir = TestDir::new();
+        let c = dir.config();
+        maybe_invalidate_cache_database(&c).unwrap();
+        let n = SQLITE_MAX_VARIABLE_NUMBER + 1234;
+        {
+            let mut conn = connect(&c).unwrap();
+            let tx = conn.transaction().unwrap();
+            for i in 0..n {
+                tx.execute(
+                    "
+                    INSERT INTO releases
+                        (id, source_path, added_at, datafile_mtime, title, releasetype, disctotal, metahash)
+                    VALUES (?1, ?2, '0000-01-01T00:00:00+00:00', '999', ?1, 'album', 1, ?1)
+                    ",
+                    params![format!("r{i:05}"), format!("{}/r{i:05}", c.music_source_dir.display())],
+                )
+                .unwrap();
+                tx.execute(
+                    "
+                    INSERT INTO tracks
+                        (id, source_path, source_mtime, title, release_id, tracknumber, tracktotal, discnumber,
+                         duration_seconds, needs_tag_flush, has_embedded_art, metahash)
+                    VALUES (?1, ?2, '999', ?1, ?3, '1', 1, '1', 120, false, false, ?1)
+                    ",
+                    params![
+                        format!("t{i:05}"),
+                        format!("{}/r{i:05}/01.m4a", c.music_source_dir.display()),
+                        format!("r{i:05}"),
+                    ],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO releases_artists (release_id, artist, role, position) VALUES (?1, ?2, 'main', 1)",
+                    params![format!("r{i:05}"), format!("Artist {i:05}")],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO releases_genres (release_id, genre, position) VALUES (?1, ?2, 1)",
+                    params![format!("r{i:05}"), format!("Genre {i:05}")],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO releases_labels (release_id, label, position) VALUES (?1, ?2, 1)",
+                    params![format!("r{i:05}"), format!("Label {i:05}")],
+                )
+                .unwrap();
+            }
+            tx.execute("INSERT INTO collages (name, source_mtime) VALUES ('All', '999')", [])
+                .unwrap();
+            tx.execute(
+                "
+                INSERT INTO collages_releases (collage_name, release_id, position, missing)
+                SELECT 'All', id, rowid, false FROM releases
+                ",
+                [],
+            )
+            .unwrap();
+            tx.execute("INSERT INTO playlists (name, source_mtime) VALUES ('All', '999')", [])
+                .unwrap();
+            tx.execute(
+                "
+                INSERT INTO playlists_tracks (playlist_name, track_id, position, missing)
+                SELECT 'All', id, rowid, false FROM tracks
+                ",
+                [],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let release_ids: Vec<String> = (0..n).map(|i| format!("r{i:05}")).collect();
+        let track_ids: Vec<String> = (0..n).map(|i| format!("t{i:05}")).collect();
+        let ids = |releases: &[Release]| releases.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+
+        let releases = list_releases(&c, Some(&release_ids), true).unwrap();
+        assert_eq!(ids(&releases), release_ids);
+        let tracks = list_tracks(&c, Some(&track_ids)).unwrap();
+        assert_eq!(tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), track_ids);
+
+        let releases: Vec<Arc<Release>> = releases.into_iter().map(Arc::new).collect();
+        let tracks_of_releases = get_tracks_of_releases(&c, &releases).unwrap();
+        assert_eq!(tracks_of_releases.len(), n);
+        assert!(tracks_of_releases.iter().all(|(_, tracks)| tracks.len() == 1));
+        assert_eq!(list_releases_of_tracks(&c, &track_ids).unwrap().len(), n);
+
+        let in_collages = list_release_ids_in_collages(&c, &["All".to_owned()], Some(&release_ids)).unwrap();
+        assert_eq!(in_collages, release_ids.iter().cloned().collect());
+        let in_playlists = list_track_ids_in_playlists(&c, &["All".to_owned()], Some(&track_ids)).unwrap();
+        assert_eq!(in_playlists, track_ids.iter().cloned().collect());
+
+        // No release directory exists, so every release is evicted, by a list of every path.
+        update_cache_evict_nonexistent_releases(&c).unwrap();
+        assert_eq!(count(&c, "releases"), 0);
+        assert_eq!(count(&c, "tracks"), 0);
+    }
 }
