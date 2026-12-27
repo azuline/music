@@ -110,6 +110,16 @@ def _id3v1_only(p: Path) -> None:
     mutagen.id3.delete(p, delete_v1=False, delete_v2=True)
 
 
+def _id3v1_comment(p: Path) -> None:
+    """A comment that takes the place of the track number in an ID3v1 tag, and that is in no other tag."""
+    _id3v1_only(p)
+    data = p.read_bytes()
+    assert data[-128:-125] == b"TAG"
+    comment = b"A comment of 29 characters..."
+    assert len(comment) == 29
+    p.write_bytes(data[:-31] + comment + b"\x00" + data[-1:])
+
+
 @no_type_check
 def _set_mp4(atoms: dict[str, Any]) -> Callable[[Path], None]:
     """Replace the given atoms. Strings are stored as freeform atoms are: as bytes. None deletes."""
@@ -132,16 +142,6 @@ def _set_mp4(atoms: dict[str, Any]) -> Callable[[Path], None]:
 
 
 @no_type_check
-def _set_vorbis(comments: list[tuple[str, str | None]], *, keep_case: bool = False) -> Callable[[Path], None]:
-    """Replace the given comments. None deletes. A key given more than once gets multiple values."""
-
-    def mutate(p: Path) -> None:
-        m = mutagen.File(p)
-        assert m is not None
-        if m.tags is None:
-            m.add_tags()
-        for key in {k.lower() for k, _ in comments}:
-@no_type_check
 def _implicit_mp4_text(p: Path) -> None:
     _set_mp4({"\xa9nam": ["Implicit Title"], "\xa9alb": ["Implicit Album"]})(p)
     # Mutagen marks the text that it writes as UTF-8. Other taggers leave the type of a value out.
@@ -153,6 +153,16 @@ def _implicit_mp4_text(p: Path) -> None:
     p.write_bytes(data)
 
 
+@no_type_check
+def _set_vorbis(comments: list[tuple[str, str | None]], *, keep_case: bool = False) -> Callable[[Path], None]:
+    """Replace the given comments. None deletes. A key given more than once gets multiple values."""
+
+    def mutate(p: Path) -> None:
+        m = mutagen.File(p)
+        assert m is not None
+        if m.tags is None:
+            m.add_tags()
+        for key in {k.lower() for k, _ in comments}:
             if key in m.tags:
                 del m.tags[key]
         for key, value in comments:
@@ -323,6 +333,7 @@ CASES: dict[str, dict[str, Callable[[Path], None]]] = {
         "roles in artist": _set_id3({
             "TPE1": ["DJ pres. Composer performed by Main under. Conductor feat. Guest remixed by R produced by P"]
         }),
+        "id3v2.3 involved people in id3v2.4": _id3_people("IPLS", [["producer", "P1"], ["DJ-mix", "DJ"]]),
         "musicbrainz release type": _set_id3({"TXXX:RELEASETYPE": [], "TXXX:MusicBrainz Album Type": ["EP"]}),
         "unknown release type": _set_id3({"TXXX:RELEASETYPE": ["bananas"]}),
         "decomposed unicode": _set_id3({"TIT2": ["Cafe\u0301"], "TPE1": ["Bjo\u0308rk"]}),
@@ -332,6 +343,7 @@ CASES: dict[str, dict[str, Callable[[Path], None]]] = {
             _set_id3({"TIT2": ["In Both"], "TCON": ["Rock"]}, v1=2), _set_id3({"TIT2": []}, v1=1)
         ),
         "id3v1 only": _id3v1_only,
+        "id3v1 comment": _id3v1_comment,
         "front cover last": _embed_arts((b"back", 4), (b"front", 3), (b"other", 0)),
         "large art": _embed_arts((LARGE_ART, 3)),
     },
@@ -345,7 +357,6 @@ CASES: dict[str, dict[str, Callable[[Path], None]]] = {
             "----:net.sunsetglow.rose:ORIGINALDATE": None,
             "----:com.apple.iTunes:ORIGINALYEAR": ["1985"],
         }),
-        "id3v2.3 involved people in id3v2.4": _id3_people("IPLS", [["producer", "P1"], ["DJ-mix", "DJ"]]),
         "shadowed legacy original date": _set_mp4({
             "----:net.sunsetglow.rose:ORIGINALDATE": ["2001"],
             "----:com.apple.iTunes:ORIGINALYEAR": ["1985"],
@@ -399,6 +410,7 @@ CASES: dict[str, dict[str, Callable[[Path], None]]] = {
             "cpil": True,
             "----:com.apple.iTunes:replaygain_track_gain": ["-3.2 dB"],
         }),
+        "implicit text": _implicit_mp4_text,
         "more arts": _embed_arts((b"second", 3), (b"third", 3)),
         "large art": _embed_arts((LARGE_ART, 3)),
     },
@@ -410,7 +422,6 @@ ALL_CASES = [(filename, "as is") for filename in ALL_FILES] + [
 
 
 def _case_path(directory: Path, filename: str, case: str) -> Path:
-        "implicit text": _implicit_mp4_text,
     return directory / f"{case.replace(' ', '-')}.{filename}"
 
 
@@ -596,6 +607,9 @@ def observations(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Ob
 
 
 def _make_observations(root: Path) -> None:
+    # Another test process may have failed partway through.
+    for directory in ["corpus", "python", "rust"]:
+        shutil.rmtree(root / directory, ignore_errors=True)
     corpus = root / "corpus"
     corpus.mkdir()
     for filename, case in ALL_CASES:
