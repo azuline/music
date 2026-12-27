@@ -578,6 +578,9 @@ def _snapshot_tags(m: Any) -> Any:
     Tags that only have empty values are left out too. We do not write them, but files that older versions flushed have
     them, and stripping them is not worth rewriting those files for. They are stripped whenever the
     file is rewritten for another change.
+
+    Vorbis comment keys are case-insensitive, so they are compared in lowercase. We write lowercase
+    keys, but changing the case of a key is not worth rewriting a file for either.
     """
     import mutagen.mp3
     import mutagen.mp4
@@ -597,7 +600,9 @@ def _snapshot_tags(m: Any) -> Any:
         return snapshot
     # A tag with multiple values is only empty if all of its values are.
     nonempty_keys = {k.lower() for k, v in m.tags if v}
-    return sorted((k, v) for k, v in m.tags if k.lower() in nonempty_keys and k.lower() != "metadata_block_picture")
+    return sorted(
+        (k.lower(), v) for k, v in m.tags if k.lower() in nonempty_keys and k.lower() != "metadata_block_picture"
+    )
 
 
 def _with_previous_total(number: str | None, previous: str | None) -> str | None:
