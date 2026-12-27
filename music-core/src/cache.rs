@@ -38,7 +38,7 @@ use log::{debug, info, warn};
 use rayon::prelude::*;
 use regex::Regex;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::types::{ToSql, Value, ValueRef};
+use rusqlite::types::{Assign, ToSql, Value, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
@@ -113,6 +113,42 @@ fn connect_to(cache_database_path: &Path) -> Result<Connection> {
 
 /// Bind a list of values to one parameter, which the query reads with `IN rarray(?)`. A library
 /// has more releases and tracks than SQLite has parameters for, so a list is never expanded into
+/// A query argument of a query that is assembled at runtime. The list of an `rarray(?)` parameter
+/// is bound by value, so the arguments cannot be boxed `ToSql` trait objects.
+enum Arg {
+    Text(String),
+    Bool(bool),
+    List(Rc<Vec<Value>>),
+}
+
+impl From<String> for Arg {
+    fn from(x: String) -> Self {
+        Self::Text(x)
+    }
+}
+
+impl From<bool> for Arg {
+    fn from(x: bool) -> Self {
+        Self::Bool(x)
+    }
+}
+
+impl From<Rc<Vec<Value>>> for Arg {
+    fn from(x: Rc<Vec<Value>>) -> Self {
+        Self::List(x)
+    }
+}
+
+impl ToSql for Arg {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        match self {
+            Self::Text(x) => x.to_sql(a),
+            Self::Bool(x) => x.to_sql(a),
+            Self::List(x) => Rc::clone(x).into_sql(a),
+        }
+    }
+}
+
 /// one parameter per value.
 fn array<S: AsRef<str>>(xs: impl IntoIterator<Item = S>) -> Rc<Vec<Value>> {
     Rc::new(xs.into_iter().map(|x| Value::Text(x.as_ref().to_owned())).collect())
@@ -959,7 +995,7 @@ fn update_cache_for_releases_executor(
     {
         let conn = connect(c)?;
         let mut stmt = conn.prepare("SELECT * FROM releases_view WHERE id IN rarray(?1)")?;
-        let mut rows = stmt.query([&release_uuids])?;
+        let mut rows = stmt.query([Rc::clone(&release_uuids)])?;
         while let Some(row) = rows.next()? {
             let release = cached_release_from_view(c, row, false)?;
             cached_releases.insert(release.id.clone(), (release, HashMap::new()));
@@ -967,7 +1003,7 @@ fn update_cache_for_releases_executor(
         debug!("Found {}/{} releases in cache", cached_releases.len(), release_dirs.len());
 
         let mut stmt = conn.prepare("SELECT * FROM tracks_view WHERE release_id IN rarray(?1)")?;
-        let mut rows = stmt.query([&release_uuids])?;
+        let mut rows = stmt.query([Rc::clone(&release_uuids)])?;
         let mut num_tracks_found = 0;
         while let Some(row) = rows.next()? {
             let track = ScannedTrack {
@@ -1628,7 +1664,7 @@ fn execute_release_updates(
     for (release_id, source_paths) in &upd_unknown_cached_tracks {
         conn.execute(
             "DELETE FROM tracks WHERE release_id = ?1 AND source_path IN rarray(?2)",
-            params![release_id, array(source_paths)],
+            (release_id, array(source_paths)),
         )?;
     }
 
@@ -1718,7 +1754,7 @@ fn execute_release_updates(
         ] {
             conn.execute(
                 &format!("DELETE FROM {table} WHERE release_id IN rarray(?1)"),
-                [&upd_release_ids],
+                [Rc::clone(&upd_release_ids)],
             )?;
             let mut insert = conn.prepare(&format!(
                 "INSERT INTO {table} (release_id, {column}, position) VALUES (?1, ?2, ?3)"
@@ -1737,7 +1773,7 @@ fn execute_release_updates(
         }
         conn.execute(
             "DELETE FROM releases_artists WHERE release_id IN rarray(?1)",
-            [&upd_release_ids],
+            [Rc::clone(&upd_release_ids)],
         )?;
         let mut insert =
             conn.prepare("INSERT INTO releases_artists (release_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)")?;
@@ -1801,7 +1837,7 @@ fn execute_release_updates(
                 u.metahash,
             ])?;
         }
-        conn.execute("DELETE FROM tracks_artists WHERE track_id IN rarray(?1)", [&upd_track_ids])?;
+        conn.execute("DELETE FROM tracks_artists WHERE track_id IN rarray(?1)", [Rc::clone(&upd_track_ids)])?;
         let mut insert =
             conn.prepare("INSERT INTO tracks_artists (track_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)")?;
         for u in &upd_tracks {
@@ -1830,7 +1866,7 @@ fn execute_release_updates(
                    OR t.release_id IN rarray(?2)
             )
             ",
-            [&upd_track_ids, &upd_release_ids],
+            [Rc::clone(&upd_track_ids), Rc::clone(&upd_release_ids)],
         )?;
         // That cool section breaker shuriken character is our multi-value delimiter and how we
         // force-match strict prefix/suffix.
@@ -1913,7 +1949,7 @@ fn execute_release_updates(
                OR t.release_id IN rarray(?2)
             GROUP BY t.id
             ",
-            [&upd_track_ids, &upd_release_ids],
+            [Rc::clone(&upd_track_ids), Rc::clone(&upd_release_ids)],
         )?;
     }
 
@@ -1927,7 +1963,7 @@ fn execute_release_updates(
     // update in the No Op case, not to optimize the invalidation case.
     let names = |query: &str, ids: &Rc<Vec<Value>>| -> Result<Vec<String>> {
         let mut stmt = conn.prepare(query)?;
-        let names = stmt.query_map([ids], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let names = stmt.query_map([Rc::clone(ids)], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(names)
     };
     let update_collages = names(
@@ -2542,7 +2578,7 @@ fn genre_and_children(genre: &str) -> Rc<Vec<Value>> {
 
 pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Release>> {
     let mut query = "SELECT * FROM releases_view rv WHERE 1=1".to_owned();
-    let mut args: Vec<Box<dyn ToSql>> = vec![];
+    let mut args: Vec<Arg> = vec![];
     if !filter.include_loose_tracks {
         query += " AND rv.releasetype <> 'loosetrack'";
     }
@@ -2553,7 +2589,7 @@ pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Rel
                 WHERE ra.release_id = rv.id AND ra.artist IN rarray(?)
             )
         ";
-        args.push(Box::new(array(get_all_artist_aliases(c, artist))));
+        args.push(Arg::from(array(get_all_artist_aliases(c, artist))));
     }
     if let Some(artist) = set_filter(filter.all_artist) {
         query += "
@@ -2569,8 +2605,8 @@ pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Rel
             )
         ";
         let artists = array(get_all_artist_aliases(c, artist));
-        args.push(Box::new(artists.clone()));
-        args.push(Box::new(artists));
+        args.push(Arg::from(artists.clone()));
+        args.push(Arg::from(artists));
     }
     if let Some(genre) = set_filter(filter.genre) {
         query += "
@@ -2586,8 +2622,8 @@ pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Rel
             )
         ";
         let genres = genre_and_children(genre);
-        args.push(Box::new(genres.clone()));
-        args.push(Box::new(genres));
+        args.push(Arg::from(genres.clone()));
+        args.push(Arg::from(genres));
     }
     if let Some(descriptor) = set_filter(filter.descriptor) {
         query += "
@@ -2596,7 +2632,7 @@ pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Rel
                 WHERE release_id = id AND descriptor = ?
             )
         ";
-        args.push(Box::new(descriptor.to_owned()));
+        args.push(Arg::from(descriptor.to_owned()));
     }
     if let Some(label) = set_filter(filter.label) {
         query += "
@@ -2605,19 +2641,19 @@ pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Rel
                 WHERE release_id = id AND label IN rarray(?)
             )
         ";
-        args.push(Box::new(array(get_all_label_aliases(c, label))));
+        args.push(Arg::from(array(get_all_label_aliases(c, label))));
     }
     if let Some(release_type) = set_filter(filter.release_type) {
         query += " AND rv.releasetype = ?";
-        args.push(Box::new(release_type.to_owned()));
+        args.push(Arg::from(release_type.to_owned()));
     }
     if let Some(new) = filter.new {
         query += " AND new = ?";
-        args.push(Box::new(new));
+        args.push(Arg::from(new));
     }
     if let Some(favorite) = filter.favorite {
         query += " AND favorite = ?";
-        args.push(Box::new(favorite));
+        args.push(Arg::from(favorite));
     }
     query += " ORDER BY source_path";
 
@@ -2627,10 +2663,10 @@ pub fn filter_releases(c: &Config, filter: &ReleaseFilter<'_>) -> Result<Vec<Rel
 
 pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>> {
     let mut query = "SELECT * FROM tracks_view tv WHERE 1=1".to_owned();
-    let mut args: Vec<Box<dyn ToSql>> = vec![];
+    let mut args: Vec<Arg> = vec![];
     if let Some(track_ids) = filter.track_ids {
         query += " AND tv.id IN rarray(?)";
-        args.push(Box::new(array(track_ids)));
+        args.push(Arg::from(array(track_ids)));
     }
     if let Some(artist) = set_filter(filter.track_artist) {
         query += "
@@ -2639,7 +2675,7 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
                 WHERE ta.track_id = tv.id AND ta.artist IN rarray(?)
             )
         ";
-        args.push(Box::new(array(get_all_artist_aliases(c, artist))));
+        args.push(Arg::from(array(get_all_artist_aliases(c, artist))));
     }
     if let Some(artist) = set_filter(filter.release_artist) {
         query += "
@@ -2648,7 +2684,7 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
                 WHERE ra.release_id = tv.release_id AND ra.artist IN rarray(?)
             )
         ";
-        args.push(Box::new(array(get_all_artist_aliases(c, artist))));
+        args.push(Arg::from(array(get_all_artist_aliases(c, artist))));
     }
     if let Some(artist) = set_filter(filter.all_artist) {
         query += "
@@ -2664,8 +2700,8 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
             )
         ";
         let artists = array(get_all_artist_aliases(c, artist));
-        args.push(Box::new(artists.clone()));
-        args.push(Box::new(artists));
+        args.push(Arg::from(artists.clone()));
+        args.push(Arg::from(artists));
     }
     if let Some(genre) = set_filter(filter.genre) {
         query += "
@@ -2681,8 +2717,8 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
             )
         ";
         let genres = genre_and_children(genre);
-        args.push(Box::new(genres.clone()));
-        args.push(Box::new(genres));
+        args.push(Arg::from(genres.clone()));
+        args.push(Arg::from(genres));
     }
     if let Some(descriptor) = set_filter(filter.descriptor) {
         query += "
@@ -2691,7 +2727,7 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
                 WHERE rd.release_id = tv.release_id AND rd.descriptor = ?
             )
         ";
-        args.push(Box::new(descriptor.to_owned()));
+        args.push(Arg::from(descriptor.to_owned()));
     }
     if let Some(label) = set_filter(filter.label) {
         query += "
@@ -2700,15 +2736,15 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
                 WHERE rl.release_id = tv.release_id AND rl.label IN rarray(?)
             )
         ";
-        args.push(Box::new(array(get_all_label_aliases(c, label))));
+        args.push(Arg::from(array(get_all_label_aliases(c, label))));
     }
     if let Some(new) = filter.new {
         query += " AND new = ?";
-        args.push(Box::new(new));
+        args.push(Arg::from(new));
     }
     if let Some(favorite) = filter.favorite {
         query += " AND favorite = ?";
-        args.push(Box::new(favorite));
+        args.push(Arg::from(favorite));
     }
     query += " ORDER BY source_path";
 
@@ -2717,7 +2753,7 @@ pub fn filter_tracks(c: &Config, filter: &TrackFilter<'_>) -> Result<Vec<Track>>
 }
 
 /// Run a query over the releases view.
-fn query_releases(c: &Config, conn: &Connection, query: &str, args: &[Box<dyn ToSql>]) -> Result<Vec<Release>> {
+fn query_releases(c: &Config, conn: &Connection, query: &str, args: &[Arg]) -> Result<Vec<Release>> {
     let mut stmt = conn.prepare(query)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
     let mut releases = vec![];
@@ -2728,7 +2764,7 @@ fn query_releases(c: &Config, conn: &Connection, query: &str, args: &[Box<dyn To
 }
 
 /// Run a query over the tracks view, and fetch the releases of the tracks that it returns.
-fn query_tracks(c: &Config, conn: &Connection, query: &str, args: &[Box<dyn ToSql>]) -> Result<Vec<Track>> {
+fn query_tracks(c: &Config, conn: &Connection, query: &str, args: &[Arg]) -> Result<Vec<Track>> {
     // The tracks cannot be built until their releases are known, so hold on to the rows.
     let mut stmt = conn.prepare(query)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
@@ -2746,7 +2782,7 @@ fn query_tracks(c: &Config, conn: &Connection, query: &str, args: &[Box<dyn ToSq
         c,
         conn,
         "SELECT * FROM releases_view WHERE id IN rarray(?1)",
-        &[Box::new(release_ids)],
+        &[Arg::from(release_ids)],
     )?
     .into_iter()
     .map(|release| (release.id.clone(), Arc::new(release)))
@@ -2796,10 +2832,10 @@ fn placeholder_release() -> Release {
 /// Fetch data associated with given release IDs. Pass None to fetch all.
 pub fn list_releases(c: &Config, release_ids: Option<&[String]>, include_loose_tracks: bool) -> Result<Vec<Release>> {
     let mut query = "SELECT * FROM releases_view WHERE 1=1".to_owned();
-    let mut args: Vec<Box<dyn ToSql>> = vec![];
+    let mut args: Vec<Arg> = vec![];
     if let Some(release_ids) = release_ids {
         query += " AND id IN rarray(?)";
-        args.push(Box::new(array(release_ids)));
+        args.push(Arg::from(array(release_ids)));
     }
     if !include_loose_tracks {
         query += " AND releasetype <> 'loosetrack'";
@@ -2815,7 +2851,7 @@ pub fn get_release(c: &Config, release_id: &str) -> Result<Option<Release>> {
         c,
         &conn,
         "SELECT * FROM releases_view WHERE id = ?1",
-        &[Box::new(release_id.to_owned())],
+        &[Arg::from(release_id.to_owned())],
     )?;
     Ok(release.into_iter().next())
 }
@@ -2857,10 +2893,10 @@ pub fn make_release_logtext(title: &str, releasedate: Option<MusicDate>, artists
 /// Fetch data associated with given track IDs. Pass None to fetch all.
 pub fn list_tracks(c: &Config, track_ids: Option<&[String]>) -> Result<Vec<Track>> {
     let mut query = "SELECT * FROM tracks_view".to_owned();
-    let mut args: Vec<Box<dyn ToSql>> = vec![];
+    let mut args: Vec<Arg> = vec![];
     if let Some(track_ids) = track_ids {
         query += " WHERE id IN rarray(?)";
-        args.push(Box::new(array(track_ids)));
+        args.push(Arg::from(array(track_ids)));
     }
     query += " ORDER BY source_path";
     let conn = connect(c)?;
@@ -2873,7 +2909,7 @@ pub fn get_track(c: &Config, uuid: &str) -> Result<Option<Track>> {
         c,
         &conn,
         "SELECT * FROM tracks_view WHERE id = ?1",
-        &[Box::new(uuid.to_owned())],
+        &[Arg::from(uuid.to_owned())],
     )?;
     Ok(track.into_iter().next())
 }
@@ -2990,16 +3026,16 @@ pub fn list_reflushable_track_ids(c: &Config) -> Result<(HashSet<String>, HashSe
 }
 
 /// Whether a query returns a row.
-fn row_exists(c: &Config, query: &str, args: &[&dyn ToSql]) -> Result<bool> {
+fn row_exists(c: &Config, query: &str, args: &[Arg]) -> Result<bool> {
     let conn = connect(c)?;
-    Ok(conn.prepare(query)?.exists(args)?)
+    Ok(conn.prepare(query)?.exists(rusqlite::params_from_iter(args))?)
 }
 
 pub fn track_within_release(c: &Config, track_id: &str, release_id: &str) -> Result<bool> {
     row_exists(
         c,
         "SELECT 1 FROM tracks WHERE id = ?1 AND release_id = ?2",
-        &[&track_id, &release_id],
+        &[Arg::from(track_id.to_owned()), Arg::from(release_id.to_owned())],
     )
 }
 
@@ -3012,7 +3048,7 @@ pub fn track_within_playlist(c: &Config, track_id: &str, playlist_name: &str) ->
         JOIN playlists_tracks pt ON pt.track_id = t.id AND pt.playlist_name = ?1
         WHERE t.id = ?2
         ",
-        &[&playlist_name, &track_id],
+        &[Arg::from(playlist_name.to_owned()), Arg::from(track_id.to_owned())],
     )
 }
 
@@ -3025,7 +3061,7 @@ pub fn release_within_collage(c: &Config, release_id: &str, collage_name: &str) 
         JOIN collages_releases pt ON pt.release_id = t.id AND pt.collage_name = ?1
         WHERE t.id = ?2
         ",
-        &[&collage_name, &release_id],
+        &[Arg::from(collage_name.to_owned()), Arg::from(release_id.to_owned())],
     )
 }
 
@@ -3084,10 +3120,10 @@ pub fn make_track_logtext(title: &str, artists: &ArtistMapping, releasedate: Opt
 }
 
 /// Fetch the first column of the rows of a query.
-fn query_strings(c: &Config, query: &str, args: &[&dyn ToSql]) -> Result<Vec<String>> {
+fn query_strings(c: &Config, query: &str, args: &[Arg]) -> Result<Vec<String>> {
     let conn = connect(c)?;
     let mut stmt = conn.prepare(query)?;
-    let values = stmt.query_map(args, |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let values = stmt.query_map(rusqlite::params_from_iter(args), |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(values)
 }
 
@@ -3125,7 +3161,7 @@ pub fn get_playlist_tracks(c: &Config, playlist_name: &str) -> Result<Vec<Track>
         WHERE pt.playlist_name = ?1 AND NOT pt.missing
         ORDER BY pt.position ASC
         ",
-        &[Box::new(playlist_name.to_owned())],
+        &[Arg::from(playlist_name.to_owned())],
     )
 }
 
@@ -3162,7 +3198,7 @@ pub fn get_collage_releases(c: &Config, collage_name: &str) -> Result<Vec<Releas
         WHERE cr.collage_name = ?1 AND NOT cr.missing
         ORDER BY cr.position ASC
         ",
-        &[Box::new(collage_name.to_owned())],
+        &[Arg::from(collage_name.to_owned())],
     )
 }
 
@@ -3179,12 +3215,10 @@ pub fn list_release_ids_in_collages(
         WHERE missing = false AND collage_name IN rarray(?1)
     "
     .to_owned();
-    let collage_names = array(collage_names);
-    let mut args: Vec<&dyn ToSql> = vec![&collage_names];
-    let release_ids = release_ids.map(array);
-    if let Some(release_ids) = &release_ids {
+    let mut args = vec![Arg::from(array(collage_names))];
+    if let Some(release_ids) = release_ids {
         query += " AND release_id IN rarray(?2)";
-        args.push(release_ids);
+        args.push(Arg::from(array(release_ids)));
     }
     Ok(query_strings(c, &query, &args)?.into_iter().collect())
 }
@@ -3202,12 +3236,10 @@ pub fn list_track_ids_in_playlists(
         WHERE missing = false AND playlist_name IN rarray(?1)
     "
     .to_owned();
-    let playlist_names = array(playlist_names);
-    let mut args: Vec<&dyn ToSql> = vec![&playlist_names];
-    let track_ids = track_ids.map(array);
-    if let Some(track_ids) = &track_ids {
+    let mut args = vec![Arg::from(array(playlist_names))];
+    if let Some(track_ids) = track_ids {
         query += " AND track_id IN rarray(?2)";
-        args.push(track_ids);
+        args.push(Arg::from(array(track_ids)));
     }
     Ok(query_strings(c, &query, &args)?.into_iter().collect())
 }
@@ -3220,7 +3252,7 @@ pub fn artist_exists(c: &Config, artist: &str) -> Result<bool> {
     row_exists(
         c,
         "SELECT 1 FROM releases_artists WHERE artist IN rarray(?1)",
-        &[&array(get_all_artist_aliases(c, artist))],
+        &[Arg::from(array(get_all_artist_aliases(c, artist)))],
     )
 }
 
@@ -3277,7 +3309,7 @@ pub fn genre_exists(c: &Config, genre: &str) -> Result<bool> {
     row_exists(
         c,
         "SELECT 1 FROM releases_genres WHERE genre IN rarray(?1)",
-        &[&genre_and_children(genre)],
+        &[Arg::from(genre_and_children(genre))],
     )
 }
 
@@ -3310,7 +3342,7 @@ pub fn descriptor_exists(c: &Config, descriptor: &str) -> Result<bool> {
     row_exists(
         c,
         "SELECT 1 FROM releases_descriptors WHERE descriptor = ?1",
-        &[&descriptor],
+        &[Arg::from(descriptor.to_owned())],
     )
 }
 
@@ -3343,7 +3375,7 @@ pub fn label_exists(c: &Config, label: &str) -> Result<bool> {
     row_exists(
         c,
         "SELECT 1 FROM releases_labels WHERE label IN rarray(?1)",
-        &[&array(get_all_label_aliases(c, label))],
+        &[Arg::from(array(get_all_label_aliases(c, label)))],
     )
 }
 
