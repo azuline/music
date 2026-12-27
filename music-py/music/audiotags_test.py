@@ -3,7 +3,7 @@ import shutil
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
-from typing import no_type_check
+from typing import Any, no_type_check
 
 import mutagen
 import mutagen.flac
@@ -731,3 +731,51 @@ def test_embedded_arts(isolated_dir: Path, filename: str) -> None:
     assert read_embedded_arts(fpath) == []
     # The other tags are untouched.
     assert AudioTags.from_file(fpath).releasetitle == "A Cool Album"
+
+
+@pytest.mark.parametrize(
+    ("filename", "aliases"),
+    [
+        ("track1.flac", {"year": "1990", "originalyear": "1990"}),
+        (
+            "track2.m4a",
+            {"----:com.apple.iTunes:ORIGINALDATE": b"1990-02-05", "----:com.apple.iTunes:ORIGINALYEAR": b"1990"},
+        ),
+        ("track3.mp3", {"TYER": "1990", "TORY": "1990"}),
+        ("track4.vorbis.ogg", {"year": "1990", "originalyear": "1990"}),
+        ("track5.opus.ogg", {"year": "1990", "originalyear": "1990"}),
+    ],
+)
+def test_flush_cleared_dates_stay_cleared(
+    config: Config,
+    isolated_dir: Path,
+    filename: str,
+    aliases: dict[str, Any],
+) -> None:
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    af = AudioTags.from_file(fpath)
+    af.originaldate = MusicDate(1990, 2, 5)
+    af.flush(config)
+
+    # Another tagger wrote the dates to the other tags that we read them from.
+    m = mutagen.File(fpath)  # type: ignore
+    for key, value in aliases.items():
+        if filename.endswith(".mp3"):
+            m.tags.add(getattr(mutagen.id3, key)(text=value))
+        else:
+            m.tags[key] = value
+    m.save()
+
+    # Clearing the dates clears them from those tags too, so that they do not come back.
+    af = AudioTags.from_file(fpath)
+    assert af.releasedate == MusicDate(1990, 2, 5)
+    assert af.originaldate == MusicDate(1990, 2, 5)
+    af.releasedate = None
+    af.originaldate = None
+    af.flush(config)
+    af = AudioTags.from_file(fpath)
+    assert af.releasedate is None
+    assert af.originaldate is None
+    tags = mutagen.File(fpath).tags  # type: ignore
+    assert [k for k in aliases if k in tags] == []

@@ -454,6 +454,13 @@ class AudioTags:
             _write_standard_tag("TDRC", _format_date_tag(self.releasedate))
             _write_standard_tag("TDOR", _format_date_tag(self.originaldate))
             _write_tag_with_description("TXXX:COMPOSITIONDATE", _format_date_tag(self.compositiondate))
+            # We also read the dates from these tags. Without a date tag to shadow them, they would
+            # bring a cleared date back.
+            if not self.releasedate:
+                m.tags.delall("TYER")
+                m.tags.delall("TDAT")
+            if not self.originaldate:
+                m.tags.delall("TORY")
             # ID3 stores the totals in the same frames as the numbers. Like for MP4, we preserve the
             # previous tracktotal/disctotal, as Music does not care about those values.
             _write_standard_tag("TRCK", _with_previous_total(self.tracknumber, _get_tag(m.tags, ["TRCK"])))
@@ -500,6 +507,11 @@ class AudioTags:
             _write_text_tag("\xa9day", _format_date_tag(self.releasedate))
             _write_freeform_tag("----:net.sunsetglow.rose:ORIGINALDATE", _format_date_tag(self.originaldate))
             _write_freeform_tag("----:net.sunsetglow.rose:COMPOSITIONDATE", _format_date_tag(self.compositiondate))
+            if not self.originaldate:
+                # We also read the original date from these tags. Without a date tag to shadow them,
+                # they would bring a cleared date back.
+                m.tags.pop("----:com.apple.iTunes:ORIGINALDATE", None)
+                m.tags.pop("----:com.apple.iTunes:ORIGINALYEAR", None)
             _write_text_tag("\xa9alb", self.releasetitle)
             _write_text_tag("\xa9gen", _format_genre_tag(c, self.genre))
             _write_freeform_tag("----:net.sunsetglow.rose:SECONDARYGENRE", _format_genre_tag(c, self.secondarygenre))
@@ -573,6 +585,12 @@ class AudioTags:
             _write_tag("date", _format_date_tag(self.releasedate))
             _write_tag("originaldate", _format_date_tag(self.originaldate))
             _write_tag("compositiondate", _format_date_tag(self.compositiondate))
+            # We also read the dates from these tags. Without a date tag to shadow them, they would
+            # bring a cleared date back.
+            if not self.releasedate:
+                _write_tag("year", None)
+            if not self.originaldate:
+                _write_tag("originalyear", None)
             _write_tag("tracknumber", self.tracknumber)
             _write_tag("discnumber", self.discnumber)
             _write_tag("album", self.releasetitle)
