@@ -11,14 +11,13 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
-import hashlib
 import logging
 import re
 import sys
 import typing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, no_type_check
+from typing import TYPE_CHECKING, Any, no_type_check
 
 from music.common import (
     Artist,
@@ -530,17 +529,6 @@ class AudioTags:
         raise MusicError(f"Impossible: unknown mutagen type: {type(m)=} ({repr(m)=})")
 
 
-ImageFormat = Literal["jpeg", "png", "unknown"]
-
-
-def image_format(data: bytes) -> ImageFormat:
-    if data.startswith(b"\xff\xd8\xff"):
-        return "jpeg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "png"
-    return "unknown"
-
-
 @dataclass
 class AudioFileState:
     """What the read cache remembers about an audio file so that a reflush can skip it."""
@@ -549,17 +537,14 @@ class AudioFileState:
     # Whether flushing the tags back unmodified would change the file, meaning that the file does not
     # yet store its tags in the canonical format.
     needs_tag_flush: bool
-    # The SHA-256 and the format of the file's embedded cover art: the image that a reflush would
-    # extract. Both are None if the file has no embedded image.
-    embedded_cover_hash: str | None
-    embedded_cover_format: ImageFormat | None
+    has_embedded_art: bool
 
 
 def read_audio_file_state(c: Config, p: Path) -> AudioFileState:
     """Read an audio file's tags and whether a reflush has anything to do on the file."""
     m = _open_audio_file(p)  # type: ignore[no-untyped-call]
     tags = AudioTags._from_mutagen(m, p)
-    arts: list[bytes] = _embedded_arts(m, p)  # type: ignore[no-untyped-call]
+    has_embedded_art = bool(_embedded_arts(m, p))  # type: ignore[no-untyped-call]
     # Replay the flush on the in-memory file and see if it changes anything.
     before = _snapshot_tags(m)
     try:
@@ -569,12 +554,7 @@ def read_audio_file_state(c: Config, p: Path) -> AudioFileState:
     except UnsupportedTagValueTypeError:
         # The flush would fail. Leave the track reflushable so that the reflush reports the error.
         needs_tag_flush = True
-    return AudioFileState(
-        tags=tags,
-        needs_tag_flush=needs_tag_flush,
-        embedded_cover_hash=hashlib.sha256(arts[0]).hexdigest() if arts else None,
-        embedded_cover_format=image_format(arts[0]) if arts else None,
-    )
+    return AudioFileState(tags=tags, needs_tag_flush=needs_tag_flush, has_embedded_art=has_embedded_art)
 
 
 @no_type_check
