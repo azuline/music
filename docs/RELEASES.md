@@ -363,29 +363,25 @@ reflush also moves embedded cover art into an external cover art file. Pass `--e
 `--no-extract-covers` to override the configuration option. Cover art is never extracted at any
 other time: cache updates do not extract cover art.
 
-For each release:
+For each release that has embedded images, a single cover art is kept: the one with the largest file
+size out of the release's external cover arts and its tracks' embedded cover arts.
 
-- If the release has no external cover art, the embedded cover art of the first track (ordered by
-  file path) that has an extractable one is written to `cover.{ext}`. A track's embedded cover art
-  is its front cover image, or its first embedded image if none is marked as the front cover.
-- Embedded cover arts that are identical to the external cover art are then removed from the tracks.
-- Embedded cover arts that differ from the external cover art are left alone. Neither the track
-  nor the external cover art is modified.
-- If the release has multiple external cover arts that differ from each other, its cover arts are
-  left alone.
+- A track's embedded cover art is its front cover image, or its first embedded image if none is
+  marked as the front cover.
+- If an embedded cover art is the largest, it is written to `cover.{ext}`, and the external cover
+  arts that it replaces are moved to the trash. If an external cover art is as large or larger, the
+  external cover arts are left as they are.
+- All embedded images are then removed from the release's tracks.
 - The cover art file is never written through a symbolic link: if `cover.{ext}` already exists as a
   broken symbolic link, the release's cover arts are left alone with a warning.
 
 Cover art files in the release's subdirectories count as external cover arts, as they do for the
 cache.
 
-Images are compared byte-for-byte. A resized or re-encoded copy of the external cover art counts as
-a different image. Only JPEG and PNG images are extracted, and only if the `cover_art_stems` and
-`valid_art_exts` [configuration](./CONFIGURATION.md) allows a cover art file to be written for them;
-other embedded images are left alone.
-
-The cache remembers the hashes of the embedded and external cover arts, so a release whose embedded
-cover arts are all left alone is skipped without reading its files.
+Only JPEG and PNG images are extracted, and only if the `cover_art_stems` and `valid_art_exts`
+[configuration](./CONFIGURATION.md) allows a cover art file to be written for them. Other embedded
+images never become the cover art: they are removed if the release has another cover art, and left
+alone with a warning if it has none.
 
 ```bash
 $ music reflush --extract-covers "$music_source_dir/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match"

@@ -1,5 +1,4 @@
 import dataclasses
-import os
 import re
 import shutil
 import tomllib
@@ -237,91 +236,87 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     # The cache finds cover arts in the release's subdirectories too, so they count as external covers.
     release_dir = _copy_release_without_arts(config, TEST_RELEASE_1)
     (release_dir / "Scans").mkdir()
-    (release_dir / "Scans" / "folder.jpg").write_bytes(JPEG)
+    (release_dir / "Scans" / "folder.jpg").write_bytes(JPEG + b" that is larger")
     embed_art(release_dir / "01.m4a", PNG)
     embed_art(release_dir / "02.m4a", JPEG)
+    embed_art(release_dir / "02.m4a", b"a back cover")
     update_cache(config)
     release_id = _release_id(config)
     files_before = sorted(release_dir.rglob("*"))
 
-    # The embed that is identical to the external cover is removed; the one that differs is kept with a warning.
+    # The external cover is larger than the embedded ones: it is kept and every embedded image is removed.
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "differs from the external cover art" in caplog.text
-    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
+    assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
     assert sorted(release_dir.rglob("*")) == files_before
-    assert (release_dir / "Scans" / "folder.jpg").read_bytes() == JPEG
+    assert (release_dir / "Scans" / "folder.jpg").read_bytes() == JPEG + b" that is larger"
 
-    # The embed that is left has nothing to extract, so later runs skip the release.
+    # Later runs have nothing to do.
     caplog.clear()
     reflush_releases(config, extract_covers=True)
     assert "Reflushed 0 of 1 releases" in caplog.text
-    assert "differs from the external cover art" not in caplog.text
-    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
 
-    # A second external cover with the same bytes is not ambiguous.
-    (release_dir / "cover.jpg").write_bytes(JPEG)
-    embed_art(release_dir / "02.m4a", JPEG)
+    # An embedded cover of the same size does not replace the external cover.
+    (release_dir / "Scans" / "folder.jpg").write_bytes(b"x" * len(PNG))
+    embed_art(release_dir / "01.m4a", PNG)
     reflush_releases(config, [release_id], extract_covers=True)
+    assert read_embedded_arts(release_dir / "01.m4a") == []
+    assert sorted(release_dir.rglob("*")) == files_before
+
+    # An embedded cover that is larger than every external cover replaces them.
+    (release_dir / "front.png").write_bytes(b"small")
+    embed_art(release_dir / "01.m4a", JPEG)
+    embed_art(release_dir / "02.m4a", PNG + b" that is larger")
+    reflush_releases(config, [release_id], extract_covers=True)
+    assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
+    assert not (release_dir / "Scans" / "folder.jpg").exists()
+    assert not (release_dir / "front.png").exists()
+    assert (release_dir / "cover.png").read_bytes() == PNG + b" that is larger"
+    release = get_release(config, release_id)
+    assert release is not None
+    assert release.cover_image_path == release_dir / "cover.png"
 
-    # But external covers that differ from each other are: no embed is touched, even the ones that match one of them.
-    (release_dir / "cover.png").write_bytes(PNG)
-    embed_art(release_dir / "02.m4a", JPEG)
-    caplog.clear()
+    # The larger embedded cover can replace the cover art file that it is written to.
+    embed_art(release_dir / "01.m4a", PNG + b" that is even larger")
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "Reflushed 0 of 1 releases" in caplog.text
-    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
-    assert read_embedded_arts(release_dir / "02.m4a") == [JPEG]
-
-    # Once the external cover is unambiguous again, the embed that matches it is removed.
-    (release_dir / "cover.png").unlink()
-    reflush_releases(config, [release_id], extract_covers=True)
-    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
-    assert read_embedded_arts(release_dir / "02.m4a") == []
-
-    # A cover art that is not a regular file is not read: a named pipe would block the cache update.
-    os.mkfifo(release_dir / "folder.png")
-    caplog.clear()
-    reflush_releases(config, [release_id], extract_covers=True)
-    assert "Reflushed 0 of 1 releases" in caplog.text
-    assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
+    assert read_embedded_arts(release_dir / "01.m4a") == []
+    assert (release_dir / "cover.png").read_bytes() == PNG + b" that is even larger"
 
 
-def test_reflush_releases_extract_covers_differing_embedded_covers(
-    config: Config, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_reflush_releases_extract_covers_differing_embedded_covers(config: Config) -> None:
     release_dir = _copy_release_without_arts(config, TEST_RELEASE_1)
     embed_art(release_dir / "01.m4a", JPEG)
     embed_art(release_dir / "02.m4a", PNG)
     update_cache(config)
 
-    # The first track by path wins.
+    # The largest embedded cover wins, and the others are removed with it.
     reflush_releases(config, extract_covers=True)
-    assert "differs from the external cover art" in caplog.text
-    assert (release_dir / "cover.jpg").read_bytes() == JPEG
+    assert (release_dir / "cover.png").read_bytes() == PNG
+    assert not (release_dir / "cover.jpg").exists()
     assert read_embedded_arts(release_dir / "01.m4a") == []
-    assert read_embedded_arts(release_dir / "02.m4a") == [PNG]
+    assert read_embedded_arts(release_dir / "02.m4a") == []
 
 
 def test_reflush_releases_extract_covers_unsupported_image(config: Config, caplog: pytest.LogCaptureFixture) -> None:
+    gif = b"GIF89a a gif that is larger than the other images"
     release_dir = _copy_release_without_arts(config, TEST_RELEASE_1)
-    embed_art(release_dir / "01.m4a", b"GIF89a a gif")
+    embed_art(release_dir / "01.m4a", gif)
     update_cache(config)
     files_before = sorted(release_dir.iterdir())
     release_id = _release_id(config)
 
-    # An image that is not a JPEG or a PNG cannot be extracted.
+    # An image that is not a JPEG or a PNG cannot be extracted. It is kept, as the release has no other cover art.
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "Reflushed 0 of 1 releases" in caplog.text
-    assert read_embedded_arts(release_dir / "01.m4a") == [b"GIF89a a gif"]
+    assert "Skipped extracting" in caplog.text
+    assert read_embedded_arts(release_dir / "01.m4a") == [gif]
     assert sorted(release_dir.iterdir()) == files_before
 
-    # The first image that can be extracted is, even if it is not on the first track.
+    # It never becomes the cover art, whatever its size: it is removed once the release has another cover art.
     embed_art(release_dir / "02.m4a", JPEG)
     reflush_releases(config, [release_id], extract_covers=True)
     assert (release_dir / "cover.jpg").read_bytes() == JPEG
-    assert read_embedded_arts(release_dir / "01.m4a") == [b"GIF89a a gif"]
+    assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
 
 
@@ -336,7 +331,7 @@ def test_reflush_releases_extract_covers_configured_stems_and_exts(
     files_before = sorted(release_dir.iterdir())
     release_id = _release_id(config)
     reflush_releases(config, [release_id], extract_covers=True)
-    assert "Reflushed 0 of 1 releases" in caplog.text
+    assert "Skipped extracting" in caplog.text
     assert read_embedded_arts(release_dir / "01.m4a") == [JPEG]
     assert sorted(release_dir.iterdir()) == files_before
 
