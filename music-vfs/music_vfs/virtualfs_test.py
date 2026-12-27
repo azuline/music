@@ -279,19 +279,22 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
             views=[
                 # `/bin` is a symlink on most hosts, which must not affect the paths in the mount.
                 view("bin", "release", "genre:^Techno$"),
-                view("Second Tracks", "release", "tracktitle:^Track 2$"),
+                view("Second Tracks", "release", "'tracktitle:^Track 2$'"),
                 view("Loose", "release", "releasetype:^loosetrack$"),
                 view("Guest Tracks", "track", "trackartist[guest]:Conductor"),
                 view("Guest Artists", "artist", "trackartist[guest]:Conductor"),
                 view("Favorite Artists", "artist", "favorite:^true$"),
-                view("Second Genres", "genre", "tracktitle:^Track 2$"),
+                view("Second Genres", "genre", "'tracktitle:^Track 2$'"),
                 view("New Labels", "label", "new:^true$"),
                 view("My Collages", "collage"),
                 view("My Playlists", "playlist"),
-                view("Rose Gold", "release", "collage:^Rose Gold$"),
-                view("Ruby Red", "release", "collage:^Ruby Red$"),
+                view("Rose Gold", "release", "'collage:^Rose Gold$'"),
+                view("Ruby Red", "release", "'collage:^Ruby Red$'"),
                 view("Red", "release", "collage,releasetitle:R"),
-                view("Lala Lisa", "track", "playlist:^Lala Lisa$"),
+                view("Lala Lisa", "track", "'playlist:^Lala Lisa$'"),
+                view("Techno Or Wet", "release", "genre:^Techno$ or descriptor:^Wet$"),
+                view("Not Techno", "release", "not genre:^Techno$ and not (releasetitle:lalala or descriptor:^Wet$)"),
+                view("Not Techno Tracks", "track", "not genre:^Techno$ and not 'tracktitle:^Track 2$'"),
                 # Shells probe for files with this name, which we ignore inside of the views.
                 view("HEAD", "playlist"),
             ],
@@ -323,6 +326,15 @@ def test_virtual_filesystem_custom_views(config: Config) -> None:
         # Loose tracks are only listed as releases if the matcher selects them.
         assert ls("Loose") == {ALL_TRACKS, R4_VNAME}
         assert ls("Loose", ALL_TRACKS) == {r4_track1}
+
+        # Matchers can be combined with boolean logic. A negated matcher does not select loose tracks.
+        assert ls("Techno Or Wet") == {ALL_TRACKS, R1_VNAME, R2_VNAME}
+        assert ls("Techno Or Wet", ALL_TRACKS) == {r1_track1, r1_track2, r2_track1}
+        assert R4_VNAME not in ls("Not Techno")
+        assert r4_track1 in ls("Not Techno", ALL_TRACKS)
+        assert not {R1_VNAME, R2_VNAME} & ls("Not Techno")
+        assert not {r1_track1, r1_track2} & ls("Not Techno Tracks")
+        assert {r2_track1, r4_track1} <= ls("Not Techno Tracks")
 
         # Track view.
         assert ls("Guest Tracks") == {r2_track1}
@@ -413,8 +425,8 @@ def test_virtual_filesystem_colliding_names_in_different_views(config: Config) -
         vfs=dataclasses.replace(
             config.vfs,
             views=[
-                VirtualViewConfig("One", "artist", Matcher.parse("releasetitle:^Release 1$"), templates),
-                VirtualViewConfig("Two", "artist", Matcher.parse("releasetitle:^Release 2$"), templates),
+                VirtualViewConfig("One", "artist", Matcher.parse("'releasetitle:^Release 1$'"), templates),
+                VirtualViewConfig("Two", "artist", Matcher.parse("'releasetitle:^Release 2$'"), templates),
             ],
         ),
     )

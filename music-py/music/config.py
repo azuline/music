@@ -21,7 +21,7 @@ from typing import Any, Literal, get_args
 import appdirs
 
 from music.common import ILLEGAL_FS_CHARS_REGEX, MusicExpectedError, normalize_unicode
-from music.rule_parser import Matcher, Pattern, Rule, RuleSyntaxError
+from music.rule_parser import Matcher, MatcherExpression, Pattern, Rule, RuleSyntaxError
 from music.templates import (
     DEFAULT_TEMPLATE_PAIR,
     InvalidPathTemplateError,
@@ -86,7 +86,7 @@ class VirtualViewConfig:
     entity: VirtualViewEntity
     # Views are part of the virtual filesystem's cache keys, so they must be hashable. Names are
     # unique, so we can exclude the unhashable fields.
-    matcher: Matcher | None = field(hash=False)
+    matcher: MatcherExpression | None = field(hash=False)
     # Views without release directories only use the `track` template. See VIEW_TEMPLATE_KEYS.
     path_templates: PathTemplateTriad = field(hash=False, repr=False)
 

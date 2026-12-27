@@ -161,7 +161,10 @@ def test_releases(music: Music, isolated_dir: Path) -> None:
 def test_tracks(music: Music) -> None:
     tracks = _json(music("tracks", "print-all"))
     assert len(tracks) == 6
-    assert len(_json(music("tracks", "print-all", "tracktitle:^Track 1$"))) == 3
+    assert len(_json(music("tracks", "print-all", "'tracktitle:^Track 1$'"))) == 3
+    assert (
+        len(_json(music("tracks", "print-all", "tracktitle:'^Track 1$' and not releasetitle:'I Love Blackpink'"))) == 2
+    )
 
     # Tracks can be addressed by both UUID and source path.
     track = tracks[0]

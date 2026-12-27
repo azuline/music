@@ -9,6 +9,7 @@ from music import (
     GenreDoesNotExistError,
     LabelDoesNotExistError,
     Matcher,
+    MatcherExpression,
     Pattern,
     PlaylistDoesNotExistError,
     Release,
@@ -120,7 +121,7 @@ def dump_release(c: Config, release_id: str) -> str:
     })
 
 
-def dump_all_releases(c: Config, matcher: Matcher | None = None) -> str:
+def dump_all_releases(c: Config, matcher: MatcherExpression | None = None) -> str:
     releases = find_releases_matching_rule(c, matcher) if matcher else list_releases(c)
     return json.dumps([
         {
@@ -138,7 +139,7 @@ def dump_track(c: Config, track_id: str) -> str:
     return json.dumps(track_to_json(track))
 
 
-def dump_all_tracks(c: Config, matcher: Matcher | None = None) -> str:
+def dump_all_tracks(c: Config, matcher: MatcherExpression | None = None) -> str:
     tracks = find_tracks_matching_rule(c, matcher) if matcher else list_tracks(c)
     return json.dumps([track_to_json(t) for t in tracks])
 

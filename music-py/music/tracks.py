@@ -17,7 +17,7 @@ from music.cache import (
 )
 from music.common import MusicExpectedError, uniq
 from music.config import Config
-from music.rule_parser import ALL_TAGS, Action, Matcher, Pattern
+from music.rule_parser import ALL_TAGS, Action, Matcher, MatcherAnd, MatcherExpression, MatcherNot, Pattern
 from music.rules import (
     ChangesConfirmer,
     ChangesPreviewer,
@@ -56,11 +56,14 @@ def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher
 
 def find_tracks_matching_rule(
     c: Config,
-    matcher: Matcher,
+    matcher: MatcherExpression,
     *,
     # Leave as None to search all tracks.
     track_ids: list[str] | None = None,
 ) -> list[Track]:
+    if not isinstance(matcher, Matcher):
+        return list_tracks(c, list(_find_track_ids_matching_expression(c, matcher, track_ids)))
+
     # Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
     # are case sensitive, and ignore an empty needle (`^$`).
     # TODO: Morning
@@ -87,6 +90,32 @@ def find_tracks_matching_rule(
     track_ids = [t.id for t in fast_search_for_matching_tracks(c, matcher, track_ids=track_ids)]
     tracks = list_tracks(c, track_ids)
     return filter_track_false_positives_using_read_cache(c, matcher, tracks)
+
+
+def _find_track_ids_matching_expression(
+    c: Config,
+    matcher: MatcherExpression,
+    track_ids: list[str] | None,
+) -> set[str]:
+    """
+    Find the tracks that match a boolean expression of matchers by combining the tracks that each
+    matcher finds. That way, a matcher finds the same tracks inside of an expression as it does on
+    its own, including the tracks that it only finds through aliases and child genres.
+    """
+    if isinstance(matcher, Matcher):
+        return {t.id for t in find_tracks_matching_rule(c, matcher, track_ids=track_ids)}
+    if isinstance(matcher, MatcherNot):
+        searched = track_ids if track_ids is not None else [t.id for t in list_tracks(c)]
+        return set(searched) - _find_track_ids_matching_expression(c, matcher.operand, track_ids)
+    if isinstance(matcher, MatcherAnd):
+        # Each operand only searches the tracks that the previous operands found.
+        for operand in matcher.operands:
+            found = _find_track_ids_matching_expression(c, operand, track_ids)
+            if not found:
+                return set()
+            track_ids = list(found)
+        return found
+    return {i for operand in matcher.operands for i in _find_track_ids_matching_expression(c, operand, track_ids)}
 
 
 def run_actions_on_track(

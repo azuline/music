@@ -1158,26 +1158,26 @@ def test_run_action_on_release(config: Config, source_dir: Path) -> None:
 
 @pytest.mark.usefixtures("seeded_cache")
 def test_find_matching_releases(config: Config) -> None:
-    results = find_releases_matching_rule(config, Matcher.parse("releasetitle:Release 2"))
+    results = find_releases_matching_rule(config, Matcher.parse("'releasetitle:Release 2'"))
     assert {r.id for r in results} == {"r2"}
-    results = find_releases_matching_rule(config, Matcher.parse("artist:^Techno Man$"))
+    results = find_releases_matching_rule(config, Matcher.parse("'artist:^Techno Man$'"))
     assert {r.id for r in results} == {"r1"}
-    results = find_releases_matching_rule(config, Matcher.parse("artist:Techno Man"))
+    results = find_releases_matching_rule(config, Matcher.parse("'artist:Techno Man'"))
     assert {r.id for r in results} == {"r1"}
-    results = find_releases_matching_rule(config, Matcher.parse("genre:^Deep House$"))
+    results = find_releases_matching_rule(config, Matcher.parse("'genre:^Deep House$'"))
     assert {r.id for r in results} == {"r1"}
-    results = find_releases_matching_rule(config, Matcher.parse("genre:Deep House"))
+    results = find_releases_matching_rule(config, Matcher.parse("'genre:Deep House'"))
     assert {r.id for r in results} == {"r1"}
     results = find_releases_matching_rule(config, Matcher.parse("descriptor:^Wet$"))
     assert {r.id for r in results} == {"r2"}
     results = find_releases_matching_rule(config, Matcher.parse("descriptor:Wet"))
     assert {r.id for r in results} == {"r2"}
-    results = find_releases_matching_rule(config, Matcher.parse("label:^Native State$"))
+    results = find_releases_matching_rule(config, Matcher.parse("'label:^Native State$'"))
     assert {r.id for r in results} == {"r2"}
-    results = find_releases_matching_rule(config, Matcher.parse("label:Native State"))
+    results = find_releases_matching_rule(config, Matcher.parse("'label:Native State'"))
     assert {r.id for r in results} == {"r2"}
     # Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
-    results = find_releases_matching_rule(config, Matcher.parse("label:^native state$:i"))
+    results = find_releases_matching_rule(config, Matcher.parse("'label:^native state$:i'"))
     assert {r.id for r in results} == {"r2"}
     # They also match child genres and aliases, like the case sensitive ones do.
     aliased = dataclasses.replace(
@@ -1197,11 +1197,42 @@ def test_find_matching_releases(config: Config) -> None:
     # Track tags are rejected, whether or not the artist exists.
     for artist in ["techno man", "lalala"]:
         with pytest.raises(TrackTagNotAllowedError):
-            find_releases_matching_rule(config, Matcher.parse(f"trackartist:^{artist}$:i"))
-    results = find_releases_matching_rule(config, Matcher.parse("label:^native state$"))
+            find_releases_matching_rule(config, Matcher.parse(f"'trackartist:^{artist}$:i'"))
+    results = find_releases_matching_rule(config, Matcher.parse("'label:^native state$'"))
     assert results == []
     results = find_releases_matching_rule(config, Matcher.parse("label:^$"))
     assert results == []
+
+
+@pytest.mark.usefixtures("seeded_cache")
+def test_find_matching_releases_boolean_expression(config: Config) -> None:
+    def find(matcher: str, *, include_loose_tracks: bool = True) -> set[str]:
+        releases = find_releases_matching_rule(
+            config, Matcher.parse(matcher), include_loose_tracks=include_loose_tracks
+        )
+        return {r.id for r in releases}
+
+    everything = {r.id for r in list_releases(config)}
+    assert find("'artist:^Techno Man$'") == {"r1"}
+    assert find("descriptor:^Wet$") == {"r2"}
+
+    assert find("'artist:^Techno Man$' or descriptor:^Wet$") == {"r1", "r2"}
+    assert find("'artist:^Techno Man$' and descriptor:^Wet$") == set()
+    assert find("'artist:^Techno Man$' and 'genre:Deep House'") == {"r1"}
+    assert find("not 'artist:^Techno Man$'") == everything - {"r1"}
+    assert find("not ('artist:^Techno Man$' or descriptor:^Wet$)") == everything - {"r1", "r2"}
+    assert find("releasetitle:Release and not descriptor:^Wet$") == find("releasetitle:Release") - {"r2"}
+    assert find("not releasetitle:lalala", include_loose_tracks=False) == {
+        r.id for r in list_releases(config, include_loose_tracks=False)
+    }
+    # Track tags are rejected anywhere in the expression.
+    with pytest.raises(TrackTagNotAllowedError):
+        find("descriptor:^Wet$ or not tracktitle:x")
+    # Unless the search is for the releases with a matching track.
+    results = find_releases_with_matching_track(config, Matcher.parse("descriptor:^Wet$ or 'tracktitle:^Track 2$'"))
+    assert {r.id for r in results} == {"r1", "r2"}
+    results = find_releases_with_matching_track(config, Matcher.parse("not descriptor:^Wet$ and not genre:House"))
+    assert {r.id for r in results} == everything - {"r1", "r2"}
 
 
 @pytest.mark.usefixtures("seeded_cache")
@@ -1210,16 +1241,16 @@ def test_find_releases_with_matching_track(config: Config) -> None:
         return {r.id for r in find_releases_with_matching_track(config, Matcher.parse(matcher))}
 
     # A single matching track is enough.
-    assert find("tracktitle:^Track 2$") == {"r1"}
+    assert find("'tracktitle:^Track 2$'") == {"r1"}
     assert find("trackartist[guest]:Conductor") == {"r2"}
     assert find("tracktitle:lalala") == set()
     # Release tags, also when they are mixed with track tags.
     assert find("genre:^Techno$") == {"r1"}
     assert find("releasetitle,tracktitle:2") == {"r1", "r2"}
     # Collages and playlists, also when they are mixed with other tags.
-    assert find("collage:^Rose Gold$") == {"r1", "r2"}
-    assert find("collage:^Ruby Red$") == find("collage:^Rose$") == find("collage:^$") == set()
-    assert find("playlist:^Lala Lisa$") == find("playlist:lala:i") == {"r1", "r2"}
+    assert find("'collage:^Rose Gold$'") == {"r1", "r2"}
+    assert find("'collage:^Ruby Red$'") == find("collage:^Rose$") == find("collage:^$") == set()
+    assert find("'playlist:^Lala Lisa$'") == find("playlist:lala:i") == {"r1", "r2"}
     assert find("collage,catalognumber:^DG-002$") == {"r3", "r4"}
     assert find("collage,releasetitle:R") == {"r1", "r2", "r3", "r4"}
     # Loose tracks are included.

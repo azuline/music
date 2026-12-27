@@ -10,6 +10,9 @@ from music.rule_parser import (
     DeleteAction,
     InvalidRuleError,
     Matcher,
+    MatcherAnd,
+    MatcherNot,
+    MatcherOr,
     Pattern,
     ReplaceAction,
     Rule,
@@ -25,10 +28,10 @@ def test_rule_str() -> None:
     assert str(rule) == "matcher=tracktitle:Track action=releaseartist,genre/replace:lalala"
 
     # Test that rules are quoted properly.
-    rule = Rule.parse(r"tracktitle,releaseartist,genre::: ", [r"sed::::; "])
+    rule = Rule.parse(r"'tracktitle,releaseartist,genre::: '", [r"sed::::; "])
     assert (
         str(rule)
-        == r"matcher='tracktitle,releaseartist,genre::: ' action='tracktitle,releaseartist,genre::: /sed::::; '"
+        == r"""matcher='"tracktitle,releaseartist,genre::: "' action='tracktitle,releaseartist,genre::: /sed::::; '"""
     )
 
     # Test that custom action matcher is printed properly.
@@ -105,6 +108,184 @@ Failed to parse matcher, invalid syntax:
                     Extra input found after end of matcher. Perhaps you meant to escape this colon?
 """,
     )
+
+
+def test_rule_parse_matcher_expression() -> None:
+    a = Matcher(["genre"], Pattern("a"))
+    b = Matcher(["genre"], Pattern("b"))
+    c = Matcher(["label"], Pattern("c"))
+
+    assert Matcher.parse("genre:a and genre:b") == MatcherAnd([a, b])
+    assert Matcher.parse("genre:a or genre:b") == MatcherOr([a, b])
+    assert Matcher.parse("not genre:a") == MatcherNot(a)
+    assert Matcher.parse("not not genre:a") == MatcherNot(MatcherNot(a))
+    assert Matcher.parse("genre:a and genre:b and label:c") == MatcherAnd([a, b, c])
+    # `not` binds tighter than `and`, which binds tighter than `or`.
+    assert Matcher.parse("genre:a or genre:b and not label:c") == MatcherOr([a, MatcherAnd([b, MatcherNot(c)])])
+    assert Matcher.parse("not genre:a and genre:b or label:c") == MatcherOr([MatcherAnd([MatcherNot(a), b]), c])
+    # Parentheses group, and do not need spaces around them.
+    assert Matcher.parse("(genre:a or genre:b) and label:c") == MatcherAnd([MatcherOr([a, b]), c])
+    assert Matcher.parse("not(genre:a or genre:b)and label:c") == MatcherAnd([MatcherNot(MatcherOr([a, b])), c])
+    assert Matcher.parse("((genre:a))") == a
+    assert Matcher.parse("  genre:a \t and\ngenre:b  ") == MatcherAnd([a, b])
+
+    # Quotes can open and close anywhere inside of a matcher, and both kinds of quotes work.
+    dream_pop = Matcher(["genre"], Pattern("Dream Pop"))
+    assert Matcher.parse('"genre:Dream Pop"') == dream_pop
+    assert Matcher.parse('genre:"Dream Pop"') == dream_pop
+    assert Matcher.parse('genre:Dream" Pop"') == dream_pop
+    assert Matcher.parse("genre:Dream' 'Pop") == dream_pop
+    assert Matcher.parse('gen"re:Dream "Pop and not "label:c"') == MatcherAnd([dream_pop, MatcherNot(c)])
+    assert Matcher.parse('"genre:^Dream Pop$:i"') == Matcher(
+        ["genre"], Pattern("Dream Pop", strict_start=True, strict_end=True, case_insensitive=True)
+    )
+    # Parentheses and operators inside of quotes are literal.
+    assert Matcher.parse('tracktitle:"Track (Live)"') == Matcher(["tracktitle"], Pattern("Track (Live)"))
+    assert Matcher.parse('tracktitle:"and"') == Matcher(["tracktitle"], Pattern("and"))
+    assert Matcher.parse("tracktitle:and and tracktitle:not") == MatcherAnd([
+        Matcher(["tracktitle"], Pattern("and")),
+        Matcher(["tracktitle"], Pattern("not")),
+    ])
+    # A doubled quote is a literal quote inside quotes of the same kind. The other kind is literal.
+    assert Matcher.parse('tracktitle:"say ""hi"""') == Matcher(["tracktitle"], Pattern('say "hi"'))
+    assert Matcher.parse("tracktitle:'it''s'") == Matcher(["tracktitle"], Pattern("it's"))
+    assert Matcher.parse('tracktitle:"it\'s"') == Matcher(["tracktitle"], Pattern("it's"))
+    assert Matcher.parse("tracktitle:'say \"hi\"'") == Matcher(["tracktitle"], Pattern('say "hi"'))
+    assert Matcher.parse('tracktitle:""') == Matcher(["tracktitle"], Pattern(""))
+    # The other escapes still apply inside of quotes.
+    assert Matcher.parse('"tracktitle:a :: b"') == Matcher(["tracktitle"], Pattern("a : b"))
+
+    # Expressions print back as an equivalent expression.
+    for raw, printed in [
+        ("genre:a and (genre:b or label:c)", "genre:a and (genre:b or label:c)"),
+        ("(genre:a and genre:b) or label:c", "genre:a and genre:b or label:c"),
+        ("not (genre:a and genre:b)", "not (genre:a and genre:b)"),
+        ("genre:Dream' Pop' or not label:c", '"genre:Dream Pop" or not label:c'),
+        ("tracktitle:'say \"hi\"'", '"tracktitle:say ""hi"""'),
+        ("tracktitle:'(a)'", '"tracktitle:(a)"'),
+    ]:
+        assert str(Matcher.parse(raw)) == printed
+        assert Matcher.parse(printed) == Matcher.parse(raw)
+
+    def test_err(rule: str, err: str) -> None:
+        with pytest.raises(RuleSyntaxError) as exc:
+            Matcher.parse(rule)
+        assert str(exc.value) == err
+
+    test_err(
+        "genre:Dream Pop",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:Dream Pop
+                ^
+                Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.
+""",
+    )
+    test_err(
+        "genre:a and",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a and
+               ^
+               Expected a matcher, found end of string.
+""",
+    )
+    test_err(
+        "genre:a or and genre:b",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a or and genre:b
+               ^
+               Expected a matcher, found the `and` operator. To match on this word, wrap the matcher in quotes.
+""",
+    )
+    test_err(
+        "genre:a and (genre:b or label:c",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a and (genre:b or label:c
+                ^
+                Unclosed parenthesis: no closing parenthesis found.
+""",
+    )
+    test_err(
+        "genre:a or genre:b)",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a or genre:b)
+                      ^
+                      Unmatched closing parenthesis: no opening parenthesis found.
+""",
+    )
+    test_err(
+        "genre:a and ()",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a and ()
+                 ^
+                 Expected a matcher, found a closing parenthesis.
+""",
+    )
+    test_err(
+        "genre:a and tracktitle:Don't",
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a and tracktitle:Don't
+                              ^
+                              Unterminated quote: no closing ' found. To match a literal ', double it inside of a quoted section, like 'tracktitle:a''b'.
+""",
+    )
+    # The caret points at the right character of the input even when quotes shift the matcher.
+    test_err(
+        'genre:a and "genre":"Dream Pop":z',
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a and "genre":"Dream Pop":z
+                                    ^
+                                    Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).
+""",
+    )
+    test_err(
+        'genre:a and "Dream Pop"',
+        """\
+Failed to parse matcher, invalid syntax:
+
+    genre:a and "Dream Pop"
+                 ^
+                 Invalid tag: must be one of {tracktitle, trackartist, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, tracktotal, discnumber, disctotal, releasetitle, releaseartist, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating, collage, playlist, artist}. The next character after a tag must be ':' or ','. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.
+""",
+    )
+
+
+def test_rule_parse_matcher_expression_action_defaults() -> None:
+    # A lone matcher is still the default of the actions, even in parentheses.
+    assert str(Rule.parse("(genre:a)", ["replace:b"])) == "matcher=genre:a action=genre:a/replace:b"
+    # An expression has no single matcher to default to, so its actions name their tags.
+    rule = Rule.parse("genre:a or label:b", ["genre/replace:c"], ["not genre:d"])
+    assert str(rule) == "matcher='genre:a or label:b' action=genre/replace:c"
+    assert rule.ignore == [MatcherNot(Matcher(["genre"], Pattern("d")))]
+    with pytest.raises(RuleSyntaxError) as exc:
+        Rule.parse("genre:a or label:b", ["replace:c"])
+    assert (
+        str(exc.value)
+        == """\
+Failed to parse action 1, invalid syntax:
+
+    replace:c
+    ^
+    Tags/pattern section not found. Must specify tags to modify, since the matcher combines multiple matchers and has no single set of tags to default to. Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where `:{pattern}` is optional)
+"""
+    )
+    with pytest.raises(RuleSyntaxError, match="Cannot use `matched` in this context"):
+        Rule.parse("genre:a or label:b", ["matched:^x/replace:c"])
 
 
 def test_rule_parse_action() -> None:
@@ -614,7 +795,7 @@ def test_rule_parsing_copy_source_validation() -> None:
 
 
 def test_rule_parsing_collection_tags_are_match_only() -> None:
-    assert Matcher.parse("collage,playlist:x").tags == ["collage", "playlist"]
+    assert Matcher.parse("collage,playlist:x") == Matcher(["collage", "playlist"], Pattern("x"))
     with pytest.raises(InvalidRuleError, match="Invalid tag: collage is not modifiable"):
         Rule.parse("genre:x", ["collage/replace:y"])
     with pytest.raises(InvalidRuleError, match="Invalid source tag"):

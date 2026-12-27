@@ -131,12 +131,17 @@ from music.rule_parser import (
     DeleteAction,
     InvalidRuleError,
     Matcher,
+    MatcherAnd,
+    MatcherExpression,
+    MatcherNot,
+    MatcherOr,
     Pattern,
     ReplaceAction,
     Rule,
     RuleSyntaxError,
     SedAction,
     SplitAction,
+    list_matchers,
 )
 from music.rules import (
     ChangesConfirmer,
@@ -206,6 +211,10 @@ __all__ = [
     # Rule Engine
     "Action",
     "Matcher",
+    "MatcherAnd",
+    "MatcherExpression",
+    "MatcherNot",
+    "MatcherOr",
     "Rule",
     "Pattern",
     "ReplaceAction",
@@ -225,6 +234,7 @@ __all__ = [
     "RuleSyntaxError",
     "InvalidReplacementValueError",
     "TrackTagNotAllowedError",
+    "list_matchers",
     "matches_pattern",
     # Path Templates
     "PathContext",
