@@ -1074,6 +1074,7 @@ def _cached_release_matches(matcher: Matcher, r: Release, members: CollectionMem
         match = match or (field == "edition" and matches_pattern(matcher.pattern, r.edition))
         match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, r.catalognumber))
         match = match or (field == "media" and matches_pattern(matcher.pattern, r.media))
+        match = match or (field == "disctotal" and matches_pattern(matcher.pattern, r.disctotal))
         match = match or (field == "releasetitle" and matches_pattern(matcher.pattern, r.releasetitle))
         match = match or (field == "releasetype" and matches_pattern(matcher.pattern, r.releasetype))
         match = match or (field == "new" and matches_pattern(matcher.pattern, r.new))

@@ -1225,6 +1225,8 @@ def test_find_matching_releases_boolean_expression(config: Config) -> None:
     assert find("not releasetitle:lalala", include_loose_tracks=False) == {
         r.id for r in list_releases(config, include_loose_tracks=False)
     }
+    assert find("disctotal:^1$") == everything
+    assert find("not disctotal:^1$") == set()
     # Track tags are rejected anywhere in the expression.
     with pytest.raises(TrackTagNotAllowedError):
         find("descriptor:^Wet$ or not tracktitle:x")
