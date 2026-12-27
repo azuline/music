@@ -1337,6 +1337,10 @@ def test_edit_release_compositiondate_range(config: Config, source_dir: Path) ->
     assert edit("1808") == "1808"
     assert read_everywhere() == [MusicDate(1808)] * 3
     assert edit("1804-1808") == "1804-1808"
+    # A year does not need to be quoted.
+    toml = serialize_release_metadata(config, release.id)
+    upsert_release_metadata(config, release.id, toml.replace('compositiondate = "1804-1808"', "compositiondate = 1810"))
+    assert read_everywhere() == [MusicDate(1810)] * 3
     assert edit("") == ""
     assert read_everywhere() == [None] * 3
     # The cleared date leaves no tag behind in the files.

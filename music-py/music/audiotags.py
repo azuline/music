@@ -142,6 +142,9 @@ class MusicDateRange:
         """
         if not value:
             return None
+        # An unquoted year in an edited TOML is an integer.
+        if not isinstance(value, str):
+            return MusicDate.parse(value)
         if m := YEAR_RANGE_REGEX.fullmatch(value.strip()):
             start: MusicDate | None = MusicDate(year=int(m[1]))
             end: MusicDate | None = MusicDate(year=int(m[2]))
