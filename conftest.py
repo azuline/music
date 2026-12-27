@@ -187,12 +187,12 @@ VALUES ('r1'      , 'Silk Music'  , 1)
      , ('r2'      , 'Native State', 1);
 
 INSERT INTO tracks
-       (id  , source_path      , source_mtime, title    , release_id, tracknumber, tracktotal, discnumber, duration_seconds, tags_canonical, has_embedded_art, metahash)
-VALUES ('t1', '{musicpaths[0]}', '999'       , 'Track 1', 'r1'      , '01'       , 2         , '01'      , 120             , true          , false           , '1')
-     , ('t2', '{musicpaths[1]}', '999'       , 'Track 2', 'r1'      , '02'       , 2         , '01'      , 240             , true          , false           , '2')
-     , ('t3', '{musicpaths[2]}', '999'       , 'Track 1', 'r2'      , '01'       , 1         , '01'      , 120             , true          , false           , '3')
-     , ('t4', '{musicpaths[3]}', '999'       , 'Track 1', 'r3'      , '01'       , 1         , '01'      , 120             , true          , false           , '4')
-     , ('t5', '{musicpaths[4]}', '999'       , 'Track 1', 'r4'      , '01'       , 1         , '01'      , 120             , true          , false           , '5');
+       (id  , source_path      , source_mtime, title    , release_id, tracknumber, tracktotal, discnumber, duration_seconds, tags_canonical, metahash)
+VALUES ('t1', '{musicpaths[0]}', '999'       , 'Track 1', 'r1'      , '01'       , 2         , '01'      , 120             , true          , '1')
+     , ('t2', '{musicpaths[1]}', '999'       , 'Track 2', 'r1'      , '02'       , 2         , '01'      , 240             , true          , '2')
+     , ('t3', '{musicpaths[2]}', '999'       , 'Track 1', 'r2'      , '01'       , 1         , '01'      , 120             , true          , '3')
+     , ('t4', '{musicpaths[3]}', '999'       , 'Track 1', 'r3'      , '01'       , 1         , '01'      , 120             , true          , '4')
+     , ('t5', '{musicpaths[4]}', '999'       , 'Track 1', 'r4'      , '01'       , 1         , '01'      , 120             , true          , '5');
 
 INSERT INTO releases_artists
        (release_id, artist           , role   , position)
