@@ -19,6 +19,8 @@ from music.rule_parser import (
     RuleSyntaxError,
     SedAction,
     SplitAction,
+    evaluate_matcher,
+    list_matchers,
     take,
 )
 
@@ -275,6 +277,154 @@ Failed to parse matcher, invalid syntax:
                  ^
                  Invalid tag: must be one of {tracktitle, trackartist, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, tracktotal, discnumber, disctotal, releasetitle, releaseartist, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating, collage, playlist, artist}. The next character after a tag must be ':' or ','. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.
 """,
+    )
+
+
+def test_rule_parse_matcher_expression_negation() -> None:
+    a = Matcher(["genre"], Pattern("a"))
+    b = Matcher(["genre"], Pattern("b"))
+    c = Matcher(["label"], Pattern("c"))
+    d = Matcher(["label"], Pattern("d"))
+
+    # `not` applies to the matcher or the parenthesized group right after it, and nothing more.
+    assert Matcher.parse("not (genre:a and genre:b)") == MatcherNot(MatcherAnd([a, b]))
+    assert Matcher.parse("not (genre:a or genre:b)") == MatcherNot(MatcherOr([a, b]))
+    assert Matcher.parse("not genre:a and genre:b") == MatcherAnd([MatcherNot(a), b])
+    assert Matcher.parse("not genre:a or genre:b") == MatcherOr([MatcherNot(a), b])
+    assert Matcher.parse("not genre:a and not genre:b") == MatcherAnd([MatcherNot(a), MatcherNot(b)])
+    assert Matcher.parse("not genre:a or not genre:b") == MatcherOr([MatcherNot(a), MatcherNot(b)])
+    # Negations are kept as written: they are neither collapsed nor distributed.
+    assert Matcher.parse("not not genre:a") == MatcherNot(MatcherNot(a))
+    assert Matcher.parse("not not not genre:a") == MatcherNot(MatcherNot(MatcherNot(a)))
+    assert Matcher.parse("not(not(genre:a))") == MatcherNot(MatcherNot(a))
+    assert Matcher.parse("not\ngenre:a") == MatcherNot(a)
+    nested = Matcher.parse("genre:a and not (genre:b or not (label:c and not label:d))")
+    assert nested == MatcherAnd([a, MatcherNot(MatcherOr([b, MatcherNot(MatcherAnd([c, MatcherNot(d)]))]))])
+    assert str(nested) == "genre:a and not (genre:b or not (label:c and not label:d))"
+    assert str(Matcher.parse("not(not(genre:a))")) == "not not genre:a"
+    assert str(Matcher.parse("not (genre:a or genre:b) and label:c")) == "not (genre:a or genre:b) and label:c"
+    assert str(Matcher.parse("not ((genre:a))")) == "not genre:a"
+
+    # The matchers of an expression are listed in order. A matcher is negated if it is under an odd
+    # number of `not`s, however deeply those are nested.
+    assert list_matchers(nested) == [a, b, c, d]
+    assert list_matchers(nested, include_negated=False) == [a, c]
+    assert list_matchers(a, include_negated=False) == [a]
+    assert list_matchers(Matcher.parse("not genre:a"), include_negated=False) == []
+    assert list_matchers(Matcher.parse("not not genre:a"), include_negated=False) == [a]
+    assert list_matchers(Matcher.parse("not not not genre:a"), include_negated=False) == []
+    assert list_matchers(Matcher.parse("not (genre:a and genre:b)"), include_negated=False) == []
+    assert list_matchers(Matcher.parse("not (genre:a or not genre:b) or label:c"), include_negated=False) == [b, c]
+    # The same matcher written twice is two matchers, one of which may be negated.
+    assert list_matchers(Matcher.parse("genre:a and not genre:a"), include_negated=False) == [a]
+
+    # Expressions that are logically equivalent evaluate the same for every combination of matches.
+    def truth_table(raw: str) -> list[bool]:
+        matcher = Matcher.parse(raw)
+        needles = ["a", "b", "c"]
+        table = []
+        for bits in range(2 ** len(needles)):
+            matching = {n for i, n in enumerate(needles) if bits & (1 << i)}
+            table.append(evaluate_matcher(matcher, lambda m, matching=matching: m.pattern.needle in matching))
+        return table
+
+    for left, right in [
+        # De Morgan.
+        ("not (genre:a and genre:b)", "not genre:a or not genre:b"),
+        ("not (genre:a or genre:b)", "not genre:a and not genre:b"),
+        ("not (genre:a and genre:b and label:c)", "not genre:a or not genre:b or not label:c"),
+        ("not (genre:a or genre:b or label:c)", "not genre:a and not genre:b and not label:c"),
+        ("not (genre:a and not genre:b)", "not genre:a or genre:b"),
+        ("not (not genre:a or not genre:b)", "genre:a and genre:b"),
+        ("not (genre:a or genre:b and label:c)", "not genre:a and (not genre:b or not label:c)"),
+        # Double negation.
+        ("not not genre:a", "genre:a"),
+        ("not not not genre:a", "not genre:a"),
+        ("not not (genre:a or genre:b)", "genre:a or genre:b"),
+        # Precedence: `not` binds tighter than `and`, which binds tighter than `or`.
+        ("not genre:a and genre:b or label:c", "((not genre:a) and genre:b) or label:c"),
+        ("genre:a or genre:b and not label:c", "genre:a or (genre:b and (not label:c))"),
+    ]:
+        assert truth_table(left) == truth_table(right), (left, right)
+    assert truth_table("genre:a and not genre:a") == [False] * 8
+    assert truth_table("genre:a or not genre:a") == [True] * 8
+    # And the ones that are not equivalent do not.
+    assert truth_table("not (genre:a and genre:b)") != truth_table("not genre:a and not genre:b")
+    assert truth_table("not genre:a and genre:b") != truth_table("not (genre:a and genre:b)")
+    assert truth_table("(genre:a or genre:b) and label:c") != truth_table("genre:a or genre:b and label:c")
+
+
+def test_rule_parse_matcher_expression_errors() -> None:
+    def err(rule: str) -> str:
+        with pytest.raises(RuleSyntaxError) as exc:
+            Matcher.parse(rule)
+        lines = str(exc.value).splitlines()
+        assert lines[0] == "Failed to parse matcher, invalid syntax:"
+        # The caret is under the character at its index of the displayed line.
+        assert lines[3].index("^") - 4 == exc.value.index
+        assert lines[2] == "    " + exc.value.rule
+        return f"{exc.value.rule}|{exc.value.index}|{exc.value.feedback.split('.')[0].split(':')[0]}"
+
+    # Operators are lowercase words on their own: anything else is a matcher.
+    assert err("genre:a AND genre:b") == "genre:a AND genre:b|8|Expected `and` or `or` between matchers"
+    assert err("genre:a andgenre:b") == "genre:a andgenre:b|8|Expected `and` or `or` between matchers"
+    assert err("notgenre:a") == "notgenre:a|0|Invalid tag"
+    assert err("no't' genre:a") == "no't' genre:a|0|Invalid tag"
+    assert err("'and'") == "'and'|1|Invalid tag"
+    assert Matcher.parse("genre:and") == Matcher(["genre"], Pattern("and"))
+    assert Matcher.parse("genre:a\tor\tgenre:b") == Matcher.parse("genre:a or genre:b")
+    # Operators need their operands.
+    assert err("not") == "not|3|Expected a matcher, found end of string"
+    assert err("genre:a and not") == "genre:a and not|15|Expected a matcher, found end of string"
+    assert err("genre:a or") == "genre:a or|10|Expected a matcher, found end of string"
+    assert err("or genre:a") == "or genre:a|0|Expected a matcher, found the `or` operator"
+    assert err("not and genre:a") == "not and genre:a|4|Expected a matcher, found the `and` operator"
+    assert (
+        err("genre:a and not or genre:b") == "genre:a and not or genre:b|16|Expected a matcher, found the `or` operator"
+    )
+    # `not` is not a binary operator, and matchers do not combine without an operator.
+    assert err("genre:a not genre:b") == "genre:a not genre:b|8|Expected `and` or `or` between matchers"
+    assert err("genre:a (genre:b)") == "genre:a (genre:b)|8|Expected `and` or `or` between matchers"
+    assert err("(genre:a) genre:b") == "(genre:a) genre:b|10|Expected `and` or `or` between matchers"
+    # Parentheses are balanced, and unquoted parentheses are never part of a pattern.
+    assert err("((genre:a)") == "((genre:a)|0|Unclosed parenthesis"
+    assert (
+        err("not (genre:a and (genre:b or label:c)") == "not (genre:a and (genre:b or label:c)|4|Unclosed parenthesis"
+    )
+    assert err("(genre:a))") == "(genre:a))|9|Unmatched closing parenthesis"
+    assert err("tracktitle:a)b") == "tracktitle:a)b|12|Unmatched closing parenthesis"
+    assert err("tracktitle:a(b") == "tracktitle:a(b|12|Expected `and` or `or` between matchers"
+    assert err("()") == "()|1|Expected a matcher, found a closing parenthesis"
+    # Empty input and empty quotes are not matchers.
+    assert err("") == "|0|Invalid tag"
+    assert err("   ") == "   |0|Invalid tag"
+    assert err("genre:a and ''") == "genre:a and ''|14|Invalid tag"
+    assert err('genre:a "') == 'genre:a "|8|Unterminated quote'
+    assert err("genre:a and 'label:b") == "genre:a and 'label:b|12|Unterminated quote"
+    # A quote of one kind does not close a quote of the other kind.
+    assert err("genre:\"a'") == "genre:\"a'|6|Unterminated quote"
+    # Trailing whitespace is only an error on the last line, after an unquoted matcher.
+    assert err("genre:a and genre:b\t") == "genre:a and genre:b\t|19|Trailing whitespace found"
+    assert err("genre:a and genre:b \n") == "genre:a and genre:b |19|Trailing whitespace found"
+    assert Matcher.parse("genre:a \nand genre:b\n") == Matcher.parse("genre:a and genre:b")
+    assert Matcher.parse("(genre:a and genre:b) ") == Matcher.parse("genre:a and genre:b")
+
+    # In a matcher that spans multiple lines, the line with the error is displayed.
+    assert err("genre:a and\n\n") == "genre:a and|11|Expected a matcher, found end of string"
+    assert err("genre:a\nand (label:b\nor label:c\n") == "and (label:b|4|Unclosed parenthesis"
+    assert err("genre:a and\n  genres:b or\nlabel:c") == "  genres:b or|2|Invalid tag"
+    assert err('genre:a and\r\n"genre:Dream Pop":z\r\nor label:c') == '"genre:Dream Pop":z|18|Unrecognized flag'
+    with pytest.raises(RuleSyntaxError) as exc:
+        Matcher.parse("genre:a and\n(label:b or\nlabel:c label:d)\n")
+    assert (
+        str(exc.value)
+        == """\
+Failed to parse matcher, invalid syntax:
+
+    label:c label:d)
+            ^
+            Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.
+"""
     )
 
 

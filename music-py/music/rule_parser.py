@@ -518,7 +518,14 @@ class _MatcherExpressionParser:
         self.cursor = 0
 
     def _error(self, index: int, feedback: str) -> RuleSyntaxError:
-        return RuleSyntaxError(rule_name=self.rule_name, rule=self.raw, index=index, feedback=feedback)
+        # A matcher can span multiple lines, but the caret can only point into a single line. So
+        # display the line that the error is on. An error at the end of the input is displayed at
+        # the end of its last line with text.
+        index = min(index, len(self.raw.rstrip()))
+        line_start = self.raw.rfind("\n", 0, index) + 1
+        line_end = self.raw.find("\n", index)
+        line = self.raw[line_start : line_end if line_end != -1 else len(self.raw)].rstrip("\r")
+        return RuleSyntaxError(rule_name=self.rule_name, rule=line, index=index - line_start, feedback=feedback)
 
     def _tokenize(self) -> list[_MatcherToken]:
         raw = self.raw
