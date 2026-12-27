@@ -594,6 +594,21 @@ def test_update_cache_releases_disk_update_to_datafile(config: Config) -> None:
         assert row["added_at"]
 
 
+def test_update_cache_releases_datafile_values_written_by_hand(config: Config) -> None:
+    """Test the values of a datafile that TOML reads as other types than the ones that we write."""
+    release_dir = config.music_source_dir / TEST_RELEASE_1.name
+    shutil.copytree(TEST_RELEASE_1, release_dir)
+    update_cache_for_releases(config, [release_dir])
+    [datafile] = release_dir.glob(".rose.*.toml")
+    # A rating that is a boolean is a number, and a date that is not in quotes is a string.
+    datafile.write_text("new = 0\nfavorite = 1\nrating = true\nadded_at = 2023-10-23T01:02:03-04:00\n")
+    update_cache_for_releases(config, [release_dir], force=True)
+
+    with connect(config) as conn:
+        row = conn.execute("SELECT new, favorite, rating, added_at FROM releases").fetchone()
+        assert tuple(row) == (0, 1, 1, "2023-10-23 01:02:03-04:00")
+
+
 def test_update_cache_releases_disk_upgrade_old_datafile(config: Config) -> None:
     """Test that a legacy invalid datafile is upgraded on index."""
     release_dir = config.music_source_dir / TEST_RELEASE_1.name

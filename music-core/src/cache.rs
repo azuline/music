@@ -580,6 +580,7 @@ impl StoredDataFile {
             None => -1,
             Some(toml::Value::Integer(i)) => *i,
             Some(toml::Value::Float(f)) => *f as i64,
+            Some(toml::Value::Boolean(b)) => i64::from(*b),
             Some(toml::Value::String(s)) => crate::common::parse_int(crate::common::strip(s))
                 .ok_or_else(|| CacheError::Decode(format!("Invalid rating in datafile: {s}")))?,
             Some(x) => return Err(CacheError::Decode(format!("Invalid rating in datafile: {x}"))),
@@ -2406,6 +2407,9 @@ pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, f
         }
 
         info!("Updating cache for collage {}", cached_collage.name);
+        // The collage and its entries are written together. Were the update interrupted in between,
+        // the collage would be cached as up to date with only some of its entries.
+        conn.execute_batch("BEGIN IMMEDIATE")?;
         conn.execute(
             "
             INSERT INTO collages (name, source_mtime) VALUES (?1, ?2)
@@ -2428,6 +2432,8 @@ pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, f
                 toml_entry_missing(rls),
             ])?;
         }
+        drop(insert);
+        conn.execute_batch("COMMIT")?;
     }
 
     debug!("Collage update loop time {:?}", loop_start.elapsed());
@@ -2612,6 +2618,9 @@ pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>,
         }
 
         info!("Updating cache for playlist {}", cached_playlist.name);
+        // The playlist and its entries are written together. Were the update interrupted in between,
+        // the playlist would be cached as up to date with only some of its entries.
+        conn.execute_batch("BEGIN IMMEDIATE")?;
         conn.execute(
             "
             INSERT INTO playlists (name, source_mtime, cover_path) VALUES (?1, ?2, ?3)
@@ -2640,6 +2649,8 @@ pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>,
                 toml_entry_missing(trk),
             ])?;
         }
+        drop(insert);
+        conn.execute_batch("COMMIT")?;
     }
 
     debug!("playlist update loop time {:?}", loop_start.elapsed());
