@@ -20,7 +20,10 @@ use lofty::config::{GlobalOptions, ParseOptions, ParsingMode, WriteOptions, appl
 use lofty::file::{AudioFile as _, FileType};
 use lofty::flac::FlacFile;
 use lofty::id3::v1::GENRES as ID3V1_GENRES;
-use lofty::id3::v2::{ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame, TimestampFrame};
+use lofty::id3::v2::{
+    CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, KeyValueFrame, TextInformationFrame,
+    TimestampFrame,
+};
 use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::tag::VorbisComments;
@@ -1166,7 +1169,39 @@ fn id3_translate(m: &mut MpegFile) {
             "TCON",
             v1.genre.filter(|g| *g != 255).map(|g| text("TCON", g.to_string())),
         );
+        // We do not read the comment, but writing a track number to the ID3v1 tag leaves less room
+        // for it there.
+        const DESCRIPTION: &str = "ID3v1 Comment";
+        let has_comment = (&*t)
+            .into_iter()
+            .any(|frame| matches!(frame, Frame::Comment(f) if f.description == DESCRIPTION));
+        if let Some(comment) = nonempty(v1.comment)
+            && !has_comment
+        {
+            let frame = CommentFrame::new(TextEncoding::Latin1, *b"eng", DESCRIPTION, comment);
+            t.insert(Frame::Comment(frame));
+        }
     }
+
+    // The involved people frame of ID3v2.3, in a tag whose version should not have it. Lofty only
+    // understands the one of an ID3v2.3 tag, which it converts itself.
+    let involved_people = frame_id("IPLS");
+    if let Some(Frame::Binary(f)) = t.get(&involved_people)
+        && t.get(&frame_id("TIPL")).is_none()
+        && let Some(people) = id3_decode_text(&f.data)
+    {
+        let people: Vec<&str> = people.split('\0').collect();
+        let pairs: Vec<(Cow<'static, str>, Cow<'static, str>)> = people
+            .chunks_exact(2)
+            .map(|pair| (Cow::Owned(pair[0].to_owned()), Cow::Owned(pair[1].to_owned())))
+            .collect();
+        t.insert(Frame::KeyValue(KeyValueFrame::new(
+            frame_id("TIPL"),
+            TextEncoding::UTF8,
+            pairs,
+        )));
+    }
+    t.remove(&involved_people).for_each(drop);
 
     // Get rid of the "(xx)Foobar" format of genres.
     let genre = frame_id("TCON");
@@ -1221,6 +1256,38 @@ fn id3_translate(m: &mut MpegFile) {
             true
         });
     }
+}
+
+/// Decode the content of a text frame: the byte that says which encoding the text is in, and then
+/// the text. A terminator at the end of the text is left out.
+fn id3_decode_text(data: &[u8]) -> Option<String> {
+    let (encoding, text) = data.split_first()?;
+    let utf16 = |text: &[u8], big_endian: bool| {
+        let units: Vec<u16> = text
+            .chunks_exact(2)
+            .map(|unit| {
+                let unit = [unit[0], unit[1]];
+                if big_endian {
+                    u16::from_be_bytes(unit)
+                } else {
+                    u16::from_le_bytes(unit)
+                }
+            })
+            .collect();
+        String::from_utf16(&units).ok()
+    };
+    let text = match encoding {
+        0 => text.iter().map(|byte| char::from(*byte)).collect(),
+        1 => match text {
+            [0xff, 0xfe, text @ ..] => utf16(text, false)?,
+            [0xfe, 0xff, text @ ..] => utf16(text, true)?,
+            text => utf16(text, false)?,
+        },
+        2 => utf16(text, true)?,
+        3 => String::from_utf8(text.to_vec()).ok()?,
+        _ => return None,
+    };
+    Some(text.strip_suffix('\0').map(str::to_owned).unwrap_or(text))
 }
 
 static ID3_GENRE_REGEX: LazyLock<Regex> =

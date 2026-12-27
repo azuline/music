@@ -333,6 +333,7 @@ CASES: dict[str, dict[str, Callable[[Path], None]]] = {
             "----:net.sunsetglow.rose:ORIGINALDATE": None,
             "----:com.apple.iTunes:ORIGINALYEAR": ["1985"],
         }),
+        "id3v2.3 involved people in id3v2.4": _id3_people("IPLS", [["producer", "P1"], ["DJ-mix", "DJ"]]),
         "shadowed legacy original date": _set_mp4({
             "----:net.sunsetglow.rose:ORIGINALDATE": ["2001"],
             "----:com.apple.iTunes:ORIGINALYEAR": ["1985"],
