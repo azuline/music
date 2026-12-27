@@ -363,6 +363,7 @@ def test_edit_release(config: Config, source_dir: Path) -> None:
         releasedate = "2222"
         originaldate = "2000"
         compositiondate = "1800"
+        recordingdate = ""
         artists = [
             {{ name = "BLACKPINK", role = "main" }},
             {{ name = "JISOO", role = "main" }},
@@ -415,6 +416,7 @@ def test_edit_release(config: Config, source_dir: Path) -> None:
         releasedate=MusicDate(2222),
         originaldate=MusicDate(2000),
         compositiondate=MusicDate(1800),
+        recordingdate=None,
         catalognumber="Lalala",
         media="Vinyl",
         edition="Blabla",
@@ -571,6 +573,7 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
         releasedate = "2222"
         originaldate = ""
         compositiondate = ""
+        recordingdate = ""
         artists = [
             {{ name = "BLACKPINK", role = "main" }},
             {{ name = "JISOO", role = "main" }},
@@ -620,6 +623,7 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
         releasedate = "2222"
         originaldate = ""
         compositiondate = ""
+        recordingdate = ""
         artists = [
             {{ name = "BLACKPINK", role = "main" }},
             {{ name = "JISOO", role = "main" }},
@@ -683,6 +687,7 @@ def test_edit_release_failure_and_resume(config: Config, source_dir: Path) -> No
         releasedate=MusicDate(2222),
         originaldate=None,
         compositiondate=None,
+        recordingdate=None,
         catalognumber=None,
         media="CD",
         edition=None,
@@ -1346,3 +1351,75 @@ def test_edit_release_compositiondate_range(config: Config, source_dir: Path) ->
     # The cleared date leaves no tag behind in the files.
     for f in files:
         assert "----:net.sunsetglow.rose:COMPOSITIONDATE" not in mutagen.File(release_dir / f).tags  # type: ignore
+
+
+def test_edit_release_recordingdate(config: Config, source_dir: Path) -> None:
+    release_dir = source_dir / TEST_RELEASE_1.name
+    release = next(r for r in list_releases(config) if r.source_path == release_dir)
+
+    files = ["01.m4a", "02.m4a"]
+
+    def edit(recordingdate: str) -> str:
+        toml = serialize_release_metadata(config, release.id)
+        current = tomllib.loads(toml)["recordingdate"]
+        assert toml.count(f'recordingdate = "{current}"') == 1
+        upsert_release_metadata(
+            config,
+            release.id,
+            toml.replace(f'recordingdate = "{current}"', f'recordingdate = "{recordingdate}"'),
+        )
+        return tomllib.loads(serialize_release_metadata(config, release.id))["recordingdate"]  # type: ignore[no-any-return]
+
+    def read_everywhere() -> list[MusicDate | MusicDateRange | None]:
+        cached = get_release(config, release.id)
+        assert cached is not None
+        return [cached.recordingdate, *[AudioTags.from_file(release_dir / f).recordingdate for f in files]]
+
+    assert tomllib.loads(serialize_release_metadata(config, release.id))["recordingdate"] == ""
+
+    # A range is written to every track and to the cache, and shows up in the next edit.
+    assert edit("1955-1959") == "1955-1959"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1955), MusicDate(1959))] * 3
+    # The range is normalized into its canonical format.
+    assert edit("1955 – 1961") == "1955-1961"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1955), MusicDate(1961))] * 3
+    assert edit("1955-03-01/1959") == "1955-03-01/1959"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1955, 3, 1), MusicDate(1959))] * 3
+    # A range can be narrowed back to a date, and cleared.
+    assert edit("1959") == "1959"
+    assert read_everywhere() == [MusicDate(1959)] * 3
+    assert edit("1955-1959") == "1955-1959"
+    # A year does not need to be quoted.
+    toml = serialize_release_metadata(config, release.id)
+    upsert_release_metadata(config, release.id, toml.replace('recordingdate = "1955-1959"', "recordingdate = 1961"))
+    assert read_everywhere() == [MusicDate(1961)] * 3
+    assert edit("") == ""
+    assert read_everywhere() == [None] * 3
+    # The cleared date leaves no tag behind in the files.
+    for f in files:
+        assert "----:net.sunsetglow.rose:RECORDINGDATE" not in mutagen.File(release_dir / f).tags  # type: ignore
+
+    # A recording date that another tagger wrote in a format that we cannot read is not shown in
+    # the edit, and is left in the files when the edit changes something else.
+    for f in files:
+        m = mutagen.File(release_dir / f)  # type: ignore
+        m.tags["----:net.sunsetglow.rose:RECORDINGDATE"] = b"June 1955"
+        m.save()
+    update_cache(config)
+    toml = serialize_release_metadata(config, release.id)
+    assert tomllib.loads(toml)["recordingdate"] == ""
+    assert toml.count('title = "I Love Blackpink"') == 1
+    upsert_release_metadata(config, release.id, toml.replace('title = "I Love Blackpink"', 'title = "Changed"'))
+    for f in files:
+        tags = mutagen.File(release_dir / f).tags  # type: ignore
+        assert tags["----:net.sunsetglow.rose:RECORDINGDATE"] == [b"June 1955"]
+        assert AudioTags.from_file(release_dir / f).releasetitle == "Changed"
+    assert read_everywhere() == [None] * 3
+    # Setting the recording date in the edit replaces it.
+    assert edit("1955-06-10/1955-06-16") == "1955-06-10/1955-06-16"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16))] * 3
+    for f in files:
+        tags = mutagen.File(release_dir / f).tags  # type: ignore
+        assert tags["----:net.sunsetglow.rose:RECORDINGDATE"] == [b"1955-06-10/1955-06-16"]
+    # The composition date is a separate field.
+    assert tomllib.loads(serialize_release_metadata(config, release.id))["compositiondate"] == ""

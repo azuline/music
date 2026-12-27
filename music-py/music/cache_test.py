@@ -384,7 +384,7 @@ def test_update_cache_releases(config: Config) -> None:
     with connect(config) as conn:
         cursor = conn.execute(
             """
-            SELECT id, source_path, title, releasetype, releasedate, compositiondate, catalognumber, new
+            SELECT id, source_path, title, releasetype, releasedate, compositiondate, recordingdate, catalognumber, new
             FROM releases WHERE id = ?
             """,
             (release_id,),
@@ -395,6 +395,7 @@ def test_update_cache_releases(config: Config) -> None:
         assert row["releasetype"] == "album"
         assert row["releasedate"] == "1990-02-05"
         assert row["compositiondate"] is None
+        assert row["recordingdate"] is None
         assert row["catalognumber"] is None
         assert row["new"]
 
@@ -1515,6 +1516,7 @@ def test_list_releases(config: Config) -> None:
             releasetitle="Release 1",
             releasetype="album",
             compositiondate=None,
+            recordingdate=None,
             catalognumber=None,
             media=None,
             releasedate=MusicDate(2023),
@@ -1554,6 +1556,7 @@ def test_list_releases(config: Config) -> None:
             releasetype="album",
             releasedate=MusicDate(2021),
             compositiondate=None,
+            recordingdate=None,
             catalognumber="DG-001",
             media="CD",
             disctotal=1,
@@ -1584,6 +1587,7 @@ def test_list_releases(config: Config) -> None:
             releasetype="album",
             releasedate=MusicDate(2021, 4, 20),
             compositiondate=MusicDate(1780),
+            recordingdate=MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16)),
             catalognumber="DG-002",
             media=None,
             disctotal=1,
@@ -1611,6 +1615,7 @@ def test_list_releases(config: Config) -> None:
             releasetype="loosetrack",
             releasedate=MusicDate(2021, 4, 20),
             compositiondate=MusicDate(1780),
+            recordingdate=None,
             catalognumber="DG-002",
             media=None,
             disctotal=1,
@@ -1648,6 +1653,7 @@ def test_get_release_and_associated_tracks(config: Config) -> None:
         releasetype="album",
         releasedate=MusicDate(2023),
         compositiondate=None,
+        recordingdate=None,
         catalognumber=None,
         media=None,
         disctotal=1,
@@ -1768,6 +1774,7 @@ def test_list_tracks(config: Config) -> None:
                 releasetype="album",
                 releasedate=MusicDate(2023),
                 compositiondate=None,
+                recordingdate=None,
                 catalognumber=None,
                 media=None,
                 disctotal=1,
@@ -1818,6 +1825,7 @@ def test_list_tracks(config: Config) -> None:
                 releasetype="album",
                 releasedate=MusicDate(2023),
                 compositiondate=None,
+                recordingdate=None,
                 catalognumber=None,
                 media=None,
                 disctotal=1,
@@ -1868,6 +1876,7 @@ def test_list_tracks(config: Config) -> None:
                 releasetype="album",
                 releasedate=MusicDate(2021),
                 compositiondate=None,
+                recordingdate=None,
                 catalognumber="DG-001",
                 media="CD",
                 new=True,
@@ -1910,6 +1919,7 @@ def test_list_tracks(config: Config) -> None:
                 releasetype="album",
                 releasedate=MusicDate(2021, 4, 20),
                 compositiondate=MusicDate(1780),
+                recordingdate=MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16)),
                 catalognumber="DG-002",
                 media=None,
                 new=False,
@@ -1949,6 +1959,7 @@ def test_list_tracks(config: Config) -> None:
                 releasetype="loosetrack",
                 releasedate=MusicDate(2021, 4, 20),
                 compositiondate=MusicDate(1780),
+                recordingdate=None,
                 catalognumber="DG-002",
                 media=None,
                 new=False,
@@ -1996,6 +2007,7 @@ def test_get_track(config: Config) -> None:
             releasetype="album",
             releasedate=MusicDate(2023),
             compositiondate=None,
+            recordingdate=None,
             catalognumber=None,
             media=None,
             disctotal=1,
@@ -2128,6 +2140,7 @@ def test_get_collage(config: Config) -> None:
             releasetype="album",
             releasedate=MusicDate(2023),
             compositiondate=None,
+            recordingdate=None,
             catalognumber=None,
             media=None,
             new=False,
@@ -2166,6 +2179,7 @@ def test_get_collage(config: Config) -> None:
             releasetype="album",
             releasedate=MusicDate(2021),
             compositiondate=None,
+            recordingdate=None,
             catalognumber="DG-001",
             media="CD",
             new=True,
@@ -2230,6 +2244,7 @@ def test_get_playlist(config: Config) -> None:
                 releasetype="album",
                 releasedate=MusicDate(2023),
                 compositiondate=None,
+                recordingdate=None,
                 catalognumber=None,
                 media=None,
                 disctotal=1,
@@ -2280,6 +2295,7 @@ def test_get_playlist(config: Config) -> None:
                 releasetype="album",
                 releasedate=MusicDate(2021),
                 compositiondate=None,
+                recordingdate=None,
                 catalognumber="DG-001",
                 media="CD",
                 new=True,
@@ -2444,3 +2460,56 @@ def test_update_cache_releases_compositiondate_range(config: Config) -> None:
         release = get_release(config, release_id)
         assert release is not None
         assert release.compositiondate == new
+
+
+def test_update_cache_releases_recordingdate(config: Config) -> None:
+    release_dir = config.music_source_dir / TEST_RELEASE_1.name
+    shutil.copytree(TEST_RELEASE_1, release_dir)
+    for f in ["01.m4a", "02.m4a"]:
+        af = AudioTags.from_file(release_dir / f)
+        af.recordingdate = MusicDateRange(MusicDate(1955), MusicDate(1959))
+        af.flush(config)
+    update_cache_for_releases(config, [release_dir])
+
+    # The range is stored in its string format, and is searchable as such.
+    with connect(config) as conn:
+        cursor = conn.execute("SELECT id, recordingdate FROM releases")
+        rows = [dict(r) for r in cursor]
+        assert len(rows) == 1
+        release_id = rows[0]["id"]
+        assert rows[0]["recordingdate"] == "1955-1959"
+        cursor = conn.execute(
+            """
+            SELECT t.release_id
+            FROM rules_engine_fts s JOIN tracks t ON t.rowid = s.rowid
+            WHERE s.recordingdate MATCH 'NEAR("9¬5¬5¬-¬1¬9¬5", 5)'
+            """
+        )
+        assert {r["release_id"] for r in cursor} == {release_id}
+    release = get_release(config, release_id)
+    assert release is not None
+    assert release.recordingdate == MusicDateRange(MusicDate(1955), MusicDate(1959))
+    assert [t.release.recordingdate for t in get_tracks_of_release(config, release)] == [
+        MusicDateRange(MusicDate(1955), MusicDate(1959)),
+        MusicDateRange(MusicDate(1955), MusicDate(1959)),
+    ]
+
+    # The recording date is separate from the composition date.
+    assert release.compositiondate is None
+
+    # A change of the range, a change to a single date, and the removal of the date are all picked
+    # up by the next cache update.
+    changes: list[MusicDate | MusicDateRange | None] = [
+        MusicDateRange(MusicDate(1955, 3, 1), MusicDate(1959)),
+        MusicDate(1959),
+        None,
+    ]
+    for new in changes:
+        for f in ["01.m4a", "02.m4a"]:
+            af = AudioTags.from_file(release_dir / f)
+            af.recordingdate = new
+            af.flush(config)
+        update_cache_for_releases(config, [release_dir])
+        release = get_release(config, release_id)
+        assert release is not None
+        assert release.recordingdate == new

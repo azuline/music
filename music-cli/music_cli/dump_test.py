@@ -166,3 +166,19 @@ def test_dump_compositiondate_range(config: Config, source_dir: Path) -> None:
     assert json.loads(dump_release(config, release.id))["compositiondate"] == "1804-1808"
     tracks = json.loads(dump_all_tracks(config, Matcher.parse("compositiondate:^1804-1808$")))
     assert [(t["release_id"], t["compositiondate"]) for t in tracks] == [(release.id, "1804-1808")] * 2
+
+
+def test_dump_recordingdate(config: Config, source_dir: Path) -> None:
+    release_dir = source_dir / TEST_RELEASE_1.name
+    release = next(r for r in list_releases(config) if r.source_path == release_dir)
+    assert json.loads(dump_release(config, release.id))["recordingdate"] is None
+
+    for f in ["01.m4a", "02.m4a"]:
+        af = AudioTags.from_file(release_dir / f)
+        af.recordingdate = MusicDateRange(MusicDate(1955), MusicDate(1959))
+        af.flush(config)
+    update_cache(config)
+
+    assert json.loads(dump_release(config, release.id))["recordingdate"] == "1955-1959"
+    tracks = json.loads(dump_all_tracks(config, Matcher.parse("recordingdate:^1955-1959$")))
+    assert [(t["release_id"], t["recordingdate"]) for t in tracks] == [(release.id, "1955-1959")] * 2

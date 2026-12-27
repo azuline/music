@@ -197,6 +197,7 @@ class AudioTags:
     releasedate: MusicDate | None
     originaldate: MusicDate | None
     compositiondate: MusicDate | MusicDateRange | None
+    recordingdate: MusicDate | MusicDateRange | None
     genre: list[str]
     secondarygenre: list[str]
     descriptor: list[str]
@@ -257,6 +258,7 @@ class AudioTags:
                 releasedate=MusicDate.parse(_get_tag(m.tags, ["TDRC", "TYER", "TDAT"])),
                 originaldate=MusicDate.parse(_get_tag(m.tags, ["TDOR", "TORY"])),
                 compositiondate=MusicDateRange.parse(_get_tag(m.tags, ["TXXX:COMPOSITIONDATE"], first=True)),
+                recordingdate=MusicDateRange.parse(_get_tag(m.tags, ["TXXX:RECORDINGDATE"], first=True)),
                 tracknumber=tracknumber,
                 tracktotal=tracktotal,
                 discnumber=discnumber,
@@ -309,6 +311,7 @@ class AudioTags:
                     )
                 ),
                 compositiondate=MusicDateRange.parse(_get_tag(m.tags, ["----:net.sunsetglow.rose:COMPOSITIONDATE"])),
+                recordingdate=MusicDateRange.parse(_get_tag(m.tags, ["----:net.sunsetglow.rose:RECORDINGDATE"])),
                 tracknumber=str(tracknumber),
                 tracktotal=tracktotal,
                 discnumber=str(discnumber),
@@ -353,6 +356,7 @@ class AudioTags:
                 releasedate=MusicDate.parse(_get_tag(m.tags, ["date", "year"])),
                 originaldate=MusicDate.parse(_get_tag(m.tags, ["originaldate", "originalyear"])),
                 compositiondate=MusicDateRange.parse(_get_tag(m.tags, ["compositiondate"])),
+                recordingdate=MusicDateRange.parse(_get_tag(m.tags, ["recordingdate"])),
                 tracknumber=_get_tag(m.tags, ["tracknumber"], first=True),
                 tracktotal=_parse_int(_get_tag(m.tags, ["tracktotal"], first=True)),
                 discnumber=_get_tag(m.tags, ["discnumber"], first=True),
@@ -398,7 +402,13 @@ class AudioTags:
 
     @no_type_check
     def _write_to_mutagen(self, c: Config, m: Any, *, validate: bool = True) -> None:
-        """Set the current tags on the in-memory mutagen file, without saving it."""
+        """
+        Set the current tags on the in-memory mutagen file, without saving it.
+
+        The recording date is only written when it differs from the date that the file's tag reads
+        as. Other taggers write this tag too, in formats that we read leniently or not at all, and
+        the tag is left as they wrote it until the recording date is set to another date.
+        """
         import mutagen.flac
         import mutagen.id3
         import mutagen.mp3
@@ -444,6 +454,8 @@ class AudioTags:
             _write_standard_tag("TDRC", _format_date_tag(self.releasedate))
             _write_standard_tag("TDOR", _format_date_tag(self.originaldate))
             _write_tag_with_description("TXXX:COMPOSITIONDATE", _format_date_tag(self.compositiondate))
+            if MusicDateRange.parse(_get_tag(m.tags, ["TXXX:RECORDINGDATE"], first=True)) != self.recordingdate:
+                _write_tag_with_description("TXXX:RECORDINGDATE", _format_date_tag(self.recordingdate))
             # We also read the dates from these tags. Without a date tag to shadow them, they would
             # bring a cleared date back.
             if not self.releasedate:
@@ -497,6 +509,8 @@ class AudioTags:
             _write_text_tag("\xa9day", _format_date_tag(self.releasedate))
             _write_freeform_tag("----:net.sunsetglow.rose:ORIGINALDATE", _format_date_tag(self.originaldate))
             _write_freeform_tag("----:net.sunsetglow.rose:COMPOSITIONDATE", _format_date_tag(self.compositiondate))
+            if MusicDateRange.parse(_get_tag(m.tags, ["----:net.sunsetglow.rose:RECORDINGDATE"])) != self.recordingdate:
+                _write_freeform_tag("----:net.sunsetglow.rose:RECORDINGDATE", _format_date_tag(self.recordingdate))
             if not self.originaldate:
                 # We also read the original date from these tags. Without a date tag to shadow them,
                 # they would bring a cleared date back.
@@ -575,6 +589,8 @@ class AudioTags:
             _write_tag("date", _format_date_tag(self.releasedate))
             _write_tag("originaldate", _format_date_tag(self.originaldate))
             _write_tag("compositiondate", _format_date_tag(self.compositiondate))
+            if MusicDateRange.parse(_get_tag(m.tags, ["recordingdate"])) != self.recordingdate:
+                _write_tag("recordingdate", _format_date_tag(self.recordingdate))
             # We also read the dates from these tags. Without a date tag to shadow them, they would
             # bring a cleared date back.
             if not self.releasedate:

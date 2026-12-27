@@ -14,7 +14,7 @@ from copy import deepcopy
 from functools import cached_property
 from typing import Any
 
-from music.audiotags import MusicDate
+from music.audiotags import MusicDate, MusicDateRange
 from music.common import Artist, ArtistMapping, MusicExpectedError
 
 if typing.TYPE_CHECKING:
@@ -378,6 +378,7 @@ def _calc_release_variables(release: Release, position: str | None) -> dict[str,
         "releasedate": release.releasedate,
         "originaldate": release.originaldate,
         "compositiondate": release.compositiondate,
+        "recordingdate": release.recordingdate,
         "edition": release.edition,
         "catalognumber": release.catalognumber,
         "media": release.media,
@@ -411,6 +412,7 @@ def _calc_track_variables(track: Track, position: str | None) -> dict[str, Any]:
         "releasedate": track.release.releasedate,
         "originaldate": track.release.originaldate,
         "compositiondate": track.release.compositiondate,
+        "recordingdate": track.release.recordingdate,
         "edition": track.release.edition,
         "catalognumber": track.release.catalognumber,
         "media": track.release.media,
@@ -452,6 +454,7 @@ def get_sample_music(
         releasedate=MusicDate(2017, 5, 23),
         originaldate=MusicDate(2017, 5, 23),
         compositiondate=None,
+        recordingdate=None,
         edition=None,
         catalognumber="CMCC11088",
         media=None,
@@ -492,6 +495,7 @@ def get_sample_music(
         releasedate=MusicDate(2016),
         originaldate=MusicDate(2016),
         compositiondate=None,
+        recordingdate=None,
         edition="Deluxe",
         catalognumber="L200001238",
         media=None,
@@ -536,6 +540,7 @@ def get_sample_music(
         releasedate=MusicDate(1992),
         originaldate=MusicDate(1991),
         compositiondate=MusicDate(1907),
+        recordingdate=MusicDateRange(MusicDate(1990), MusicDate(1991)),
         edition=None,
         catalognumber="435-766 2",
         media=None,

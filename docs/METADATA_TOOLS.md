@@ -41,6 +41,7 @@ releasetype = "ep"
 releasedate = "2017"
 originaldate = "2017"
 compositiondate = ""
+recordingdate = ""
 artists = [
     { name = "LOOΠΔ ODD EYE CIRCLE", role = "main" },
 ]
@@ -118,16 +119,19 @@ artists = [
 ]
 ```
 
-The date fields (`releasedate`, `originaldate`, and `compositiondate`) are strings formatted as
+The date fields (`releasedate`, `originaldate`, `compositiondate`, and `recordingdate`) are strings formatted as
 either `YYYY` or `YYYY-MM-DD`. An empty string means that the date is not set; likewise for `edition`
 and `catalognumber`.
 
-`compositiondate` can also be a range, for a work that was composed over several years. A range
+`compositiondate` and `recordingdate` can also be a range, for a work that was composed or recorded over several years. A range
 between two years is formatted as `YYYY-YYYY` (e.g. `1804-1808`). If either end is a full date, the
 two dates are separated by a slash (e.g. `1804-03-01/1808`). In the rules engine, the range is
 matched and edited as that string: `compositiondate:^1804` matches a release composed in
 `1804-1808`. The slash is the delimiter of an action, so it is doubled in an action:
 `compositiondate/replace:1804-03-01//1808`. `releasedate` and `originaldate` do not accept a range.
+
+`recordingdate` is the date that the release was recorded, which sets apart the recordings of one
+work: `recordingdate:^1955` matches a release recorded in `1955-06-10/1955-06-16`.
 
 `rating` is an integer between 1 and 100, and `-1` means that the release is
 unrated. See [Managing Releases](./RELEASES.md) for more on ratings.
@@ -320,7 +324,7 @@ the matched tracks. Each rule has exactly one track matcher and one or more acti
 actions run in the order that they are specified in.
 
 Tags belong either to a track or to a release. The _release tags_ are the `releasetitle`,
-`releaseartist[*]`, `releasetype`, `releasedate`, `originaldate`, `compositiondate`, `edition`,
+`releaseartist[*]`, `releasetype`, `releasedate`, `originaldate`, `compositiondate`, `recordingdate`, `edition`,
 `catalognumber`, `media`, `genre`, `secondarygenre`, `descriptor`, `label`, `disctotal`, `new`,
 `favorite`, `rating`, and `collage` tags. All other tags are _track tags_. The rules engine treats the two
 differently:
@@ -364,6 +368,7 @@ The rules engine supports matching and acting on the following tags:
 - `releasedate`
 - `originaldate`
 - `compositiondate`
+- `recordingdate`
 - `genre`
 - `secondarygenre`
 - `descriptor`

@@ -361,14 +361,15 @@ Changes = tuple[str, AnyTagValue, AnyTagValue]
 
 # The release tags that are stored in the release's datafile instead of in the audio files.
 DATAFILE_TAGS: list[Tag] = ["new", "favorite", "rating"]
-DATE_TAGS: list[Tag] = ["releasedate", "originaldate", "compositiondate"]
+DATE_TAGS: list[Tag] = ["releasedate", "originaldate", "compositiondate", "recordingdate"]
+DATE_RANGE_TAGS: list[Tag] = ["compositiondate", "recordingdate"]
 ARTIST_TAG_REGEX = re.compile(r"^(trackartist|releaseartist)\[(\w+)\]$")
 
 
 def _parse_date_tag(tag: Tag, value: str | None) -> MusicDate | MusicDateRange | None:
-    # Only the composition date can be a range: works are composed over several years, while a
-    # release has a single date.
-    if tag == "compositiondate":
+    # Only the composition and recording dates can be ranges: works are composed and recorded over
+    # several years, while a release has a single date.
+    if tag in DATE_RANGE_TAGS:
         return MusicDateRange.parse(value)
     # A date parses leniently and ignores what trails it, which would take the start of a range.
     if isinstance(MusicDateRange.parse(value), MusicDateRange):
@@ -1006,6 +1007,7 @@ def _cached_track_matches(matcher: Matcher, t: Track, members: CollectionMembers
         match = match or (field == "releasedate" and matches_pattern(matcher.pattern, t.release.releasedate))
         match = match or (field == "originaldate" and matches_pattern(matcher.pattern, t.release.originaldate))
         match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, t.release.compositiondate))
+        match = match or (field == "recordingdate" and matches_pattern(matcher.pattern, t.release.recordingdate))
         match = match or (field == "edition" and matches_pattern(matcher.pattern, t.release.edition))
         match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, t.release.catalognumber))
         match = match or (field == "media" and matches_pattern(matcher.pattern, t.release.media))
@@ -1077,6 +1079,7 @@ def _cached_release_matches(matcher: Matcher, r: Release, members: CollectionMem
         match = match or (field == "releasedate" and matches_pattern(matcher.pattern, r.releasedate))
         match = match or (field == "originaldate" and matches_pattern(matcher.pattern, r.originaldate))
         match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, r.compositiondate))
+        match = match or (field == "recordingdate" and matches_pattern(matcher.pattern, r.recordingdate))
         match = match or (field == "edition" and matches_pattern(matcher.pattern, r.edition))
         match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, r.catalognumber))
         match = match or (field == "media" and matches_pattern(matcher.pattern, r.media))
@@ -1148,6 +1151,7 @@ def _cached_tag_values(t: Track) -> dict[Tag, str | list[str]]:
         "releasedate": value_to_str(r.releasedate),
         "originaldate": value_to_str(r.originaldate),
         "compositiondate": value_to_str(r.compositiondate),
+        "recordingdate": value_to_str(r.recordingdate),
         "edition": value_to_str(r.edition),
         "catalognumber": value_to_str(r.catalognumber),
         "media": value_to_str(r.media),

@@ -219,6 +219,7 @@ class Release:
     releasedate: MusicDate | None
     originaldate: MusicDate | None
     compositiondate: MusicDate | MusicDateRange | None
+    recordingdate: MusicDate | MusicDateRange | None
     edition: str | None
     catalognumber: str | None
     media: str | None
@@ -250,6 +251,7 @@ def cached_release_from_view(c: Config, row: dict[str, Any], aliases: bool = Tru
         releasedate=MusicDate.parse(row["releasedate"]),
         originaldate=MusicDate.parse(row["originaldate"]),
         compositiondate=MusicDateRange.parse(row["compositiondate"]),
+        recordingdate=MusicDateRange.parse(row["recordingdate"]),
         catalognumber=row["catalognumber"],
         media=row["media"],
         edition=row["edition"],
@@ -688,6 +690,7 @@ def _update_cache_for_releases_executor(
                 releasedate=None,
                 originaldate=None,
                 compositiondate=None,
+                recordingdate=None,
                 catalognumber=None,
                 media=None,
                 edition=None,
@@ -910,6 +913,11 @@ def _update_cache_for_releases_executor(
                     release.compositiondate = tags.compositiondate
                     release_dirty = True
 
+                if tags.recordingdate != release.recordingdate:
+                    logger.debug(f"Release recording date change detected for {source_path}, updating")
+                    release.recordingdate = tags.recordingdate
+                    release_dirty = True
+
                 if tags.edition != release.edition:
                     logger.debug(f"Release edition change detected for {source_path}, updating")
                     release.edition = tags.edition
@@ -1045,6 +1053,7 @@ def _update_cache_for_releases_executor(
                 str(release.releasedate) if release.releasedate else None,
                 str(release.originaldate) if release.originaldate else None,
                 str(release.compositiondate) if release.compositiondate else None,
+                str(release.recordingdate) if release.recordingdate else None,
                 release.edition,
                 release.catalognumber,
                 release.media,
@@ -1198,6 +1207,7 @@ def _update_cache_for_releases_executor(
                   , releasedate
                   , originaldate
                   , compositiondate
+                  , recordingdate
                   , edition
                   , catalognumber
                   , media
@@ -1206,7 +1216,7 @@ def _update_cache_for_releases_executor(
                   , favorite
                   , rating
                   , metahash
-                ) VALUES {",".join(["(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"] * len(upd_release_args))}
+                ) VALUES {",".join(["(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"] * len(upd_release_args))}
                 ON CONFLICT (id) DO UPDATE SET
                     source_path      = excluded.source_path
                   , cover_image_path = excluded.cover_image_path
@@ -1217,6 +1227,7 @@ def _update_cache_for_releases_executor(
                   , releasedate      = excluded.releasedate
                   , originaldate     = excluded.originaldate
                   , compositiondate  = excluded.compositiondate
+                  , recordingdate    = excluded.recordingdate
                   , edition          = excluded.edition
                   , catalognumber    = excluded.catalognumber
                   , media            = excluded.media
@@ -1386,6 +1397,7 @@ def _update_cache_for_releases_executor(
                   , releasedate
                   , originaldate
                   , compositiondate
+                  , recordingdate
                   , edition
                   , catalognumber
                   , media
@@ -1411,6 +1423,7 @@ def _update_cache_for_releases_executor(
                   , process_string_for_fts(r.releasedate) AS releasedate
                   , process_string_for_fts(r.originaldate) AS originaldate
                   , process_string_for_fts(r.compositiondate) AS compositiondate
+                  , process_string_for_fts(r.recordingdate) AS recordingdate
                   , process_string_for_fts(r.edition) AS edition
                   , process_string_for_fts(r.catalognumber) AS catalognumber
                   , process_string_for_fts(r.media) AS media

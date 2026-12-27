@@ -14,6 +14,7 @@ The following tags are managed:
   - Release Year
   - Original Year
   - Composition Year (for Classical)
+  - Recording Date (for Classical)
   - Release Type (e.g. Album, EP, Single)
   - Genre
   - Secondary Genre
@@ -146,10 +147,15 @@ This section lists the field names that are read and written in each container f
 written to a single field. For tags that have multiple conventions in the wild, additional fields
 are read as well; these are listed in the third column.
 
-The dates are written as `YYYY` or `YYYY-MM-DD`. The composition date can also be a range, for a work
-that was composed over several years. A range is written to the same field as `YYYY-YYYY` (e.g.
+The dates are written as `YYYY` or `YYYY-MM-DD`. The composition date and the recording date can also be a range, for a work
+that was composed or recorded over several years. A range is written to the same field as `YYYY-YYYY` (e.g.
 `1804-1808`), or as the two dates separated by a slash if either is a full date (e.g.
 `1804-03-01/1808`). A date that is not set is not written.
+
+The recording date field is only rewritten when the recording date changes. A field that another
+tagger wrote in a different format (e.g. with a time after the date) is read as its date and left as
+is, and a field that cannot be read as a date or a range is ignored and left as is, until a
+recording date is set.
 
 ## MP3
 
@@ -161,6 +167,7 @@ that was composed over several years. A range is written to the same field as `Y
 | Release Year     | `TDRC`                 | `TYER`, `TDAT`                                                                                                         |
 | Original Year    | `TDOR`                 | `TORY`                                                                                                                 |
 | Composition Year | `TXXX:COMPOSITIONDATE` |                                                                                                                        |
+| Recording Date   | `TXXX:RECORDINGDATE`   |                                                                                                                        |
 | Genre            | `TCON`                 |                                                                                                                        |
 | Secondary Genre  | `TXXX:SECONDARYGENRE`  |                                                                                                                        |
 | Descriptor       | `TXXX:DESCRIPTOR`      |                                                                                                                        |
@@ -185,6 +192,7 @@ that was composed over several years. A range is written to the same field as `Y
 | Release Year     | `\xa9day`                                  |                                                                                                                                                                                                        |
 | Original Year    | `----:net.sunsetglow.rose:ORIGINALDATE`    | `----:com.apple.iTunes:ORIGINALDATE`, `----:com.apple.iTunes:ORIGINALYEAR`                                                                                                                             |
 | Composition Year | `----:net.sunsetglow.rose:COMPOSITIONDATE` |                                                                                                                                                                                                        |
+| Recording Date   | `----:net.sunsetglow.rose:RECORDINGDATE`   |                                                                                                                                                                                                        |
 | Genre            | `\xa9gen`                                  |                                                                                                                                                                                                        |
 | Secondary Genre  | `----:net.sunsetglow.rose:SECONDARYGENRE`  |                                                                                                                                                                                                        |
 | Descriptor       | `----:net.sunsetglow.rose:DESCRIPTOR`      |                                                                                                                                                                                                        |
@@ -209,6 +217,7 @@ that was composed over several years. A range is written to the same field as `Y
 | Release Year     | `date`            | `year`                                                                                                          |
 | Original Year    | `originaldate`    | `originalyear`                                                                                                  |
 | Composition Year | `compositiondate` |                                                                                                                 |
+| Recording Date   | `recordingdate`   |                                                                                                                 |
 | Genre            | `genre`           |                                                                                                                 |
 | Secondary Genre  | `secondarygenre`  |                                                                                                                 |
 | Descriptor       | `descriptor`      |                                                                                                                 |

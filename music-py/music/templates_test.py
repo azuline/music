@@ -24,6 +24,7 @@ EMPTY_CACHED_RELEASE = Release(
     releasedate=None,
     originaldate=None,
     compositiondate=None,
+    recordingdate=None,
     edition=None,
     catalognumber=None,
     media=None,
@@ -163,3 +164,46 @@ def test_compositiondate_range(config: Config) -> None:
 
     release.compositiondate = None
     assert evaluate_release_template(template, release) == "Unknown Images"
+
+
+def test_recordingdate(config: Config) -> None:
+    template = PathTemplate(
+        """
+        {{ releasetitle }}
+        {% if recordingdate %}
+        (rec. {{ recordingdate }})
+        {{ recordingdate.year }}
+        {% if recordingdate.end %}
+        {{ recordingdate.start }} to {{ recordingdate.end }}
+        ({{ recordingdate.start.year }}-{{ recordingdate.end.year }})
+        {% else %}
+        (single)
+        {% endif %}
+        {% else %}
+        Unknown
+        {% endif %}
+        """
+    )
+    (kimlip, _), _, (debussy, track) = get_sample_music(config)
+
+    # The recording date is available in release and track templates, and can be a range.
+    assert evaluate_release_template(template, debussy) == "Images (rec. 1990-1991) 1990 1990 to 1991 (1990-1991)"
+    assert evaluate_track_template(template, track) == "Images (rec. 1990-1991) 1990 1990 to 1991 (1990-1991).opus"
+
+    release = deepcopy(debussy)
+    release.recordingdate = MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16))
+    assert (
+        evaluate_release_template(template, release)
+        == "Images (rec. 1955-06-10/1955-06-16) 1955 1955-06-10 to 1955-06-16 (1955-1955)"
+    )
+
+    # Only a range has a start and an end.
+    release.recordingdate = MusicDate(1981, 4, 22)
+    assert evaluate_release_template(template, release) == "Images (rec. 1981-04-22) 1981 (single)"
+    # It does not change the composition date.
+    assert evaluate_release_template(PathTemplate("{{ compositiondate }} {{ recordingdate }}"), release) == (
+        "1907 1981-04-22"
+    )
+
+    # Most releases do not have one.
+    assert evaluate_release_template(template, kimlip) == "Kim Lip Unknown"

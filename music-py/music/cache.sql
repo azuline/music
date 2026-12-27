@@ -20,6 +20,7 @@ CREATE TABLE releases (
     releasedate TEXT,
     originaldate TEXT,
     compositiondate TEXT,
+    recordingdate TEXT,
     edition TEXT,
     catalognumber TEXT,
     media TEXT,
@@ -192,6 +193,7 @@ CREATE VIRTUAL TABLE rules_engine_fts USING fts5 (
   , releasedate
   , originaldate
   , compositiondate
+  , recordingdate
   , edition
   , catalognumber
   , media
@@ -230,6 +232,7 @@ CREATE VIEW releases_view AS
       , r.releasedate
       , r.originaldate
       , r.compositiondate
+      , r.recordingdate
       , r.edition
       , r.catalognumber
       , r.media
