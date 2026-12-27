@@ -36,6 +36,7 @@ from music.cache import (
     list_collages,
     list_playlists,
     list_release_ids_in_collages,
+    list_releases_of_tracks,
     list_track_ids_in_playlists,
     list_tracks,
     lock,
@@ -398,42 +399,11 @@ class RuleRelease:
 
 def _fetch_releases_of_tracks(c: Config, track_ids: list[str]) -> dict[str, RuleRelease]:
     """Fetch the releases of the given tracks from the read cache, as a map of track ID to release."""
-    rows_by_release: dict[str, list[tuple[Path, str]]] = {}
-    release_paths: dict[str, Path] = {}
-    release_disctotals: dict[str, int] = {}
-    with connect(c) as conn:
-        cursor = conn.execute(
-            f"""
-            SELECT
-                t.id AS track_id
-              , t.source_path AS track_path
-              , r.id AS release_id
-              , r.source_path AS release_path
-              , r.disctotal
-            FROM tracks t
-            JOIN releases r ON r.id = t.release_id
-            WHERE t.release_id IN (
-                SELECT release_id FROM tracks WHERE id IN ({",".join(["?"] * len(track_ids))})
-            )
-            """,
-            track_ids,
-        )
-        for row in cursor:
-            release_paths[row["release_id"]] = Path(row["release_path"])
-            release_disctotals[row["release_id"]] = row["disctotal"]
-            rows_by_release.setdefault(row["release_id"], []).append((Path(row["track_path"]), row["track_id"]))
-
     rval: dict[str, RuleRelease] = {}
     requested = set(track_ids)
-    for release_id, rows in rows_by_release.items():
-        # Sort as paths, like the cache update does, so that we agree with it on the first track.
-        release = RuleRelease(
-            id=release_id,
-            source_path=release_paths[release_id],
-            track_paths={track_id: path for path, track_id in sorted(rows)},
-            disctotal=release_disctotals[release_id],
-        )
-        for track_id in release.track_paths:
+    for release_id, source_path, disctotal, track_paths in list_releases_of_tracks(c, track_ids):
+        release = RuleRelease(id=release_id, source_path=source_path, track_paths=track_paths, disctotal=disctotal)
+        for track_id in track_paths:
             if track_id in requested:
                 rval[track_id] = release
     return rval
@@ -527,9 +497,6 @@ class MetadataMutationPlan:
 
     releases: list[PlannedReleaseChanges]
 
-    def __bool__(self) -> bool:
-        return bool(self.releases)
-
     @property
     def num_tracks(self) -> int:
         return sum(len(plan.tracks_to_write) for plan in self.releases)
@@ -560,7 +527,7 @@ def _pathtext(c: Config, path: Path) -> str:
 
 
 # Presents the computed change plan to the user (e.g. a colored diff). Called before confirmation.
-ChangesPreviewer = Callable[[MetadataMutationPlan, Config], None]
+ChangesPreviewer = Callable[[Config, MetadataMutationPlan], None]
 # Asks the user to confirm writing `num_changes` changes; returns whether to proceed.
 ChangesConfirmer = Callable[[int], bool]
 
@@ -614,16 +581,16 @@ def execute_metadata_actions(
         else:
             logger.debug(f"Skipping matched release {release.source_path}: no changes calculated off tags and datafile")
 
-    mutation_plan = MetadataMutationPlan(planned)
-    if not mutation_plan:
+    if not planned:
         logger.info("No matching tracks found")
         return
+    mutation_plan = MetadataMutationPlan(planned)
 
     # === Step 4: Display changes and ask for user confirmation ===
 
     # Presentation is a frontend concern; delegate rendering to the caller.
     if preview is not None:
-        preview(mutation_plan, c)
+        preview(c, mutation_plan)
 
     # If we're dry-running, then abort here.
     if dry_run:
@@ -1131,13 +1098,6 @@ def _cached_tag_values(t: Track) -> dict[Tag, str | list[str]]:
     }
 
 
-def _action_touches_values(action: Action, values: list[str]) -> bool:
-    """Whether execute_multi_value_action rewrites the values instead of returning them as they are."""
-    if isinstance(action.behavior, CopyAction) or not action.pattern:
-        return True
-    return any(matches_pattern(action.pattern, v) for v in values)
-
-
 def _actions_may_change_cached_track(actions: list[Action], t: Track) -> bool:
     """
     Mirror execute_metadata_actions on the cached values. Returns False only if the actions are
@@ -1173,7 +1133,13 @@ def _actions_may_change_cached_track(actions: list[Action], t: Track) -> bool:
             old = values[field]
             new: str | list[str]
             if isinstance(old, list):
-                if field in _CACHE_DEDUPLICATED_TAGS and _action_touches_values(act, old):
+                # Unless execute_multi_value_action returns the values as they are, it deduplicates
+                # them, which may change the on-disk values even if the cached values do not change.
+                if field in _CACHE_DEDUPLICATED_TAGS and (
+                    isinstance(act.behavior, CopyAction)
+                    or not act.pattern
+                    or any(matches_pattern(act.pattern, v) for v in old)
+                ):
                     return True
                 new = execute_multi_value_action(act, copy_source, old)
             else:

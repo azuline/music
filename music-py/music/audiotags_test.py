@@ -171,7 +171,7 @@ def test_flush_empty_tags(
     mtime = fpath.stat().st_mtime_ns
 
     # Neither the missing tag nor the empty tag make the file worth rewriting.
-    assert read_audio_file_state(config, fpath).tags_canonical
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
     af = AudioTags.from_file(fpath)
     assert af.media is None
     assert af.edition is None
@@ -192,7 +192,7 @@ def test_flush_empty_tags(
     assert af.catalognumber is None
     assert af.edition is None
     assert af.media is None
-    assert read_audio_file_state(config, fpath).tags_canonical
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
 
 
 @pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])

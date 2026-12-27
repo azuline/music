@@ -196,12 +196,12 @@ def test_reflush_releases_extract_covers(config: Config) -> None:
     release_id = _release_id(config)
 
     # Embedded cover arts are left alone unless extraction is turned on by the config or the argument.
-    reflush_releases(config, [release_id])
+    reflush_releases(config, release_ids=[release_id])
     reflush_releases(dataclasses.replace(config, extract_embedded_cover_arts=True), extract_covers=False)
     assert not (release_dir / "cover.png").exists()
     assert read_embedded_arts(release_dir / "01.m4a") == [PNG]
 
-    reflush_releases(dataclasses.replace(config, extract_embedded_cover_arts=True), [release_id])
+    reflush_releases(dataclasses.replace(config, extract_embedded_cover_arts=True), release_ids=[release_id])
     assert (release_dir / "cover.png").read_bytes() == PNG
     assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
@@ -211,7 +211,7 @@ def test_reflush_releases_extract_covers(config: Config) -> None:
     assert len(get_tracks_of_release(config, release)) == 2
 
     # A second run is a no-op.
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert (release_dir / "cover.png").read_bytes() == PNG
 
 
@@ -245,7 +245,7 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     files_before = sorted(release_dir.rglob("*"))
 
     # The external cover is larger than the embedded ones: it is kept and every embedded image is removed.
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
     assert sorted(release_dir.rglob("*")) == files_before
@@ -259,7 +259,7 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     # An embedded cover of the same size does not replace the external cover.
     (release_dir / "Scans" / "folder.jpg").write_bytes(b"x" * len(PNG))
     embed_art(release_dir / "01.m4a", PNG)
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert read_embedded_arts(release_dir / "01.m4a") == []
     assert sorted(release_dir.rglob("*")) == files_before
 
@@ -267,7 +267,7 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
     (release_dir / "front.png").write_bytes(b"small")
     embed_art(release_dir / "01.m4a", JPEG)
     embed_art(release_dir / "02.m4a", PNG + b" that is larger")
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
     assert not (release_dir / "Scans" / "folder.jpg").exists()
@@ -279,7 +279,7 @@ def test_reflush_releases_extract_covers_external_cover(config: Config, caplog: 
 
     # The larger embedded cover can replace the cover art file that it is written to.
     embed_art(release_dir / "01.m4a", PNG + b" that is even larger")
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert read_embedded_arts(release_dir / "01.m4a") == []
     assert (release_dir / "cover.png").read_bytes() == PNG + b" that is even larger"
 
@@ -307,14 +307,14 @@ def test_reflush_releases_extract_covers_unsupported_image(config: Config, caplo
     release_id = _release_id(config)
 
     # An image that is not a JPEG or a PNG cannot be extracted. It is kept, as the release has no other cover art.
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert "Skipped extracting" in caplog.text
     assert read_embedded_arts(release_dir / "01.m4a") == [gif]
     assert sorted(release_dir.iterdir()) == files_before
 
     # It never becomes the cover art, whatever its size: it is removed once the release has another cover art.
     embed_art(release_dir / "02.m4a", JPEG)
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert (release_dir / "cover.jpg").read_bytes() == JPEG
     assert read_embedded_arts(release_dir / "01.m4a") == []
     assert read_embedded_arts(release_dir / "02.m4a") == []
@@ -330,7 +330,7 @@ def test_reflush_releases_extract_covers_configured_stems_and_exts(
     update_cache(config)
     files_before = sorted(release_dir.iterdir())
     release_id = _release_id(config)
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert "Skipped extracting" in caplog.text
     assert read_embedded_arts(release_dir / "01.m4a") == [JPEG]
     assert sorted(release_dir.iterdir()) == files_before
@@ -338,7 +338,7 @@ def test_reflush_releases_extract_covers_configured_stems_and_exts(
     # The cover art is written with a configured stem and extension.
     config = dataclasses.replace(config, cover_art_stems=["front"], valid_art_exts=["jpeg"])
     update_cache(config)
-    reflush_releases(config, [release_id], extract_covers=True)
+    reflush_releases(config, release_ids=[release_id], extract_covers=True)
     assert (release_dir / "front.jpeg").read_bytes() == JPEG
     assert read_embedded_arts(release_dir / "01.m4a") == []
     release = get_release(config, release_id)
@@ -1021,7 +1021,7 @@ def test_reflush_releases_rewrites_tags(config: Config) -> None:
     update_cache(config)
     assert "----:com.apple.iTunes:PRODUCER" in mutagen.File(release_dir / "01.m4a").tags  # type: ignore
 
-    reflush_releases(config, [release_id])
+    reflush_releases(config, release_ids=[release_id])
 
     # The producer is now encoded in the main artist tag and the role-specific field is gone.
     m = mutagen.File(release_dir / "01.m4a")  # type: ignore
@@ -1058,7 +1058,7 @@ def test_reflush_releases_rename_flag_overrides_config(config: Config) -> None:
 
 def test_reflush_releases_nonexistent_release(config: Config) -> None:
     with pytest.raises(ReleaseDoesNotExistError):
-        reflush_releases(config, ["lalala"])
+        reflush_releases(config, release_ids=["lalala"])
 
 
 def test_extract_single_release(config: Config) -> None:
