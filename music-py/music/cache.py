@@ -61,6 +61,7 @@ from music.common import (
     flatten,
     is_adjacent_file,
     normalize_unicode,
+    ported,
     sha256_dataclass,
     uniq,
 )
@@ -93,6 +94,7 @@ def connect(c: Config) -> Iterator[sqlite3.Connection]:
             conn.close()
 
 
+@ported
 def maybe_invalidate_cache_database(c: Config) -> None:
     """
     "Migrate" the database. If the schema in the database does not match that on disk, then nuke the
@@ -165,6 +167,7 @@ def maybe_invalidate_cache_database(c: Config) -> None:
         )
 
 
+@ported
 @contextlib.contextmanager
 def lock(c: Config, name: str, timeout: float = 1.0) -> Iterator[None]:
     try:
@@ -195,14 +198,17 @@ def lock(c: Config, name: str, timeout: float = 1.0) -> Iterator[None]:
             conn.execute("DELETE FROM locks WHERE name = ?", (name,))
 
 
+@ported
 def release_lock_name(release_id: str) -> str:
     return f"release-{release_id}"
 
 
+@ported
 def collage_lock_name(collage_name: str) -> str:
     return f"collage-{normalize_unicode(collage_name)}"
 
 
+@ported
 def playlist_lock_name(playlist_name: str) -> str:
     return f"playlist-{normalize_unicode(playlist_name)}"
 
@@ -360,6 +366,7 @@ class StoredDataFile:
 STORED_DATA_FILE_REGEX = re.compile(r"^\.rose\.([^.]+)\.toml$")
 
 
+@ported
 def find_release_datafile(release_dir: Path) -> Path | None:
     """
     Return the datafile of a release directory. If the directory has multiple datafiles, the
@@ -395,6 +402,7 @@ def _track_file_has_id(track_path: Path, track_id: str) -> bool:
         return False
 
 
+@ported
 def update_cache(
     c: Config,
     force: bool = False,
@@ -413,6 +421,7 @@ def update_cache(
     update_cache_evict_nonexistent_playlists(c)
 
 
+@ported
 def update_cache_evict_nonexistent_releases(c: Config) -> None:
     logger.debug("Evicting cached releases that are not on disk")
     dirs = [Path(d.path).resolve() for d in os.scandir(c.music_source_dir) if d.is_dir()]
@@ -429,6 +438,7 @@ def update_cache_evict_nonexistent_releases(c: Config) -> None:
             logger.info(f"Evicted missing release {row['source_path']} from cache")
 
 
+@ported
 def update_cache_for_releases(
     c: Config,
     # Leave as None to update all releases.
@@ -1337,14 +1347,17 @@ def _update_cache_for_releases_executor(
                 """,
                 flatten(upd_track_args),
             )
-        if upd_track_artist_args:
+        if upd_track_ids:
+            # Delete the artists of every updated track, including the tracks that no longer have
+            # any artists.
             conn.execute(
                 f"""
                 DELETE FROM tracks_artists
-                WHERE track_id IN ({",".join(["?"] * len(upd_track_artist_args))})
+                WHERE track_id IN ({",".join(["?"] * len(upd_track_ids))})
                 """,
-                [a[0] for a in upd_track_artist_args],
+                upd_track_ids,
             )
+        if upd_track_artist_args:
             conn.execute(
                 f"""
                 INSERT INTO tracks_artists (track_id, artist, role, position)
@@ -1501,6 +1514,7 @@ def _drop_duplicate_names(
     return list(rval.values())
 
 
+@ported
 def update_cache_for_collages(
     c: Config,
     # Leave as None to update all collages.
@@ -1675,6 +1689,7 @@ def update_cache_for_collages(
     logger.debug(f"Collage update loop time {time.time() - loop_start=}")
 
 
+@ported
 def update_cache_evict_nonexistent_collages(c: Config) -> None:
     logger.debug("Evicting cached collages that are not on disk")
     collage_names: list[str] = []
@@ -1696,6 +1711,7 @@ def update_cache_evict_nonexistent_collages(c: Config) -> None:
             logger.info(f"Evicted missing collage {row['name']} from cache")
 
 
+@ported
 def update_cache_for_playlists(
     c: Config,
     # Leave as None to update all playlists.
@@ -1906,6 +1922,7 @@ def update_cache_for_playlists(
     logger.debug(f"playlist update loop time {time.time() - loop_start=}")
 
 
+@ported
 def update_cache_evict_nonexistent_playlists(c: Config) -> None:
     logger.debug("Evicting cached playlists that are not on disk")
     playlist_names: list[str] = []
@@ -1927,6 +1944,7 @@ def update_cache_evict_nonexistent_playlists(c: Config) -> None:
             logger.info(f"Evicted missing playlist {row['name']} from cache")
 
 
+@ported
 def filter_releases(
     c: Config,
     *,
@@ -2028,6 +2046,7 @@ def filter_releases(
         return releases
 
 
+@ported
 def filter_tracks(
     c: Config,
     track_artist_filter: str | None = None,
@@ -2152,6 +2171,7 @@ def filter_tracks(
         return rval
 
 
+@ported
 def list_releases(
     c: Config,
     release_ids: list[str] | None = None,
@@ -2175,6 +2195,7 @@ def list_releases(
         return releases
 
 
+@ported
 def get_release(c: Config, release_id: str) -> Release | None:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2187,6 +2208,7 @@ def get_release(c: Config, release_id: str) -> Release | None:
         return cached_release_from_view(c, row)
 
 
+@ported
 def get_release_logtext(c: Config, release_id: str) -> str | None:
     """Get a human-readable identifier for a release suitable for logging."""
     with connect(c) as conn:
@@ -2204,6 +2226,7 @@ def get_release_logtext(c: Config, release_id: str) -> str | None:
         )
 
 
+@ported
 def make_release_logtext(
     title: str,
     releasedate: MusicDate | None,
@@ -2216,6 +2239,7 @@ def make_release_logtext(
     return logtext
 
 
+@ported
 def list_tracks(c: Config, track_ids: list[str] | None = None) -> list[Track]:
     """Fetch data associated with given track IDs. Pass None to fetch all."""
     query = "SELECT * FROM tracks_view"
@@ -2247,6 +2271,7 @@ def list_tracks(c: Config, track_ids: list[str] | None = None) -> list[Track]:
         return rval
 
 
+@ported
 def get_track(c: Config, uuid: str) -> Track | None:
     with connect(c) as conn:
         cursor = conn.execute("SELECT * FROM tracks_view WHERE id = ?", (uuid,))
@@ -2258,6 +2283,7 @@ def get_track(c: Config, uuid: str) -> Track | None:
         return cached_track_from_view(c, trackrow, release)
 
 
+@ported
 def get_tracks_of_release(
     c: Config,
     release: Release,
@@ -2278,6 +2304,7 @@ def get_tracks_of_release(
         return rval
 
 
+@ported
 def get_tracks_of_releases(
     c: Config,
     releases: list[Release],
@@ -2304,6 +2331,7 @@ def get_tracks_of_releases(
     return rval
 
 
+@ported
 def list_releases_of_tracks(c: Config, track_ids: list[str]) -> list[tuple[str, Path, int, dict[str, Path]]]:
     """
     Fetch the releases that the given tracks belong to, as tuples of (release ID, release source
@@ -2338,6 +2366,7 @@ def list_releases_of_tracks(c: Config, track_ids: list[str]) -> list[tuple[str, 
     ]
 
 
+@ported
 def list_reflushable_track_ids(c: Config) -> tuple[set[str], set[str]]:
     """
     Fetch the tracks that a reflush has work to do on: the IDs of the tracks whose tags a flush
@@ -2357,6 +2386,7 @@ def list_reflushable_track_ids(c: Config) -> tuple[set[str], set[str]]:
     return needing_tag_flush, with_embedded_art
 
 
+@ported
 def track_within_release(
     c: Config,
     track_id: str,
@@ -2374,6 +2404,7 @@ def track_within_release(
         return bool(cursor.fetchone())
 
 
+@ported
 def track_within_playlist(
     c: Config,
     track_id: str,
@@ -2392,6 +2423,7 @@ def track_within_playlist(
         return bool(cursor.fetchone())
 
 
+@ported
 def release_within_collage(
     c: Config,
     release_id: str,
@@ -2410,6 +2442,7 @@ def release_within_collage(
         return bool(cursor.fetchone())
 
 
+@ported
 def get_track_logtext(c: Config, track_id: str) -> str | None:
     """Get a human-readable identifier for a track suitable for logging."""
     with connect(c) as conn:
@@ -2438,6 +2471,7 @@ def get_track_logtext(c: Config, track_id: str) -> str | None:
         )
 
 
+@ported
 def make_track_logtext(
     title: str,
     artists: ArtistMapping,
@@ -2451,12 +2485,14 @@ def make_track_logtext(
     return rval
 
 
+@ported
 def list_playlists(c: Config) -> list[str]:
     with connect(c) as conn:
         cursor = conn.execute("SELECT DISTINCT name FROM playlists")
         return [r["name"] for r in cursor]
 
 
+@ported
 def get_playlist(c: Config, playlist_name: str) -> Playlist | None:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2480,6 +2516,7 @@ def get_playlist(c: Config, playlist_name: str) -> Playlist | None:
         )
 
 
+@ported
 def get_playlist_tracks(c: Config, playlist_name: str) -> list[Track]:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2514,12 +2551,14 @@ def get_playlist_tracks(c: Config, playlist_name: str) -> list[Track]:
     return tracks
 
 
+@ported
 def list_collages(c: Config) -> list[str]:
     with connect(c) as conn:
         cursor = conn.execute("SELECT DISTINCT name FROM collages")
         return [r["name"] for r in cursor]
 
 
+@ported
 def get_collage(c: Config, collage_name: str) -> Collage | None:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2535,6 +2574,7 @@ def get_collage(c: Config, collage_name: str) -> Collage | None:
         )
 
 
+@ported
 def get_collage_releases(c: Config, collage_name: str) -> list[Release]:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2554,6 +2594,7 @@ def get_collage_releases(c: Config, collage_name: str) -> list[Release]:
     return releases
 
 
+@ported
 def list_release_ids_in_collages(
     c: Config,
     collage_names: list[str],
@@ -2574,6 +2615,7 @@ def list_release_ids_in_collages(
         return {row["release_id"] for row in conn.execute(query, args)}
 
 
+@ported
 def list_track_ids_in_playlists(
     c: Config,
     playlist_names: list[str],
@@ -2594,12 +2636,14 @@ def list_track_ids_in_playlists(
         return {row["track_id"] for row in conn.execute(query, args)}
 
 
+@ported
 def list_artists(c: Config) -> list[str]:
     with connect(c) as conn:
         cursor = conn.execute("SELECT DISTINCT artist FROM releases_artists")
         return [row["artist"] for row in cursor]
 
 
+@ported
 def artist_exists(c: Config, artist: str) -> bool:
     args: list[str] = [artist]
     for alias in _get_all_artist_aliases(c, artist):
@@ -2623,6 +2667,7 @@ class GenreEntry:
     only_new_releases: bool
 
 
+@ported
 def list_genres(c: Config) -> list[GenreEntry]:
     with connect(c) as conn:
         query = """
@@ -2643,6 +2688,7 @@ def list_genres(c: Config) -> list[GenreEntry]:
         return [GenreEntry(genre=k, only_new_releases=v) for k, v in rval.items()]
 
 
+@ported
 def genre_exists(c: Config, genre: str) -> bool:
     with connect(c) as conn:
         args = [genre]
@@ -2660,6 +2706,7 @@ class DescriptorEntry:
     only_new_releases: bool
 
 
+@ported
 def list_descriptors(c: Config) -> list[DescriptorEntry]:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2679,6 +2726,7 @@ def list_descriptors(c: Config) -> list[DescriptorEntry]:
         ]
 
 
+@ported
 def descriptor_exists(c: Config, descriptor: str) -> bool:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2694,6 +2742,7 @@ class LabelEntry:
     only_new_releases: bool
 
 
+@ported
 def list_labels(c: Config) -> list[LabelEntry]:
     with connect(c) as conn:
         cursor = conn.execute(
@@ -2707,6 +2756,7 @@ def list_labels(c: Config) -> list[LabelEntry]:
         return [LabelEntry(label=row["label"], only_new_releases=row["has_non_new_release"] is None) for row in cursor]
 
 
+@ported
 def label_exists(c: Config, label: str) -> bool:
     args: list[str] = [label]
     for alias in _get_all_label_aliases(c, label):
@@ -2724,6 +2774,7 @@ def label_exists(c: Config, label: str) -> bool:
         return bool(cursor.fetchone()[0])
 
 
+@ported
 def list_case_variants(c: Config, entity: Literal["artist", "genre", "label"], name: str) -> list[str]:
     """
     List the artists, genres, or labels whose name equals the passed in name when ignoring case. This
