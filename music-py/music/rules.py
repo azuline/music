@@ -135,7 +135,11 @@ def execute_metadata_rule(
         time_start = time.time()
         tracks = list_tracks(c, [t.id for t in fast_search_results])
         logger.debug(f"Fetched tracks from cache for filtering in {time.time() - time_start} seconds")
-        tracks = filter_track_false_positives_using_read_cache(c, rule.matcher, tracks)
+        # The cached values are normalized, so a cached match may not be a match on the tags. That
+        # is a false positive for the tag filter to drop, but a negated matcher turns it into a
+        # track that is wrongly dropped here. So leave negated matchers to the tag filter.
+        if len(list_matchers(rule.matcher, include_negated=False)) == len(list_matchers(rule.matcher)):
+            tracks = filter_track_false_positives_using_read_cache(c, rule.matcher, tracks)
         tracks = filter_track_noops_using_read_cache(rule.actions, tracks)
         track_ids = {x.id for x in tracks}
         fast_search_results = [t for t in fast_search_results if t.id in track_ids]
