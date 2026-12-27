@@ -1,10 +1,21 @@
 import json
 import shutil
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 import pytest
-from music import Artist, ArtistMapping, AudioTags, Config, Matcher, update_cache
+from music import (
+    Artist,
+    ArtistMapping,
+    AudioTags,
+    Config,
+    Matcher,
+    MusicDate,
+    MusicDateRange,
+    list_releases,
+    update_cache,
+)
 
 from conftest import TEST_RELEASE_1
 from music_cli.dump import (
@@ -139,3 +150,19 @@ def test_dump_by_name_normalizes_unicode(config: Config) -> None:
         entity = json.loads(dump_fn(config, nfd))
         assert entity["name"] == nfc
         assert len(entity["releases"]) == 1
+
+
+def test_dump_compositiondate_range(config: Config, source_dir: Path) -> None:
+    release_dir = source_dir / TEST_RELEASE_1.name
+    release = next(r for r in list_releases(config) if r.source_path == release_dir)
+    assert json.loads(dump_release(config, release.id))["compositiondate"] is None
+
+    for f in ["01.m4a", "02.m4a"]:
+        af = AudioTags.from_file(release_dir / f)
+        af.compositiondate = MusicDateRange(MusicDate(1804), MusicDate(1808))
+        af.flush(config)
+    update_cache(config)
+
+    assert json.loads(dump_release(config, release.id))["compositiondate"] == "1804-1808"
+    tracks = json.loads(dump_all_tracks(config, Matcher.parse("compositiondate:^1804-1808$")))
+    assert [(t["release_id"], t["compositiondate"]) for t in tracks] == [(release.id, "1804-1808")] * 2

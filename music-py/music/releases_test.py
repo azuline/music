@@ -9,7 +9,7 @@ import mutagen
 import pytest
 
 from conftest import TEST_RELEASE_1
-from music.audiotags import AudioTags, MusicDate, read_embedded_arts, remove_embedded_arts
+from music.audiotags import AudioTags, MusicDate, MusicDateRange, read_embedded_arts, remove_embedded_arts
 from music.audiotags_test import embed_art
 from music.cache import (
     Release,
@@ -1299,3 +1299,46 @@ def test_list_tag_entities_of_releases(config: Config) -> None:
     for g in genres:
         assert "r1" in {r.id for r in find_releases_matching_rule(config, Matcher(["genre"], Pattern(g, strict=True)))}
     assert list_tag_entities_of_releases(config, "artist", []) == set()
+
+
+def test_edit_release_compositiondate_range(config: Config, source_dir: Path) -> None:
+    release_dir = source_dir / TEST_RELEASE_1.name
+    release = next(r for r in list_releases(config) if r.source_path == release_dir)
+
+    files = ["01.m4a", "02.m4a"]
+
+    def edit(compositiondate: str) -> str:
+        toml = serialize_release_metadata(config, release.id)
+        current = tomllib.loads(toml)["compositiondate"]
+        assert toml.count(f'compositiondate = "{current}"') == 1
+        upsert_release_metadata(
+            config,
+            release.id,
+            toml.replace(f'compositiondate = "{current}"', f'compositiondate = "{compositiondate}"'),
+        )
+        return tomllib.loads(serialize_release_metadata(config, release.id))["compositiondate"]  # type: ignore[no-any-return]
+
+    def read_everywhere() -> list[MusicDate | MusicDateRange | None]:
+        cached = get_release(config, release.id)
+        assert cached is not None
+        return [cached.compositiondate, *[AudioTags.from_file(release_dir / f).compositiondate for f in files]]
+
+    assert tomllib.loads(serialize_release_metadata(config, release.id))["compositiondate"] == ""
+
+    # A range is written to every track and to the cache, and shows up in the next edit.
+    assert edit("1804-1808") == "1804-1808"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1804), MusicDate(1808))] * 3
+    # The range is normalized into its canonical format.
+    assert edit("1804 – 1810") == "1804-1810"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1804), MusicDate(1810))] * 3
+    assert edit("1804-03-01/1808") == "1804-03-01/1808"
+    assert read_everywhere() == [MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808))] * 3
+    # A range can be narrowed back to a date, and cleared.
+    assert edit("1808") == "1808"
+    assert read_everywhere() == [MusicDate(1808)] * 3
+    assert edit("1804-1808") == "1804-1808"
+    assert edit("") == ""
+    assert read_everywhere() == [None] * 3
+    # The cleared date leaves no tag behind in the files.
+    for f in files:
+        assert "----:net.sunsetglow.rose:COMPOSITIONDATE" not in mutagen.File(release_dir / f).tags  # type: ignore

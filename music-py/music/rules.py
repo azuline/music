@@ -26,7 +26,7 @@ from pathlib import Path
 
 import tomli_w
 
-from music.audiotags import AudioTags, MusicDate
+from music.audiotags import AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     Release,
     StoredDataFile,
@@ -354,7 +354,7 @@ def _convert_matcher_to_fts_query(pattern: Pattern) -> str:
     return f'NEAR("{matchsql}", {max(0, len(pattern.needle) - 2)})'
 
 
-TagValue = str | int | bool | MusicDate | None
+TagValue = str | int | bool | MusicDate | MusicDateRange | None
 # The value of a multi-value tag is a list of strings.
 AnyTagValue = TagValue | list[str]
 Changes = tuple[str, AnyTagValue, AnyTagValue]
@@ -363,6 +363,14 @@ Changes = tuple[str, AnyTagValue, AnyTagValue]
 DATAFILE_TAGS: list[Tag] = ["new", "favorite", "rating"]
 DATE_TAGS: list[Tag] = ["releasedate", "originaldate", "compositiondate"]
 ARTIST_TAG_REGEX = re.compile(r"^(trackartist|releaseartist)\[(\w+)\]$")
+
+
+def _parse_date_tag(tag: Tag, value: str | None) -> MusicDate | MusicDateRange | None:
+    # Only the composition date can be a range: works are composed over several years, while a
+    # release has a single date.
+    if tag == "compositiondate":
+        return MusicDateRange.parse(value)
+    return MusicDate.parse(value)
 
 
 def _get_audiotags_value(tags: AudioTags, tag: Tag) -> AnyTagValue:
@@ -773,7 +781,7 @@ def value_to_str(value: TagValue) -> str:
     return ""
 
 
-def matches_pattern(pattern: Pattern, value: str | int | bool | MusicDate | None) -> bool:
+def matches_pattern(pattern: Pattern, value: TagValue) -> bool:
     value = value_to_str(value)
 
     needle = pattern.needle
@@ -825,12 +833,7 @@ def execute_action(
             )
         return rating
     if tag in DATE_TAGS:
-        try:
-            return MusicDate.parse(v)
-        except ValueError as e:
-            raise InvalidReplacementValueError(
-                f"Failed to assign new value {v} to {tag}: value must be date string"
-            ) from e
+        return _parse_date_tag(tag, v)
     if tag == "releasetype":
         return v or "unknown"
     return v
@@ -840,7 +843,7 @@ def execute_action(
 def execute_single_action(
     action: Action,
     copy_source: str | list[str] | None,
-    value: str | int | bool | MusicDate | None,
+    value: TagValue,
 ) -> str | None:
     bhv = action.behavior
 
@@ -1222,8 +1225,8 @@ def _actions_may_change_cached_track(actions: list[Action], t: Track) -> bool:
                 elif field == "rating":
                     if v and not (v.isdecimal() and 1 <= int(v) <= 100):
                         return True
-                elif field in ("releasedate", "originaldate", "compositiondate"):
-                    v = value_to_str(MusicDate.parse(v))
+                elif field in DATE_TAGS:
+                    v = value_to_str(_parse_date_tag(field, v))
                 elif field == "releasetype":
                     v = v or "unknown"
                 new = v or ""

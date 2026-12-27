@@ -2,6 +2,7 @@ from music.audiotags import (
     SUPPORTED_AUDIO_EXTENSIONS,
     AudioTags,
     MusicDate,
+    MusicDateRange,
     UnsupportedFiletypeError,
     UnsupportedTagValueTypeError,
 )
@@ -206,6 +207,7 @@ __all__ = [
     # Tagging
     "AudioTags",
     "MusicDate",
+    "MusicDateRange",
     "UnsupportedFiletypeError",
     "UnsupportedTagValueTypeError",
     # Rule Engine

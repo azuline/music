@@ -15,6 +15,7 @@ from conftest import TEST_TAGGER
 from music.audiotags import (
     AudioTags,
     MusicDate,
+    MusicDateRange,
     UnsupportedTagValueTypeError,
     _split_tag,
     format_artist_string,
@@ -195,6 +196,188 @@ def test_flush_empty_tags(
     assert not read_audio_file_state(config, fpath).needs_tag_flush
 
 
+DATE_TAG_KEYS = [
+    ("track1.flac", "date", "originaldate", "compositiondate"),
+    (
+        "track2.m4a",
+        "\xa9day",
+        "----:net.sunsetglow.rose:ORIGINALDATE",
+        "----:net.sunsetglow.rose:COMPOSITIONDATE",
+    ),
+    ("track3.mp3", "TDRC", "TDOR", "TXXX:COMPOSITIONDATE"),
+    ("track4.vorbis.ogg", "date", "originaldate", "compositiondate"),
+    ("track5.opus.ogg", "date", "originaldate", "compositiondate"),
+]
+
+
+@no_type_check
+def _read_raw_tag(fpath: Path, key: str) -> list[str] | None:
+    """Read the values of a tag as they are stored in the file, or None if the file does not have the tag."""
+    tags = mutagen.File(fpath).tags
+    if key not in tags:
+        return None
+    if isinstance(tags, mutagen.id3.ID3):
+        return [str(x) for x in tags[key].text]
+    return [x.decode() if isinstance(x, bytes) else x for x in tags[key]]
+
+
+@pytest.mark.parametrize(("filename", "releasedate_key", "originaldate_key", "compositiondate_key"), DATE_TAG_KEYS)
+def test_flush_unset_dates(
+    config: Config,
+    isolated_dir: Path,
+    filename: str,
+    releasedate_key: str,
+    originaldate_key: str,
+    compositiondate_key: str,
+) -> None:
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+
+    # A date that is not set is not written to the file.
+    af = AudioTags.from_file(fpath)
+    af.releasedate = None
+    af.originaldate = None
+    af.compositiondate = None
+    af.flush(config)
+    for key in [releasedate_key, originaldate_key, compositiondate_key]:
+        assert _read_raw_tag(fpath, key) is None
+    af = AudioTags.from_file(fpath)
+    assert af.releasedate is None
+    assert af.originaldate is None
+    assert af.compositiondate is None
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+
+    # Make the file look like one that an older version flushed, which wrote the string `None` for
+    # the dates that were not set.
+    m = mutagen.File(fpath)  # type: ignore
+    if filename.endswith(".mp3"):
+        m.tags.add(mutagen.id3.TDRC(text="None"))  # type: ignore
+        m.tags.add(mutagen.id3.TDOR(text="None"))  # type: ignore
+        m.tags.add(mutagen.id3.TXXX(desc="COMPOSITIONDATE", text=["None"]))  # type: ignore
+    elif filename.endswith(".m4a"):
+        m.tags[releasedate_key] = "None"
+        m.tags[originaldate_key] = b"None"
+        m.tags[compositiondate_key] = b"None"
+    else:
+        m.tags[releasedate_key] = "None"
+        m.tags[originaldate_key] = "None"
+        m.tags[compositiondate_key] = "None"
+    m.save()
+    assert _read_raw_tag(fpath, compositiondate_key) == ["None"]
+    contents = fpath.read_bytes()
+    mtime = fpath.stat().st_mtime_ns
+
+    # Those tags do not make the file worth rewriting.
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+    af = AudioTags.from_file(fpath)
+    assert af.releasedate is None
+    assert af.originaldate is None
+    assert af.compositiondate is None
+    af.flush(config)
+    assert fpath.read_bytes() == contents
+    assert fpath.stat().st_mtime_ns == mtime
+
+    # They are stripped when the file is rewritten for another change.
+    af.tracktitle = "Changed"
+    af.flush(config)
+    for key in [releasedate_key, originaldate_key, compositiondate_key]:
+        assert _read_raw_tag(fpath, key) is None
+    assert AudioTags.from_file(fpath).tracktitle == "Changed"
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+
+    # A date other than the composition date cannot be a range.
+    m = mutagen.File(fpath)  # type: ignore
+    if filename.endswith(".mp3"):
+        m.tags.add(mutagen.id3.TXXX(desc="COMPOSITIONDATE", text=["1804-1808"]))  # type: ignore
+        m.tags.add(mutagen.id3.TDOR(text="1804-1808"))  # type: ignore
+    elif filename.endswith(".m4a"):
+        m.tags[compositiondate_key] = b"1804-1808"
+        m.tags[originaldate_key] = b"1804-1808"
+    else:
+        m.tags[compositiondate_key] = "1804-1808"
+        m.tags[originaldate_key] = "1804-1808"
+    m.save()
+    af = AudioTags.from_file(fpath)
+    assert af.compositiondate == MusicDateRange(MusicDate(1804), MusicDate(1808))
+    assert af.originaldate is None
+
+
+@pytest.mark.parametrize(("filename", "compositiondate_key"), [(f, k) for f, _, _, k in DATE_TAG_KEYS])
+def test_flush_compositiondate_range(
+    config: Config,
+    isolated_dir: Path,
+    filename: str,
+    compositiondate_key: str,
+) -> None:
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    AudioTags.from_file(fpath).flush(config)
+
+    # A range written by another tagger is read as is, and does not make the file worth rewriting.
+    m = mutagen.File(fpath)  # type: ignore
+    if filename.endswith(".mp3"):
+        m.tags.delall(compositiondate_key)
+        m.tags.add(mutagen.id3.TXXX(desc="COMPOSITIONDATE", text=["1804-1808"]))  # type: ignore
+    elif filename.endswith(".m4a"):
+        m.tags[compositiondate_key] = b"1804-1808"
+    else:
+        m.tags[compositiondate_key] = "1804-1808"
+    m.save()
+    contents = fpath.read_bytes()
+    mtime = fpath.stat().st_mtime_ns
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+    af = AudioTags.from_file(fpath)
+    assert af.compositiondate == MusicDateRange(MusicDate(1804), MusicDate(1808))
+    af.flush(config)
+    assert fpath.read_bytes() == contents
+    assert fpath.stat().st_mtime_ns == mtime
+    # The other dates are untouched.
+    assert af.releasedate == MusicDate(1990, 2, 5)
+    assert af.originaldate == MusicDate(1990)
+
+    # A range of full dates round trips through the file.
+    af.compositiondate = MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808, 12, 22))
+    af.flush(config)
+    assert _read_raw_tag(fpath, compositiondate_key) == ["1804-03-01/1808-12-22"]
+    af = AudioTags.from_file(fpath)
+    assert af.compositiondate == MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808, 12, 22))
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+
+    # A range of years is written in the short format.
+    af.compositiondate = MusicDateRange(MusicDate(1804), MusicDate(1808))
+    af.flush(config)
+    assert _read_raw_tag(fpath, compositiondate_key) == ["1804-1808"]
+    assert AudioTags.from_file(fpath).compositiondate == MusicDateRange(MusicDate(1804), MusicDate(1808))
+
+    # A range in another accepted format is read, and rewritten in the canonical format on flush.
+    m = mutagen.File(fpath)  # type: ignore
+    if filename.endswith(".mp3"):
+        m.tags.delall(compositiondate_key)
+        m.tags.add(mutagen.id3.TXXX(desc="COMPOSITIONDATE", text=["1804 – 1808"]))  # type: ignore
+    elif filename.endswith(".m4a"):
+        m.tags[compositiondate_key] = "1804 – 1808".encode()
+    else:
+        m.tags[compositiondate_key] = "1804 – 1808"
+    m.save()
+    state = read_audio_file_state(config, fpath)
+    assert state.tags.compositiondate == MusicDateRange(MusicDate(1804), MusicDate(1808))
+    assert state.needs_tag_flush
+    state.tags.flush(config)
+    assert _read_raw_tag(fpath, compositiondate_key) == ["1804-1808"]
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+
+    # A single date replaces the range, and clearing the date removes the tag.
+    af = AudioTags.from_file(fpath)
+    af.compositiondate = MusicDate(1808)
+    af.flush(config)
+    assert _read_raw_tag(fpath, compositiondate_key) == ["1808"]
+    assert AudioTags.from_file(fpath).compositiondate == MusicDate(1808)
+    af.compositiondate = None
+    af.flush(config)
+    assert _read_raw_tag(fpath, compositiondate_key) is None
+    assert AudioTags.from_file(fpath).compositiondate is None
+
+
 @pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
 def test_flush_ignores_vorbis_comment_key_case(config: Config, isolated_dir: Path, filename: str) -> None:
     """Test that a file whose Vorbis comment keys only differ in case from ours is not rewritten."""
@@ -361,6 +544,82 @@ def test_releasetype_normalization(config: Config, isolated_dir: Path, filename:
     af.flush(config, validate=False)
     af = AudioTags.from_file(fpath)
     assert af.releasetype == "album"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected", "formatted"),
+    [
+        # Single dates.
+        ("1804", MusicDate(1804), "1804"),
+        ("1804-03-01", MusicDate(1804, 3, 1), "1804-03-01"),
+        ("1804-03-01T00:00:00Z", MusicDate(1804, 3, 1), "1804-03-01"),
+        ("0800", MusicDate(800), "0800"),
+        # Ranges of years.
+        ("1804-1808", MusicDateRange(MusicDate(1804), MusicDate(1808)), "1804-1808"),
+        ("1804/1808", MusicDateRange(MusicDate(1804), MusicDate(1808)), "1804-1808"),
+        ("1804–1808", MusicDateRange(MusicDate(1804), MusicDate(1808)), "1804-1808"),
+        (" 1804 - 1808 ", MusicDateRange(MusicDate(1804), MusicDate(1808)), "1804-1808"),
+        ("1804 / 1808", MusicDateRange(MusicDate(1804), MusicDate(1808)), "1804-1808"),
+        ("0800-0900", MusicDateRange(MusicDate(800), MusicDate(900)), "0800-0900"),
+        # Ranges with full dates.
+        (
+            "1804-03-01/1808-12-22",
+            MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808, 12, 22)),
+            "1804-03-01/1808-12-22",
+        ),
+        ("1804/1808-12-22", MusicDateRange(MusicDate(1804), MusicDate(1808, 12, 22)), "1804/1808-12-22"),
+        ("1804-03-01/1808", MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808)), "1804-03-01/1808"),
+        (
+            "1804-03-01/1804-03-02",
+            MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1804, 3, 2)),
+            "1804-03-01/1804-03-02",
+        ),
+        ("1804/1804-03-02", MusicDateRange(MusicDate(1804), MusicDate(1804, 3, 2)), "1804/1804-03-02"),
+        # A range that starts and ends on the same date is that date.
+        ("1804-1804", MusicDate(1804), "1804"),
+        ("1804-03-01/1804-03-01", MusicDate(1804, 3, 1), "1804-03-01"),
+        # Not a date or a range.
+        (None, None, None),
+        ("", None, None),
+        ("None", None, None),
+        ("c. 1804", None, None),
+        ("1804-", None, None),
+        ("1804/", None, None),
+        ("/1808", None, None),
+        ("1804-1806-1808", None, None),
+        ("1804/1806/1808", None, None),
+        ("1804-08", None, None),
+        ("804-808", None, None),
+        # Anything after a full date is ignored, as it is for a plain date.
+        ("1804-03-01-1808-12-22", MusicDate(1804, 3, 1), "1804-03-01"),
+        # A range cannot end before it starts.
+        ("1808-1804", None, None),
+        ("1804-03-02/1804-03-01", None, None),
+        ("1804-03-01/1804", None, None),
+    ],
+)
+def test_parse_date_range(
+    value: str | None,
+    expected: MusicDate | MusicDateRange | None,
+    formatted: str | None,
+) -> None:
+    parsed = MusicDateRange.parse(value)
+    assert parsed == expected
+    if parsed is not None:
+        assert str(parsed) == formatted
+        # The canonical format parses back into the same value.
+        assert MusicDateRange.parse(formatted) == expected
+
+
+def test_date_range_parts() -> None:
+    date = MusicDate(1804, 3, 1)
+    assert (date.start, date.end) == (date, date)
+    span = MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808))
+    assert (span.year, span.month, span.day) == (1804, 3, 1)
+    assert (span.end.year, span.end.month, span.end.day) == (1808, None, None)
+    # A plain date is never a range.
+    assert MusicDate.parse("1804-1808") is None
+    assert MusicDate.parse("1804/1808") is None
 
 
 def test_split_tag() -> None:

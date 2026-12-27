@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 TAG_SPLITTER_REGEX = re.compile(r"\\\\| / |; ?| vs\. ")
 YEAR_REGEX = re.compile(r"\d{4}$")
 DATE_REGEX = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+# The dash may also be an en dash, which is how a range of years is typeset.
+YEAR_RANGE_REGEX = re.compile(r"(\d{4})\s*[-–]\s*(\d{4})")
 
 SUPPORTED_AUDIO_EXTENSIONS = [
     ".mp3",
@@ -105,10 +107,84 @@ class MusicDate:
             return MusicDate(year=int(m[1]), month=int(m[2]), day=int(m[3]))
         return None
 
+    # A date is a range of a single date. These let a path template treat a tag that can hold either
+    # one uniformly.
+    @property
+    def start(self) -> MusicDate:
+        return self
+
+    @property
+    def end(self) -> MusicDate:
+        return self
+
     def __str__(self) -> str:
         if self.month is None and self.day is None:
             return f"{self.year:04}"
         return f"{self.year:04}-{self.month or 1:02}-{self.day or 1:02}"
+
+
+@dataclass(frozen=True)
+class MusicDateRange:
+    """
+    A span between two dates, for works that were composed over several years. The string format is
+    `YYYY-YYYY` if both dates are years, and otherwise the two dates separated by a slash, as in ISO
+    8601 (`YYYY-MM-DD/YYYY-MM-DD`).
+    """
+
+    start: MusicDate
+    end: MusicDate
+
+    @classmethod
+    def parse(cls, value: str | None) -> MusicDate | MusicDateRange | None:
+        """
+        Parse a tag that holds either a date or a date range. A range that starts and ends on the
+        same date is that date. A range that ends before it starts is not a range.
+        """
+        if not value:
+            return None
+        if m := YEAR_RANGE_REGEX.fullmatch(value.strip()):
+            start: MusicDate | None = MusicDate(year=int(m[1]))
+            end: MusicDate | None = MusicDate(year=int(m[2]))
+        elif "/" in value:
+            raw_start, raw_end = value.split("/", 1)
+            start = MusicDate.parse(raw_start.strip())
+            end = MusicDate.parse(raw_end.strip())
+        else:
+            return MusicDate.parse(value)
+        if start is None or end is None:
+            return None
+        if start == end:
+            return start
+        if _date_sort_key(start) > _date_sort_key(end):
+            return None
+        return MusicDateRange(start=start, end=end)
+
+    # The parts of the start date, so that a path template can read the year of a tag that holds
+    # either a date or a date range.
+    @property
+    def year(self) -> int:
+        return self.start.year
+
+    @property
+    def month(self) -> int | None:
+        return self.start.month
+
+    @property
+    def day(self) -> int | None:
+        return self.start.day
+
+    def __str__(self) -> str:
+        if self.start.month is None and self.start.day is None and self.end.month is None and self.end.day is None:
+            return f"{self.start}-{self.end}"
+        return f"{self.start}/{self.end}"
+
+
+def _date_sort_key(d: MusicDate) -> tuple[int, int, int]:
+    return (d.year, d.month or 0, d.day or 0)
+
+
+def _format_date_tag(d: MusicDate | MusicDateRange | None) -> str | None:
+    return str(d) if d else None
 
 
 @dataclass
@@ -127,7 +203,7 @@ class AudioTags:
     releasetype: str
     releasedate: MusicDate | None
     originaldate: MusicDate | None
-    compositiondate: MusicDate | None
+    compositiondate: MusicDate | MusicDateRange | None
     genre: list[str]
     secondarygenre: list[str]
     descriptor: list[str]
@@ -187,7 +263,7 @@ class AudioTags:
                 tracktitle=_get_tag(m.tags, ["TIT2"]),
                 releasedate=MusicDate.parse(_get_tag(m.tags, ["TDRC", "TYER", "TDAT"])),
                 originaldate=MusicDate.parse(_get_tag(m.tags, ["TDOR", "TORY"])),
-                compositiondate=MusicDate.parse(_get_tag(m.tags, ["TXXX:COMPOSITIONDATE"], first=True)),
+                compositiondate=MusicDateRange.parse(_get_tag(m.tags, ["TXXX:COMPOSITIONDATE"], first=True)),
                 tracknumber=tracknumber,
                 tracktotal=tracktotal,
                 discnumber=discnumber,
@@ -239,7 +315,7 @@ class AudioTags:
                         ],
                     )
                 ),
-                compositiondate=MusicDate.parse(_get_tag(m.tags, ["----:net.sunsetglow.rose:COMPOSITIONDATE"])),
+                compositiondate=MusicDateRange.parse(_get_tag(m.tags, ["----:net.sunsetglow.rose:COMPOSITIONDATE"])),
                 tracknumber=str(tracknumber),
                 tracktotal=tracktotal,
                 discnumber=str(discnumber),
@@ -283,7 +359,7 @@ class AudioTags:
                 tracktitle=_get_tag(m.tags, ["title"]),
                 releasedate=MusicDate.parse(_get_tag(m.tags, ["date", "year"])),
                 originaldate=MusicDate.parse(_get_tag(m.tags, ["originaldate", "originalyear"])),
-                compositiondate=MusicDate.parse(_get_tag(m.tags, ["compositiondate"])),
+                compositiondate=MusicDateRange.parse(_get_tag(m.tags, ["compositiondate"])),
                 tracknumber=_get_tag(m.tags, ["tracknumber"], first=True),
                 tracktotal=_parse_int(_get_tag(m.tags, ["tracktotal"], first=True)),
                 discnumber=_get_tag(m.tags, ["discnumber"], first=True),
@@ -372,9 +448,9 @@ class AudioTags:
             _write_tag_with_description("TXXX:ROSEID", self.id)
             _write_tag_with_description("TXXX:ROSERELEASEID", self.release_id)
             _write_standard_tag("TIT2", self.tracktitle)
-            _write_standard_tag("TDRC", str(self.releasedate))
-            _write_standard_tag("TDOR", str(self.originaldate))
-            _write_tag_with_description("TXXX:COMPOSITIONDATE", str(self.compositiondate))
+            _write_standard_tag("TDRC", _format_date_tag(self.releasedate))
+            _write_standard_tag("TDOR", _format_date_tag(self.originaldate))
+            _write_tag_with_description("TXXX:COMPOSITIONDATE", _format_date_tag(self.compositiondate))
             # ID3 stores the totals in the same frames as the numbers. Like for MP4, we preserve the
             # previous tracktotal/disctotal, as Music does not care about those values.
             _write_standard_tag("TRCK", _with_previous_total(self.tracknumber, _get_tag(m.tags, ["TRCK"])))
@@ -418,9 +494,9 @@ class AudioTags:
             _write_freeform_tag("----:net.sunsetglow.rose:ID", self.id)
             _write_freeform_tag("----:net.sunsetglow.rose:RELEASEID", self.release_id)
             _write_text_tag("\xa9nam", self.tracktitle)
-            _write_text_tag("\xa9day", str(self.releasedate))
-            _write_freeform_tag("----:net.sunsetglow.rose:ORIGINALDATE", str(self.originaldate))
-            _write_freeform_tag("----:net.sunsetglow.rose:COMPOSITIONDATE", str(self.compositiondate))
+            _write_text_tag("\xa9day", _format_date_tag(self.releasedate))
+            _write_freeform_tag("----:net.sunsetglow.rose:ORIGINALDATE", _format_date_tag(self.originaldate))
+            _write_freeform_tag("----:net.sunsetglow.rose:COMPOSITIONDATE", _format_date_tag(self.compositiondate))
             _write_text_tag("\xa9alb", self.releasetitle)
             _write_text_tag("\xa9gen", _format_genre_tag(c, self.genre))
             _write_freeform_tag("----:net.sunsetglow.rose:SECONDARYGENRE", _format_genre_tag(c, self.secondarygenre))
@@ -491,9 +567,9 @@ class AudioTags:
             _write_tag("roseid", self.id)
             _write_tag("rosereleaseid", self.release_id)
             _write_tag("title", self.tracktitle)
-            _write_tag("date", str(self.releasedate))
-            _write_tag("originaldate", str(self.originaldate))
-            _write_tag("compositiondate", str(self.compositiondate))
+            _write_tag("date", _format_date_tag(self.releasedate))
+            _write_tag("originaldate", _format_date_tag(self.originaldate))
+            _write_tag("compositiondate", _format_date_tag(self.compositiondate))
             _write_tag("tracknumber", self.tracknumber)
             _write_tag("discnumber", self.discnumber)
             _write_tag("album", self.releasetitle)
@@ -577,7 +653,8 @@ def _snapshot_tags(m: Any) -> Any:
 
     Tags that only have empty values are left out too. We do not write them, but files that older versions flushed have
     them, and stripping them is not worth rewriting those files for. They are stripped whenever the
-    file is rewritten for another change.
+    file is rewritten for another change. The same goes for the date tags that older versions wrote
+    as the string `None` when the date was not set.
 
     Vorbis comment keys are case-insensitive, so they are compared in lowercase. We write lowercase
     keys, but changing the case of a key is not worth rewriting a file for either.
@@ -589,20 +666,43 @@ def _snapshot_tags(m: Any) -> Any:
         return None
     if isinstance(m, mutagen.mp3.MP3):
         # Mutagen does not save empty ID3 frames, so there are none to leave out.
-        return sorted((k, repr(frame)) for k, frame in m.tags.items() if not k.startswith("APIC"))
+        return sorted(
+            (k, repr(frame))
+            for k, frame in m.tags.items()
+            if not k.startswith("APIC")
+            and not (k in _ID3_DATE_TAGS and all(_is_unset_tag_value(k, str(v), _ID3_DATE_TAGS) for v in frame.text))
+        )
     if isinstance(m, mutagen.mp4.MP4):
         # Mutagen reads every value as a list, but accepts single values on write.
         snapshot = {}
         for k, v in m.tags.items():
             values = v if isinstance(v, list) else [v]
-            if k != "covr" and any(values):
+            if k != "covr" and not all(_is_unset_tag_value(k, x, _MP4_DATE_TAGS) for x in values):
                 snapshot[k] = values
         return snapshot
     # A tag with multiple values is only empty if all of its values are.
-    nonempty_keys = {k.lower() for k, v in m.tags if v}
+    nonempty_keys = {k.lower() for k, v in m.tags if not _is_unset_tag_value(k.lower(), v, _VORBIS_DATE_TAGS)}
     return sorted(
         (k.lower(), v) for k, v in m.tags if k.lower() in nonempty_keys and k.lower() != "metadata_block_picture"
     )
+
+
+# The tags that we write dates to, which older versions wrote as the string `None` for a date that
+# was not set.
+_ID3_DATE_TAGS = frozenset({"TDRC", "TDOR", "TXXX:COMPOSITIONDATE"})
+_MP4_DATE_TAGS = frozenset({
+    "\xa9day",
+    "----:net.sunsetglow.rose:ORIGINALDATE",
+    "----:net.sunsetglow.rose:COMPOSITIONDATE",
+})
+_VORBIS_DATE_TAGS = frozenset({"date", "originaldate", "compositiondate"})
+
+
+def _is_unset_tag_value(key: str, value: Any, date_tags: frozenset[str]) -> bool:
+    """Whether a tag value stores nothing, and so is equivalent to the tag being absent."""
+    if not value:
+        return True
+    return key in date_tags and value in ("None", b"None")
 
 
 def _with_previous_total(number: str | None, previous: str | None) -> str | None:

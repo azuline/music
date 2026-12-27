@@ -1,7 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 
-from music.audiotags import MusicDate
+from music.audiotags import MusicDate, MusicDateRange
 from music.cache import Release, Track
 from music.common import Artist, ArtistMapping
 from music.config import Config
@@ -124,3 +124,38 @@ def test_classical(config: Config) -> None:
         evaluate_release_template(template, debussy)
         == "Debussy, Claude - 1907. Images performed by Cleveland Orchestra under Pierre Boulez (1992)"
     )
+
+
+def test_compositiondate_range(config: Config) -> None:
+    template = PathTemplate(
+        """
+        {% if compositiondate %}
+        [{{ compositiondate }}]
+        {{ compositiondate.year }}
+        {{ compositiondate.start }} to {{ compositiondate.end }}
+        ({{ compositiondate.start.year }}-{{ compositiondate.end.year }})
+        {% else %}
+        Unknown
+        {% endif %}
+        {{ releasetitle }}
+        """
+    )
+    _, _, (debussy, track) = get_sample_music(config)
+
+    # A date is a range that starts and ends on itself.
+    assert evaluate_release_template(template, debussy) == "[1907] 1907 1907 to 1907 (1907-1907) Images"
+
+    release = deepcopy(debussy)
+    release.compositiondate = MusicDateRange(MusicDate(1905), MusicDate(1912))
+    assert evaluate_release_template(template, release) == "[1905-1912] 1905 1905 to 1912 (1905-1912) Images"
+    track = deepcopy(track)
+    track.release = release
+    assert evaluate_track_template(template, track) == "[1905-1912] 1905 1905 to 1912 (1905-1912) Images.opus"
+
+    release.compositiondate = MusicDateRange(MusicDate(1905, 10, 1), MusicDate(1912))
+    assert (
+        evaluate_release_template(template, release) == "[1905-10-01/1912] 1905 1905-10-01 to 1912 (1905-1912) Images"
+    )
+
+    release.compositiondate = None
+    assert evaluate_release_template(template, release) == "Unknown Images"

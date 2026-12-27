@@ -229,6 +229,12 @@ The date variables render as `YYYY-MM-DD`, or as `YYYY` if only the year is know
 or `2017`). Each date also exposes its `year`, `month`, and `day` parts, so `{{ releasedate.year }}`
 always renders only the year.
 
+`compositiondate` can be a range, which renders as `YYYY-YYYY` (e.g. `1804-1808`), or as the two
+dates separated by a slash if either is a full date. Its `start` and `end` are the two dates of the
+range, and its `year`, `month`, and `day` are those of the start. On a single date, `start` and `end`
+are both that date, so `{{ compositiondate.start.year }}` and `{{ compositiondate.end.year }}` work
+for either.
+
 > [!NOTE]
 > The template variables are named differently from the JSON keys printed by the `print` commands.
 > For example, the templates use `parentgenres` and `secondarygenres`, while the JSON output uses

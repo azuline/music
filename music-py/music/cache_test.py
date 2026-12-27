@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_1, TEST_RELEASE_2, TEST_RELEASE_3
-from music.audiotags import AudioTags, MusicDate
+from music.audiotags import AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     CACHE_SCHEMA_PATH,
     STORED_DATA_FILE_REGEX,
@@ -2185,3 +2185,53 @@ def test_unpack() -> None:
         ("Jennie", "vocal"),
     ]
     assert list(_unpack("", "")) == []
+
+
+def test_update_cache_releases_compositiondate_range(config: Config) -> None:
+    release_dir = config.music_source_dir / TEST_RELEASE_1.name
+    shutil.copytree(TEST_RELEASE_1, release_dir)
+    for f in ["01.m4a", "02.m4a"]:
+        af = AudioTags.from_file(release_dir / f)
+        af.compositiondate = MusicDateRange(MusicDate(1804), MusicDate(1808))
+        af.flush(config)
+    update_cache_for_releases(config, [release_dir])
+
+    # The range is stored in its string format, and is searchable as such.
+    with connect(config) as conn:
+        cursor = conn.execute("SELECT id, compositiondate FROM releases")
+        rows = [dict(r) for r in cursor]
+        assert len(rows) == 1
+        release_id = rows[0]["id"]
+        assert rows[0]["compositiondate"] == "1804-1808"
+        cursor = conn.execute(
+            """
+            SELECT t.release_id
+            FROM rules_engine_fts s JOIN tracks t ON t.rowid = s.rowid
+            WHERE s.compositiondate MATCH 'NEAR("8¬0¬4¬-¬1¬8¬0", 5)'
+            """
+        )
+        assert {r["release_id"] for r in cursor} == {release_id}
+    release = get_release(config, release_id)
+    assert release is not None
+    assert release.compositiondate == MusicDateRange(MusicDate(1804), MusicDate(1808))
+    assert [t.release.compositiondate for t in get_tracks_of_release(config, release)] == [
+        MusicDateRange(MusicDate(1804), MusicDate(1808)),
+        MusicDateRange(MusicDate(1804), MusicDate(1808)),
+    ]
+
+    # A change of the range, a change to a single date, and the removal of the date are all picked
+    # up by the next cache update.
+    changes: list[MusicDate | MusicDateRange | None] = [
+        MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1808)),
+        MusicDate(1808),
+        None,
+    ]
+    for new in changes:
+        for f in ["01.m4a", "02.m4a"]:
+            af = AudioTags.from_file(release_dir / f)
+            af.compositiondate = new
+            af.flush(config)
+        update_cache_for_releases(config, [release_dir])
+        release = get_release(config, release_id)
+        assert release is not None
+        assert release.compositiondate == new
