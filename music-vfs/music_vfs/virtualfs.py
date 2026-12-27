@@ -106,6 +106,7 @@ from music import (
     list_descriptors,
     list_genres,
     list_labels,
+    list_matchers,
     list_playlists,
     list_releases,
     list_tag_entities_of_releases,
@@ -905,12 +906,13 @@ class MusicLogicalCore:
         matcher selects explicitly: by their type or by a collage that they were added to.
         """
         in_collage: set[str] = set()
-        if view.matcher:
-            pattern = view.matcher.pattern
-            if "releasetype" in view.matcher.tags and matches_pattern(pattern, "loosetrack"):
+        # A negated matcher does not select anything explicitly.
+        for matcher in list_matchers(view.matcher, include_negated=False) if view.matcher else []:
+            pattern = matcher.pattern
+            if "releasetype" in matcher.tags and matches_pattern(pattern, "loosetrack"):
                 return releases
-            if "collage" in view.matcher.tags:
-                in_collage = {r.id for r in find_releases_matching_rule(self.config, Matcher(["collage"], pattern))}
+            if "collage" in matcher.tags:
+                in_collage |= {r.id for r in find_releases_matching_rule(self.config, Matcher(["collage"], pattern))}
         return [r for r in releases if r.releasetype != "loosetrack" or r.id in in_collage]
 
     def _list_view_entities(self, view: VirtualViewConfig) -> list[str]:

@@ -50,7 +50,7 @@ def test_dump_tracks(config: Config, snapshot: Any) -> None:
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_tracks_with_matcher(config: Config, snapshot: Any) -> None:
-    matcher = Matcher.parse("artist:Techno Man")
+    matcher = Matcher.parse("'artist:Techno Man'")
     snapshot.assert_match(json.loads(dump_all_tracks(config, matcher)))
 
 

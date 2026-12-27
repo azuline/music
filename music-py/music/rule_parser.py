@@ -12,7 +12,7 @@ import io
 import logging
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 import click
@@ -400,14 +400,274 @@ class Matcher:
         r = stringify_tags(self.tags)
         r += ":"
         r += str(self.pattern)
+        # Quote the matcher if it would otherwise not parse back as a single matcher.
+        if any(c.isspace() or c in MATCHER_PARENTHESES or c in MATCHER_QUOTES for c in r):
+            r = '"' + r.replace('"', '""') + '"'
         return r
 
     @classmethod
-    def parse(cls, raw: str, *, rule_name: str = "matcher") -> Matcher:
+    def parse(cls, raw: str, *, rule_name: str = "matcher") -> MatcherExpression:
+        """
+        Parse a matcher expression: one or more `tags:pattern` matchers, combined with the `and`,
+        `or`, and `not` operators and grouped with parentheses. See `_MatcherExpressionParser`.
+        """
         raw = normalize_unicode(raw)
+        matcher = _MatcherExpressionParser(raw, rule_name).parse()
+        logger.debug(f"Parsed rule matcher {raw=} as {matcher=}")
+        return matcher
+
+
+@dataclasses.dataclass(slots=True)
+class MatcherAnd:
+    """Matches if every operand matches."""
+
+    operands: list[MatcherExpression]
+
+    def __str__(self) -> str:
+        return " and ".join(f"({x})" if isinstance(x, MatcherAnd | MatcherOr) else str(x) for x in self.operands)
+
+
+@dataclasses.dataclass(slots=True)
+class MatcherOr:
+    """Matches if any operand matches."""
+
+    operands: list[MatcherExpression]
+
+    def __str__(self) -> str:
+        return " or ".join(f"({x})" if isinstance(x, MatcherOr) else str(x) for x in self.operands)
+
+
+@dataclasses.dataclass(slots=True)
+class MatcherNot:
+    """Matches if the operand does not match."""
+
+    operand: MatcherExpression
+
+    def __str__(self) -> str:
+        return f"not ({self.operand})" if isinstance(self.operand, MatcherAnd | MatcherOr) else f"not {self.operand}"
+
+
+# A boolean expression of matchers. A lone `Matcher` is the simplest expression.
+MatcherExpression = Matcher | MatcherAnd | MatcherOr | MatcherNot
+
+
+def evaluate_matcher(matcher: MatcherExpression, test: Callable[[Matcher], bool]) -> bool:
+    """Evaluate a matcher expression, calling `test` to decide whether each `Matcher` in it matches."""
+    if isinstance(matcher, Matcher):
+        return test(matcher)
+    if isinstance(matcher, MatcherAnd):
+        return all(evaluate_matcher(x, test) for x in matcher.operands)
+    if isinstance(matcher, MatcherOr):
+        return any(evaluate_matcher(x, test) for x in matcher.operands)
+    return not evaluate_matcher(matcher.operand, test)
+
+
+def list_matchers(matcher: MatcherExpression, *, include_negated: bool = True) -> list[Matcher]:
+    """
+    List the `Matcher`s of a matcher expression. Unset `include_negated` to leave out the matchers
+    that select what they do _not_ match: the ones under an odd number of `not`s.
+    """
+    if isinstance(matcher, Matcher):
+        return [matcher]
+    if isinstance(matcher, MatcherNot):
+        if include_negated:
+            return list_matchers(matcher.operand)
+        # Only the matchers that are negated a second time inside the operand are not negated.
+        positive = list_matchers(matcher.operand, include_negated=False)
+        return [x for x in list_matchers(matcher.operand) if not any(x is p for p in positive)]
+    return [m for x in matcher.operands for m in list_matchers(x, include_negated=include_negated)]
+
+
+@dataclasses.dataclass(slots=True)
+class _MatcherToken:
+    kind: Literal["matcher", "and", "or", "not", "(", ")"]
+    # The text of the token, with the quotes removed.
+    text: str
+    # The index in the input that the token starts at.
+    start: int
+    # The index in the input of each character of `text`, followed by the index that the token ends
+    # at. Quotes shift the text, so syntax errors look up where to point the caret in here.
+    positions: list[int]
+
+
+MATCHER_OPERATORS: list[Literal["and", "or", "not"]] = ["and", "or", "not"]
+MATCHER_QUOTES = ['"', "'"]
+MATCHER_PARENTHESES: list[Literal["(", ")"]] = ["(", ")"]
+
+
+class _MatcherExpressionParser:
+    """
+    A recursive descent parser for matcher expressions. The grammar, from loosest to tightest
+    binding, is:
+
+        or     := and ("or" and)*
+        and    := not ("and" not)*
+        not    := "not" not | primary
+        primary := "(" or ")" | matcher
+
+    The input is split into tokens on whitespace and parentheses, like a Unix shell splits words.
+    Quotes may open and close anywhere inside a token, and the whitespace, parentheses, and operators
+    inside of quotes are literal. So `"genre:Dream Pop"`, `genre:"Dream Pop"`, and `genre:Dream" Pop"`
+    are the same matcher. Inside of quotes, a doubled quote is a literal quote, as with `::` and `//`.
+    """
+
+    def __init__(self, raw: str, rule_name: str) -> None:
+        self.raw = raw
+        self.rule_name = rule_name
+        self.tokens = self._tokenize()
+        self.cursor = 0
+
+    def _error(self, index: int, feedback: str) -> RuleSyntaxError:
+        # A matcher can span multiple lines, but the caret can only point into a single line. So
+        # display the line that the error is on. An error at the end of the input is displayed at
+        # the end of its last line with text.
+        index = min(index, len(self.raw.rstrip()))
+        line_start = self.raw.rfind("\n", 0, index) + 1
+        line_end = self.raw.find("\n", index)
+        line = self.raw[line_start : line_end if line_end != -1 else len(self.raw)].rstrip("\r")
+        return RuleSyntaxError(rule_name=self.rule_name, rule=line, index=index - line_start, feedback=feedback)
+
+    def _tokenize(self) -> list[_MatcherToken]:
+        raw = self.raw
+        tokens: list[_MatcherToken] = []
         idx = 0
-        # Common arguments to feed into Syntax Error.
-        err = {"rule_name": rule_name, "rule": raw}
+        while idx < len(raw):
+            if raw[idx].isspace():
+                idx += 1
+                continue
+            for paren in MATCHER_PARENTHESES:
+                if raw[idx] == paren:
+                    tokens.append(_MatcherToken(paren, paren, idx, [idx, idx + 1]))
+            if raw[idx] in MATCHER_PARENTHESES:
+                idx += 1
+                continue
+
+            start = idx
+            text = io.StringIO()
+            positions: list[int] = []
+            quoted = False
+            while idx < len(raw) and not raw[idx].isspace() and raw[idx] not in MATCHER_PARENTHESES:
+                if raw[idx] not in MATCHER_QUOTES:
+                    text.write(raw[idx])
+                    positions.append(idx)
+                    idx += 1
+                    continue
+                # Read until the closing quote.
+                quoted = True
+                quote = raw[idx]
+                quote_idx = idx
+                idx += 1
+                while True:
+                    if idx >= len(raw):
+                        raise self._error(
+                            quote_idx,
+                            f"Unterminated quote: no closing {quote} found. To match a literal {quote}, double it inside of a quoted section, like {quote}tracktitle:a{quote}{quote}b{quote}.",
+                        )
+                    if raw[idx] != quote:
+                        text.write(raw[idx])
+                        positions.append(idx)
+                        idx += 1
+                    elif raw[idx + 1 : idx + 2] == quote:
+                        text.write(quote)
+                        positions.append(idx)
+                        idx += 2
+                    else:
+                        idx += 1
+                        break
+            positions.append(idx)
+
+            word = text.getvalue()
+            kind: Literal["matcher", "and", "or", "not"] = "matcher"
+            # A quoted operator is not an operator.
+            for op in MATCHER_OPERATORS:
+                if word == op and not quoted:
+                    kind = op
+            tokens.append(_MatcherToken(kind, word, start, positions))
+        return tokens
+
+    def _peek(self) -> _MatcherToken | None:
+        return self.tokens[self.cursor] if self.cursor < len(self.tokens) else None
+
+    def parse(self) -> MatcherExpression:
+        matcher = self._parse_or()
+        if token := self._peek():
+            # The only token that ends an expression without being consumed is a closing parenthesis.
+            raise self._error(token.start, "Unmatched closing parenthesis: no opening parenthesis found.")
+        # Whitespace used to be part of the pattern. Do not silently change a matcher like
+        # `tracktitle:^Intro ` into `tracktitle:^Intro` by dropping it. Whitespace after a closing
+        # quote is unambiguous, and trailing newlines are ignored so that a multiline rule can end
+        # with one.
+        end = len(self.raw.rstrip())
+        if (
+            end != len(self.raw.rstrip("\r\n"))
+            and self.tokens[-1].kind == "matcher"
+            and self.raw[end - 1] not in MATCHER_QUOTES
+        ):
+            raise self._error(
+                end,
+                "Trailing whitespace found. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.",
+            )
+        return matcher
+
+    def _parse_or(self) -> MatcherExpression:
+        operands = [self._parse_and()]
+        while (token := self._peek()) and token.kind == "or":
+            self.cursor += 1
+            operands.append(self._parse_and())
+        return operands[0] if len(operands) == 1 else MatcherOr(operands)
+
+    def _parse_and(self) -> MatcherExpression:
+        operands = [self._parse_not()]
+        while token := self._peek():
+            if token.kind == "and":
+                self.cursor += 1
+                operands.append(self._parse_not())
+                continue
+            if token.kind in ["or", ")"]:
+                break
+            raise self._error(
+                token.start,
+                "Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.",
+            )
+        return operands[0] if len(operands) == 1 else MatcherAnd(operands)
+
+    def _parse_not(self) -> MatcherExpression:
+        if (token := self._peek()) and token.kind == "not":
+            self.cursor += 1
+            return MatcherNot(self._parse_not())
+        return self._parse_primary()
+
+    def _parse_primary(self) -> MatcherExpression:
+        token = self._peek()
+        if not self.tokens:
+            # Let the matcher parser explain what a matcher starts with.
+            token = _MatcherToken("matcher", "", len(self.raw), [len(self.raw)])
+        elif not token:
+            raise self._error(len(self.raw), "Expected a matcher, found end of string.")
+        self.cursor += 1
+        if token.kind == "matcher":
+            return self._parse_matcher(token)
+        if token.kind == "(":
+            matcher = self._parse_or()
+            closing = self._peek()
+            if not closing or closing.kind != ")":
+                raise self._error(token.start, "Unclosed parenthesis: no closing parenthesis found.")
+            self.cursor += 1
+            return matcher
+        if token.kind == ")":
+            raise self._error(token.start, "Expected a matcher, found a closing parenthesis.")
+        raise self._error(
+            token.start,
+            f"Expected a matcher, found the `{token.kind}` operator. To match on this word, wrap the matcher in quotes.",
+        )
+
+    def _parse_matcher(self, token: _MatcherToken) -> Matcher:
+        """Parse a single `tags:pattern` matcher out of a token."""
+        raw = token.text
+        idx = 0
+
+        def error(index: int, feedback: str) -> RuleSyntaxError:
+            return self._error(token.positions[index], feedback)
 
         # First, parse the tags.
         tags: list[Tag] = []
@@ -420,21 +680,16 @@ class Matcher:
                     if raw[idx:][len(t)] not in [":", ","]:
                         continue
                 except IndexError:
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx + len(t),
-                        feedback="Expected to find ',' or ':', found end of string.",
-                    ) from None
+                    raise error(idx + len(t), "Expected to find ',' or ':', found end of string.") from None
                 tags.extend(resolved)
                 idx += len(t) + 1
                 found_colon = raw[idx - 1] == ":"
                 break
             else:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback=f"Invalid tag: must be one of {{{', '.join(ALL_TAGS)}}}. The next character after a tag must be ':' or ','.",
-                )
+                feedback = f"Invalid tag: must be one of {{{', '.join(ALL_TAGS)}}}. The next character after a tag must be ':' or ','."
+                if len(self.tokens) > 1:
+                    feedback += " If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted."
+                raise error(idx, feedback)
             if found_colon:
                 break
 
@@ -448,35 +703,24 @@ class Matcher:
             idx += 1
             flags, fwd = take(raw[idx:], ":")
             if not flags:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="No flags specified: Please remove this section (by deleting the colon) or specify one of the supported flags: `i` (case insensitive).",
+                raise error(
+                    idx,
+                    "No flags specified: Please remove this section (by deleting the colon) or specify one of the supported flags: `i` (case insensitive).",
                 )
             for i, flag in enumerate(flags):
                 if flag == "i":
                     case_insensitive = True
                     continue
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx + i,
-                    feedback="Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).",
+                raise error(
+                    idx + i,
+                    "Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).",
                 )
             idx += fwd
 
         if raw[idx:]:
-            raise RuleSyntaxError(
-                **err,
-                index=idx,
-                feedback="Extra input found after end of matcher. Perhaps you meant to escape this colon?",
-            )
+            raise error(idx, "Extra input found after end of matcher. Perhaps you meant to escape this colon?")
 
-        matcher = Matcher(
-            tags=tags,
-            pattern=Pattern(needle=pattern, case_insensitive=case_insensitive),
-        )
-        logger.debug(f"Parsed rule matcher {raw=} as {matcher=}")
-        return matcher
+        return Matcher(tags=tags, pattern=Pattern(needle=pattern, case_insensitive=case_insensitive))
 
 
 @dataclasses.dataclass(slots=True)
@@ -544,8 +788,10 @@ class Action:
         cls,
         raw: str,
         action_number: int | None = None,
-        # If there is a matcher for the action, pass it here to set the defaults.
-        matcher: Matcher | None = None,
+        # If there is a matcher for the action, pass it here to set the defaults. Only a single
+        # matcher has tags and a pattern to default to: an action of a rule whose matcher combines
+        # several matchers must specify its own tags.
+        matcher: MatcherExpression | None = None,
     ) -> Action:
         raw = normalize_unicode(raw)
         idx = 0
@@ -569,6 +815,14 @@ class Action:
                     "Must specify tags to modify, since there is no matcher to default to. "
                     "Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where `:{pattern}` is optional)",
                 )
+            if not isinstance(matcher, Matcher):
+                raise RuleSyntaxError(
+                    **err,
+                    index=idx,
+                    feedback="Tags/pattern section not found. "
+                    "Must specify tags to modify, since the matcher combines multiple matchers and has no single set of tags to default to. "
+                    "Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where `:{pattern}` is optional)",
+                )
             tags: list[Tag] = [x for x in matcher.tags if x in MODIFIABLE_TAGS]
             pattern = matcher.pattern
         else:
@@ -580,6 +834,12 @@ class Action:
                         **err,
                         index=idx,
                         feedback="Cannot use `matched` in this context: there is no matcher to default to.",
+                    )
+                if not isinstance(matcher, Matcher):
+                    raise RuleSyntaxError(
+                        **err,
+                        index=idx,
+                        feedback="Cannot use `matched` in this context: the matcher combines multiple matchers and has no single set of tags to default to.",
                     )
                 idx += len("matched:")
                 tags = [x for x in matcher.tags if x in MODIFIABLE_TAGS]
@@ -621,7 +881,7 @@ class Action:
             # It's possible for us to have both `tracktitle:/` (explicitly empty pattern) or
             # `tracktitle/` (inherit pattern), which we handle in the following two cases:
             if take(raw[idx - 1 :], "/") == ("", 1):
-                if matcher and tags == matcher.tags:
+                if isinstance(matcher, Matcher) and tags == matcher.tags:
                     pattern = matcher.pattern
             elif take(raw[idx:], "/") == ("", 1):
                 idx += 1
@@ -665,7 +925,7 @@ class Action:
 
                     pattern = Pattern(needle, case_insensitive=case_insensitive)
 
-        if matcher and not tags:
+        if isinstance(matcher, Matcher) and not tags:
             raise RuleSyntaxError(
                 **err,
                 index=0,
@@ -871,9 +1131,9 @@ class Action:
 
 @dataclasses.dataclass
 class Rule:
-    matcher: Matcher
+    matcher: MatcherExpression
     actions: list[Action]
-    ignore: list[Matcher]
+    ignore: list[MatcherExpression]
 
     def __str__(self) -> str:
         rval: list[str] = []

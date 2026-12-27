@@ -54,12 +54,17 @@ from music.rule_parser import (
     CopyAction,
     DeleteAction,
     Matcher,
+    MatcherAnd,
+    MatcherExpression,
+    MatcherNot,
     Pattern,
     ReplaceAction,
     Rule,
     SedAction,
     SplitAction,
     Tag,
+    evaluate_matcher,
+    list_matchers,
 )
 
 logger = logging.getLogger(__name__)
@@ -130,7 +135,11 @@ def execute_metadata_rule(
         time_start = time.time()
         tracks = list_tracks(c, [t.id for t in fast_search_results])
         logger.debug(f"Fetched tracks from cache for filtering in {time.time() - time_start} seconds")
-        tracks = filter_track_false_positives_using_read_cache(c, rule.matcher, tracks)
+        # The cached values are normalized, so a cached match may not be a match on the tags. That
+        # is a false positive for the tag filter to drop, but a negated matcher turns it into a
+        # track that is wrongly dropped here. So leave negated matchers to the tag filter.
+        if len(list_matchers(rule.matcher, include_negated=False)) == len(list_matchers(rule.matcher)):
+            tracks = filter_track_false_positives_using_read_cache(c, rule.matcher, tracks)
         tracks = filter_track_noops_using_read_cache(rule.actions, tracks)
         track_ids = {x.id for x in tracks}
         fast_search_results = [t for t in fast_search_results if t.id in track_ids]
@@ -209,11 +218,50 @@ def _find_collection_members(
     )
 
 
-def _build_fast_search_condition(c: Config, matcher: Matcher, *, few_tracks: bool = False) -> tuple[str, list[str]]:
+def _find_collection_members_of_matchers(
+    c: Config,
+    expressions: list[MatcherExpression],
+    *,
+    # Leave as None to find all members.
+    release_ids: list[str] | None = None,
+    track_ids: list[str] | None = None,
+) -> dict[int, CollectionMembers]:
+    """
+    Find the collection members of every matcher in the expressions. Matchers are not hashable, so
+    the members are keyed by the `id` of their matcher.
+    """
+    return {
+        id(m): _find_collection_members(c, m, release_ids=release_ids, track_ids=track_ids)
+        for e in expressions
+        for m in list_matchers(e)
+    }
+
+
+def _build_fast_search_condition(
+    c: Config,
+    matcher: MatcherExpression,
+    *,
+    few_tracks: bool = False,
+    negated: bool = False,
+) -> tuple[str, list[str]]:
     """
     Build the SQL condition, and its arguments, that selects a superset of the matching tracks from
     the tracks table `t`. Set `few_tracks` if the query is already restricted to specific tracks.
+
+    The condition of a single matcher has false positives, so its negation would have false
+    negatives. Negations are therefore pushed down to the single matchers (`not (a and b)` is
+    `not a or not b`), and a negated single matcher selects every track.
     """
+    if isinstance(matcher, MatcherNot):
+        return _build_fast_search_condition(c, matcher.operand, few_tracks=few_tracks, negated=not negated)
+    if isinstance(matcher, Matcher):
+        return ("true", []) if negated else _build_matcher_fast_search_condition(c, matcher, few_tracks=few_tracks)
+    operands = [_build_fast_search_condition(c, x, few_tracks=few_tracks, negated=negated) for x in matcher.operands]
+    operator = " AND " if isinstance(matcher, MatcherAnd) != negated else " OR "
+    return f"({operator.join(sql for sql, _ in operands)})", [a for _, args in operands for a in args]
+
+
+def _build_matcher_fast_search_condition(c: Config, matcher: Matcher, *, few_tracks: bool) -> tuple[str, list[str]]:
     conditions: list[str] = []
     args: list[str] = []
 
@@ -262,7 +310,7 @@ def _build_fast_search_condition(c: Config, matcher: Matcher, *, few_tracks: boo
 
 def fast_search_for_matching_tracks(
     c: Config,
-    matcher: Matcher,
+    matcher: MatcherExpression,
     *,
     # Leave as None to search all tracks.
     track_ids: list[str] | None = None,
@@ -411,9 +459,9 @@ def _fetch_releases_of_tracks(c: Config, track_ids: list[str]) -> dict[str, Rule
 
 def filter_track_false_positives_using_tags(
     c: Config,
-    matcher: Matcher,
+    matcher: MatcherExpression,
     fast_search_results: list[FastSearchResult],
-    ignore: list[Matcher],
+    ignore: list[MatcherExpression],
 ) -> list[AudioTags]:
     """
     Read the tags of the tracks returned by the fast search and return the tracks that match the
@@ -424,30 +472,35 @@ def filter_track_false_positives_using_tags(
     """
     time_start = time.time()
     releases = _fetch_releases_of_tracks(c, [x.id for x in fast_search_results])
-    matcher_members = _find_collection_members(c, matcher)
-    ignore_members = [(i, _find_collection_members(c, i)) for i in ignore]
-    matcher_has_track_tags = any(t not in RELEASE_TAGS for t in matcher.tags)
-    # Map of release ID to whether the release matches the matcher and the ignore matchers.
-    release_matches: dict[str, tuple[bool, bool]] = {}
+    members = _find_collection_members_of_matchers(c, [matcher, *ignore])
+    # Whether a release matches the release tags of a matcher, by release ID and matcher `id`.
+    release_matches: dict[tuple[str, int], bool] = {}
 
     rval = []
     for fsr in fast_search_results:
         release = releases[fsr.id]
-        try:
-            matched, ignored = release_matches[release.id]
-        except KeyError:
-            matched = _release_matches(matcher, release, matcher_members)
-            ignored = any(_release_matches(i, release, m) for i, m in ignore_members)
-            release_matches[release.id] = matched, ignored
-        # Avoid reading the track's tags if the release tags have already decided the result.
-        if ignored or (not matched and not matcher_has_track_tags):
+        # The track's tags are only read once a matcher needs them, which avoids reading the track
+        # if the release tags have already decided the result.
+        tags: AudioTags | None = None
+
+        def test(m: Matcher, fsr: FastSearchResult = fsr, release: RuleRelease = release) -> bool:
+            nonlocal tags
+            try:
+                matched = release_matches[release.id, id(m)]
+            except KeyError:
+                matched = release_matches[release.id, id(m)] = _release_matches(m, release, members[id(m)])
+            if matched:
+                return True
+            if all(t in RELEASE_TAGS for t in m.tags):
+                return False
+            tags = tags or AudioTags.from_file(fsr.path)
+            return _track_matches(m, tags, members[id(m)])
+
+        if not evaluate_matcher(matcher, test):
             continue
-        tags = AudioTags.from_file(fsr.path)
-        if not matched and not _track_matches(matcher, tags, matcher_members):
+        if any(evaluate_matcher(i, test) for i in ignore):
             continue
-        if any(_track_matches(i, tags, m) for i, m in ignore_members):
-            continue
-        rval.append(tags)
+        rval.append(tags or AudioTags.from_file(fsr.path))
     logger.debug(
         f"Filtered {len(fast_search_results)} tracks down to {len(rval)} tracks in {time.time() - time_start} seconds"
     )
@@ -881,18 +934,17 @@ def execute_multi_value_action(
 
 def fast_search_for_matching_releases(
     c: Config,
-    matcher: Matcher,
+    matcher: MatcherExpression,
     *,
     include_loose_tracks: bool = True,
 ) -> list[FastSearchResult]:
     """Basically the same thing as fast_search_for_matching_tracks but with releases."""
     time_start = time.time()
-    if track_tags := [t for t in matcher.tags if t not in RELEASE_TAGS]:
-        # But allow an exception if both trackartist and releaseartist are defined: means a shorthand
-        # was used. Just ignore trackartist.
-        if any(t.startswith("releaseartist") for t in matcher.tags):
-            track_tags = [t for t in track_tags if not t.startswith("trackartist")]
-        else:
+    for m in list_matchers(matcher):
+        # Allow track tags if both trackartist and releaseartist are defined: means a shorthand was
+        # used. Just ignore trackartist.
+        track_tags = [t for t in m.tags if t not in RELEASE_TAGS]
+        if track_tags and not any(t.startswith("releaseartist") for t in m.tags):
             raise TrackTagNotAllowedError(
                 f"Track tags are not allowed when matching against releases: {', '.join(track_tags)}"
             )
@@ -918,113 +970,132 @@ def fast_search_for_matching_releases(
 
 def filter_track_false_positives_using_read_cache(
     c: Config,
-    matcher: Matcher,
+    matcher: MatcherExpression,
     tracks: list[Track],
 ) -> list[Track]:
     time_start = time.time()
-    members = _find_collection_members(
+    members = _find_collection_members_of_matchers(
         c,
-        matcher,
+        [matcher],
         release_ids=uniq([t.release.id for t in tracks]),
         track_ids=[t.id for t in tracks],
     )
     rval = []
     for t in tracks:
-        for field in matcher.tags:
-            match = False
-            # fmt: off
-            match = match or (field == "tracktitle" and matches_pattern(matcher.pattern, t.tracktitle))
-            match = match or (field == "releasedate" and matches_pattern(matcher.pattern, t.release.releasedate))
-            match = match or (field == "originaldate" and matches_pattern(matcher.pattern, t.release.originaldate))
-            match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, t.release.compositiondate))
-            match = match or (field == "edition" and matches_pattern(matcher.pattern, t.release.edition))
-            match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, t.release.catalognumber))
-            match = match or (field == "media" and matches_pattern(matcher.pattern, t.release.media))
-            match = match or (field == "tracknumber" and matches_pattern(matcher.pattern, t.tracknumber))
-            match = match or (field == "tracktotal" and matches_pattern(matcher.pattern, t.tracktotal))
-            match = match or (field == "discnumber" and matches_pattern(matcher.pattern, t.discnumber))
-            match = match or (field == "disctotal" and matches_pattern(matcher.pattern, t.release.disctotal))
-            match = match or (field == "releasetitle" and matches_pattern(matcher.pattern, t.release.releasetitle))
-            match = match or (field == "releasetype" and matches_pattern(matcher.pattern, t.release.releasetype))
-            match = match or (field == "new" and matches_pattern(matcher.pattern, t.release.new))
-            match = match or (field == "favorite" and matches_pattern(matcher.pattern, t.release.favorite))
-            match = match or (field == "rating" and matches_pattern(matcher.pattern, str(t.release.rating) if t.release.rating is not None else ""))
-            match = match or (field == "genre" and any(matches_pattern(matcher.pattern, x) for x in t.release.genres))
-            match = match or (field == "secondarygenre" and any(matches_pattern(matcher.pattern, x) for x in t.release.secondary_genres))
-            match = match or (field == "descriptor" and any(matches_pattern(matcher.pattern, x) for x in t.release.descriptors))
-            match = match or (field == "label" and any(matches_pattern(matcher.pattern, x) for x in t.release.labels))
-            match = match or (field == "trackartist[main]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.main))
-            match = match or (field == "trackartist[guest]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.guest))
-            match = match or (field == "trackartist[remixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.remixer))
-            match = match or (field == "trackartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.producer))
-            match = match or (field == "trackartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.composer))
-            match = match or (field == "trackartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.conductor))
-            match = match or (field == "trackartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.djmixer))
-            match = match or (field == "releaseartist[main]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.main))
-            match = match or (field == "releaseartist[guest]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.guest))
-            match = match or (field == "releaseartist[remixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.remixer))
-            match = match or (field == "releaseartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.producer))
-            match = match or (field == "releaseartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.composer))
-            match = match or (field == "releaseartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.conductor))
-            match = match or (field == "releaseartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.djmixer))
-            match = match or (field == "collage" and t.release.id in members.release_ids)
-            match = match or (field == "playlist" and t.id in members.track_ids)
-            # fmt: on
-            if match:
-                rval.append(t)
-                break
+
+        def test_track(m: Matcher, t: Track = t) -> bool:
+            return _cached_track_matches(m, t, members[id(m)])
+
+        if evaluate_matcher(matcher, test_track):
+            rval.append(t)
     logger.debug(f"Filtered {len(tracks)} tracks down to {len(rval)} tracks in {time.time() - time_start} seconds")
     return rval
 
 
+def _cached_track_matches(matcher: Matcher, t: Track, members: CollectionMembers) -> bool:
+    for field in matcher.tags:
+        match = False
+        # fmt: off
+        match = match or (field == "tracktitle" and matches_pattern(matcher.pattern, t.tracktitle))
+        match = match or (field == "releasedate" and matches_pattern(matcher.pattern, t.release.releasedate))
+        match = match or (field == "originaldate" and matches_pattern(matcher.pattern, t.release.originaldate))
+        match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, t.release.compositiondate))
+        match = match or (field == "edition" and matches_pattern(matcher.pattern, t.release.edition))
+        match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, t.release.catalognumber))
+        match = match or (field == "media" and matches_pattern(matcher.pattern, t.release.media))
+        match = match or (field == "tracknumber" and matches_pattern(matcher.pattern, t.tracknumber))
+        match = match or (field == "tracktotal" and matches_pattern(matcher.pattern, t.tracktotal))
+        match = match or (field == "discnumber" and matches_pattern(matcher.pattern, t.discnumber))
+        match = match or (field == "disctotal" and matches_pattern(matcher.pattern, t.release.disctotal))
+        match = match or (field == "releasetitle" and matches_pattern(matcher.pattern, t.release.releasetitle))
+        match = match or (field == "releasetype" and matches_pattern(matcher.pattern, t.release.releasetype))
+        match = match or (field == "new" and matches_pattern(matcher.pattern, t.release.new))
+        match = match or (field == "favorite" and matches_pattern(matcher.pattern, t.release.favorite))
+        match = match or (field == "rating" and matches_pattern(matcher.pattern, str(t.release.rating) if t.release.rating is not None else ""))
+        match = match or (field == "genre" and any(matches_pattern(matcher.pattern, x) for x in t.release.genres))
+        match = match or (field == "secondarygenre" and any(matches_pattern(matcher.pattern, x) for x in t.release.secondary_genres))
+        match = match or (field == "descriptor" and any(matches_pattern(matcher.pattern, x) for x in t.release.descriptors))
+        match = match or (field == "label" and any(matches_pattern(matcher.pattern, x) for x in t.release.labels))
+        match = match or (field == "trackartist[main]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.main))
+        match = match or (field == "trackartist[guest]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.guest))
+        match = match or (field == "trackartist[remixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.remixer))
+        match = match or (field == "trackartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.producer))
+        match = match or (field == "trackartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.composer))
+        match = match or (field == "trackartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.conductor))
+        match = match or (field == "trackartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.trackartists.djmixer))
+        match = match or (field == "releaseartist[main]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.main))
+        match = match or (field == "releaseartist[guest]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.guest))
+        match = match or (field == "releaseartist[remixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.remixer))
+        match = match or (field == "releaseartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.producer))
+        match = match or (field == "releaseartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.composer))
+        match = match or (field == "releaseartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.conductor))
+        match = match or (field == "releaseartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in t.release.releaseartists.djmixer))
+        match = match or (field == "collage" and t.release.id in members.release_ids)
+        match = match or (field == "playlist" and t.id in members.track_ids)
+        # fmt: on
+        if match:
+            return True
+    return False
+
+
 def filter_release_false_positives_using_read_cache(
     c: Config,
-    matcher: Matcher,
+    matcher: MatcherExpression,
     releases: list[Release],
     *,
     include_loose_tracks: bool = True,
 ) -> list[Release]:
     time_start = time.time()
-    members = _find_collection_members(c, matcher, release_ids=[r.id for r in releases])
+    members = _find_collection_members_of_matchers(c, [matcher], release_ids=[r.id for r in releases])
     rval = []
     for r in releases:
         if not include_loose_tracks and r.releasetype == "loosetrack":
             continue
-        for field in matcher.tags:
-            match = False
-            # Only attempt to match the release tags; ignore track tags.
-            # fmt: off
-            match = match or (field == "releasedate" and matches_pattern(matcher.pattern, r.releasedate))
-            match = match or (field == "originaldate" and matches_pattern(matcher.pattern, r.originaldate))
-            match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, r.compositiondate))
-            match = match or (field == "edition" and matches_pattern(matcher.pattern, r.edition))
-            match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, r.catalognumber))
-            match = match or (field == "media" and matches_pattern(matcher.pattern, r.media))
-            match = match or (field == "releasetitle" and matches_pattern(matcher.pattern, r.releasetitle))
-            match = match or (field == "releasetype" and matches_pattern(matcher.pattern, r.releasetype))
-            match = match or (field == "new" and matches_pattern(matcher.pattern, r.new))
-            match = match or (field == "favorite" and matches_pattern(matcher.pattern, r.favorite))
-            match = match or (field == "rating" and matches_pattern(matcher.pattern, str(r.rating) if r.rating is not None else ""))
-            match = match or (field == "genre" and any(matches_pattern(matcher.pattern, x) for x in r.genres))
-            match = match or (field == "secondarygenre" and any(matches_pattern(matcher.pattern, x) for x in r.secondary_genres))
-            match = match or (field == "descriptor" and any(matches_pattern(matcher.pattern, x) for x in r.descriptors))
-            match = match or (field == "label" and any(matches_pattern(matcher.pattern, x) for x in r.labels))
-            match = match or (field == "releaseartist[main]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.main))
-            match = match or (field == "releaseartist[guest]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.guest))
-            match = match or (field == "releaseartist[remixer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.remixer))
-            match = match or (field == "releaseartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.conductor))
-            match = match or (field == "releaseartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.producer))
-            match = match or (field == "releaseartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.composer))
-            match = match or (field == "releaseartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.djmixer))
-            match = match or (field == "collage" and r.id in members.release_ids)
-            # fmt: on
-            if match:
-                rval.append(r)
-                break
+
+        def test_release(m: Matcher, r: Release = r) -> bool:
+            return _cached_release_matches(m, r, members[id(m)])
+
+        if evaluate_matcher(matcher, test_release):
+            rval.append(r)
     logger.debug(
         f"Filtered {len(releases)} releases down to {len(rval)} releases in {time.time() - time_start} seconds"
     )
     return rval
+
+
+def _cached_release_matches(matcher: Matcher, r: Release, members: CollectionMembers) -> bool:
+    for field in matcher.tags:
+        match = False
+        # Only attempt to match the release tags; ignore track tags.
+        # fmt: off
+        match = match or (field == "releasedate" and matches_pattern(matcher.pattern, r.releasedate))
+        match = match or (field == "originaldate" and matches_pattern(matcher.pattern, r.originaldate))
+        match = match or (field == "compositiondate" and matches_pattern(matcher.pattern, r.compositiondate))
+        match = match or (field == "edition" and matches_pattern(matcher.pattern, r.edition))
+        match = match or (field == "catalognumber" and matches_pattern(matcher.pattern, r.catalognumber))
+        match = match or (field == "media" and matches_pattern(matcher.pattern, r.media))
+        match = match or (field == "disctotal" and matches_pattern(matcher.pattern, r.disctotal))
+        match = match or (field == "releasetitle" and matches_pattern(matcher.pattern, r.releasetitle))
+        match = match or (field == "releasetype" and matches_pattern(matcher.pattern, r.releasetype))
+        match = match or (field == "new" and matches_pattern(matcher.pattern, r.new))
+        match = match or (field == "favorite" and matches_pattern(matcher.pattern, r.favorite))
+        match = match or (field == "rating" and matches_pattern(matcher.pattern, str(r.rating) if r.rating is not None else ""))
+        match = match or (field == "genre" and any(matches_pattern(matcher.pattern, x) for x in r.genres))
+        match = match or (field == "secondarygenre" and any(matches_pattern(matcher.pattern, x) for x in r.secondary_genres))
+        match = match or (field == "descriptor" and any(matches_pattern(matcher.pattern, x) for x in r.descriptors))
+        match = match or (field == "label" and any(matches_pattern(matcher.pattern, x) for x in r.labels))
+        match = match or (field == "releaseartist[main]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.main))
+        match = match or (field == "releaseartist[guest]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.guest))
+        match = match or (field == "releaseartist[remixer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.remixer))
+        match = match or (field == "releaseartist[conductor]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.conductor))
+        match = match or (field == "releaseartist[producer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.producer))
+        match = match or (field == "releaseartist[composer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.composer))
+        match = match or (field == "releaseartist[djmixer]" and any(matches_pattern(matcher.pattern, x.name) for x in r.releaseartists.djmixer))
+        match = match or (field == "collage" and r.id in members.release_ids)
+        # fmt: on
+        if match:
+            return True
+    return False
 
 
 # Tags whose cached value is normalized on the way into the cache (defaulted when missing, dots

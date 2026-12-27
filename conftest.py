@@ -246,6 +246,7 @@ VALUES ('Lala Lisa'  , 't1'    , 1       , false)
               , tracktitle
               , tracknumber
               , discnumber
+              , disctotal
               , releasetitle
               , releasedate
               , originaldate
@@ -268,6 +269,7 @@ VALUES ('Lala Lisa'  , 't1'    , 1       , false)
               , process_string_for_fts(t.title) AS tracktitle
               , process_string_for_fts(t.tracknumber) AS tracknumber
               , process_string_for_fts(t.discnumber) AS discnumber
+              , process_string_for_fts(r.disctotal) AS disctotal
               , process_string_for_fts(r.title) AS releasetitle
               , process_string_for_fts(r.releasedate) AS releasedate
               , process_string_for_fts(r.originaldate) AS originaldate

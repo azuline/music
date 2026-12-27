@@ -144,7 +144,7 @@ path_templates.track = "{{ trackartists | artistsfmt }} - {{ tracktitle }}"
 [[vfs.views]]
 name = "Road Trip"
 entity = "release"
-matcher = "collage:^Road Trip$"
+matcher = "'collage:^Road Trip$'"
 
 # The tracks in the Gym playlist.
 [[vfs.views]]
@@ -191,6 +191,11 @@ The `matcher` option takes a matcher of the rules engine, such as `genre:^K-Pop$
 `trackartist[guest]:SOPHIE`. Both release tags and track tags are supported. See
 [Improving Your Music Metadata](./METADATA_TOOLS.md#track-matchers) for the syntax.
 
+Matchers can be combined with `and`, `or`, `not`, and parentheses, as in
+`genre:^K-Pop$ and not new:^true$`. A matcher that contains whitespace or parentheses must be quoted,
+as in `"collage:^Road Trip$" or genre:"Dream Pop"`. See
+[Boolean Logic](./METADATA_TOOLS.md#boolean-logic).
+
 A view with a matcher is a filtered version of the same view without one:
 
 - A release is shown if at least one of its tracks matches. Its directory contains all of its tracks.
@@ -204,7 +209,7 @@ A few details to keep in mind:
   (e.g. Techno), and releases that have the genre as a secondary genre. Other genre matchers, like
   `genre:Electronic`, only test the primary genres that are tagged on the release.
 - Loose tracks are left out of the lists of releases, unless the matcher matches on their release type,
-  like `releasetype:^loosetrack$`, or on a collage. Their tracks still appear in `track` views and `!All Tracks`.
+  like `releasetype:^loosetrack$`, or on a collage. A matcher under a `not` does not count. Their tracks still appear in `track` views and `!All Tracks`.
 - A view that matches on a collage or playlist does not show position numbers, and is not a way to edit
   the collage or playlist: deleting a release from such a view deletes the release itself. Use a
   `collage` or `playlist` view for that.

@@ -16,7 +16,7 @@ from music.collages import add_release_to_collage, create_collage, remove_releas
 from music.common import Artist
 from music.config import Config
 from music.playlists import add_track_to_playlist, create_playlist
-from music.rule_parser import Action, Matcher, Rule
+from music.rule_parser import Action, Matcher, Rule, list_matchers
 from music.rules import (
     READ_CACHE_FILTER_THRESHOLD,
     FastSearchResult,
@@ -69,7 +69,7 @@ def test_rules_execution_match_end(config: Config, source_dir: Path) -> None:
     assert af.tracktitle != "lalala"
 
     # Match
-    rule = Rule.parse("tracktitle:rack 1$", ["replace:lalala"])
+    rule = Rule.parse("'tracktitle:rack 1$'", ["replace:lalala"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "lalala"
@@ -77,13 +77,13 @@ def test_rules_execution_match_end(config: Config, source_dir: Path) -> None:
 
 def test_rules_execution_match_superstrict(config: Config, source_dir: Path) -> None:
     # No match
-    rule = Rule.parse("tracktitle:^Track $", ["replace:lalala"])
+    rule = Rule.parse("'tracktitle:^Track $'", ["replace:lalala"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle != "lalala"
 
     # Match
-    rule = Rule.parse("tracktitle:^Track 1$", ["replace:lalala"])
+    rule = Rule.parse("'tracktitle:^Track 1$'", ["replace:lalala"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "lalala"
@@ -166,7 +166,7 @@ def test_rules_fields_match_disctotal(config: Config, source_dir: Path) -> None:
 
 def test_rules_fields_media(config: Config, source_dir: Path) -> None:
     # Write the tag with one rule, then match on it with a second rule, which reads from the cache.
-    rule = Rule.parse("releasetitle:Love Blackpink", ["media/replace:CD"])
+    rule = Rule.parse("'releasetitle:Love Blackpink'", ["media/replace:CD"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.media == "CD"
@@ -186,7 +186,7 @@ def test_rules_fields_media(config: Config, source_dir: Path) -> None:
 
 
 def test_rules_fields_match_releasetitle(config: Config, source_dir: Path) -> None:
-    rule = Rule.parse("releasetitle:Love Blackpink", ["replace:8"])
+    rule = Rule.parse("'releasetitle:Love Blackpink'", ["replace:8"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.releasetitle == "8"
@@ -286,7 +286,7 @@ def test_match_backslash(config: Config, source_dir: Path) -> None:
     af.flush(config)
     update_cache(config)
 
-    rule = Rule.parse(r"tracktitle: \\ ", [r"sed: \\\\ : // "])
+    rule = Rule.parse(r"'tracktitle: \\ '", [r"sed: \\\\ : // "])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "X / Y"
@@ -363,7 +363,7 @@ def test_preserves_unmatched_multitags(config: Config, source_dir: Path) -> None
 
 
 def test_action_on_different_tag(config: Config, source_dir: Path) -> None:
-    rule = Rule.parse("label:A Cool Label", ["genre/replace:hi"])
+    rule = Rule.parse("'label:A Cool Label'", ["genre/replace:hi"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.genre == ["hi"]
@@ -438,7 +438,7 @@ def test_copy_action_from_datafile_source(config: Config, source_dir: Path) -> N
 
 def test_chained_action(config: Config, source_dir: Path) -> None:
     rule = Rule.parse(
-        "label:A Cool Label",
+        "'label:A Cool Label'",
         [
             "replace:Jennie",
             "label:^Jennie$/replace:Jisoo",
@@ -496,7 +496,7 @@ def test_run_stored_rules(config: Config, source_dir: Path) -> None:
 
 @pytest.mark.usefixtures("seeded_cache")
 def test_fast_search_for_matching_releases(config: Config) -> None:
-    results = fast_search_for_matching_releases(config, Matcher.parse("releaseartist:Techno Man"))
+    results = fast_search_for_matching_releases(config, Matcher.parse("'releaseartist:Techno Man'"))
     assert results == [FastSearchResult(id="r1", path=config.music_source_dir / "r1")]
 
 
@@ -533,10 +533,64 @@ def test_filter_track_false_positives_with_read_cache(config: Config) -> None:
 
 
 def test_ignore_values(config: Config, source_dir: Path) -> None:
-    rule = Rule.parse("tracktitle:rack", ["replace:lalala"], ["tracktitle:^Track 1$"])
+    rule = Rule.parse("tracktitle:rack", ["replace:lalala"], ["'tracktitle:^Track 1$'"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.tracktitle == "Track 1"
+
+
+def test_rules_execution_boolean_expression(config: Config, source_dir: Path) -> None:
+    def titles() -> list[str | None]:
+        paths = [("Test Release 1", "01.m4a"), ("Test Release 1", "02.m4a"), ("Test Release 2", "01.m4a")]
+        return [AudioTags.from_file(source_dir / r / t).tracktitle for r, t in paths]
+
+    def run(matcher: str, value: str, ignore: list[str] | None = None) -> list[str | None]:
+        rule = Rule.parse(matcher, [f"tracktitle/replace:{value}"], ignore)
+        execute_metadata_rule(config, rule, confirm_yes=False)
+        return titles()
+
+    assert titles() == ["Track 1", "Track 2", "Track 1"]
+    # Both sides of an `and` must match. A release tag and a track tag can be combined.
+    assert run("'tracktitle:^Track 1$' and releaseartist:BLACKPINK", "a") == ["a", "Track 2", "Track 1"]
+    assert run("tracktitle:^a$ and releaseartist:lalala", "x") == ["a", "Track 2", "Track 1"]
+    # Either side of an `or` may match.
+    assert run("tracktitle:^a$ or 'tracktitle:^Track 2$'", "b") == ["b", "b", "Track 1"]
+    # A `not` matches the tracks that its matcher does not match, which the fast search cannot find
+    # by searching for the matcher.
+    assert run("not releaseartist:BLACKPINK and tracktitle:Track", "c") == ["b", "b", "c"]
+    assert run("not (tracktitle:^b$ or tracktitle:^c$)", "x") == ["b", "b", "c"]
+    assert run("not not tracktitle:^c$", "d") == ["b", "b", "d"]
+    assert run("tracktitle:b and not tracknumber:^1$", "e") == ["b", "e", "d"]
+    # `and` binds tighter than `or`, unless parentheses say otherwise.
+    assert run("tracktitle:^d$ or tracktitle:^b$ and tracktitle:^e$", "f") == ["b", "e", "f"]
+    assert run("(tracktitle:^f$ or tracktitle:^b$) and tracknumber:^1$ and releaseartist:BLACK", "g") == ["g", "e", "f"]
+    # Quoted operators and parentheses are part of the pattern.
+    assert run("tracktitle:^g$", "not (and) or") == ["not (and) or", "e", "f"]
+    assert run("'tracktitle:not (and) or' or tracktitle:lalala", "h") == ["h", "e", "f"]
+    # Ignore matchers are expressions too.
+    assert run("tracktitle:^", "i", ["tracktitle:^h$ or tracktitle:^e$"]) == ["h", "e", "i"]
+    assert run("tracktitle:^", "j", ["not tracktitle:^h$"]) == ["j", "e", "i"]
+
+
+def test_rules_execution_boolean_expression_with_collections(config: Config, source_dir: Path) -> None:
+    def titles() -> list[str | None]:
+        paths = [("Test Release 1", "01.m4a"), ("Test Release 1", "02.m4a"), ("Test Release 2", "01.m4a")]
+        return [AudioTags.from_file(source_dir / r / t).tracktitle for r, t in paths]
+
+    create_collage(config, "Road Trip")
+    create_playlist(config, "Gym")
+    track1 = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
+    assert track1.id is not None
+    assert track1.release_id is not None
+    add_release_to_collage(config, "Road Trip", track1.release_id)
+    add_track_to_playlist(config, "Gym", track1.id)
+
+    rule = Rule.parse("collage:Road and not playlist:Gym", ["tracktitle/replace:a"])
+    execute_metadata_rule(config, rule, confirm_yes=False)
+    assert titles() == ["Track 1", "a", "Track 1"]
+    rule = Rule.parse("not collage:Road or playlist:Gym", ["tracktitle/replace:b"])
+    execute_metadata_rule(config, rule, confirm_yes=False)
+    assert titles() == ["b", "a", "b"]
 
 
 def test_artist_matcher_on_trackartist_only(config: Config, source_dir: Path) -> None:
@@ -545,7 +599,7 @@ def test_artist_matcher_on_trackartist_only(config: Config, source_dir: Path) ->
     af.releaseartists.main = [Artist("BIGBANG"), Artist("2NE1")]
     af.flush(config)
     update_cache(config)
-    rule = Rule.parse("artist: & ", ["split: & "])
+    rule = Rule.parse("'artist: & '", ["split: & "])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     assert af.trackartists.main == [Artist("BIGBANG"), Artist("2NE1")]
@@ -553,7 +607,7 @@ def test_artist_matcher_on_trackartist_only(config: Config, source_dir: Path) ->
 
 def test_release_action_is_written_to_all_tracks_of_release(config: Config, source_dir: Path) -> None:
     # Only the second track matches, but genre is a release tag, so the whole release is updated.
-    rule = Rule.parse("tracktitle:^Track 2$", ["genre/replace:lalala", "tracktitle/replace:hahaha"])
+    rule = Rule.parse("'tracktitle:^Track 2$'", ["genre/replace:lalala", "tracktitle/replace:hahaha"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     af1 = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
     af2 = AudioTags.from_file(source_dir / "Test Release 1" / "02.m4a")
@@ -586,13 +640,13 @@ def test_release_tags_are_read_from_first_track(config: Config, source_dir: Path
     af2.flush(config)
 
     # A release tag action that does not change the release leaves the stray value alone.
-    rule = Rule.parse("releasetitle:^I Love Blackpink$", ["label/add:A Cool Label"])
+    rule = Rule.parse("'releasetitle:^I Love Blackpink$'", ["label/add:A Cool Label"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     assert AudioTags.from_file(source_dir / "Test Release 1" / "02.m4a").label == ["Stray Label"]
 
     # The release matches on its own value with all of its tracks, and a changed release tag is
     # computed from the release's value and written to every track.
-    rule = Rule.parse("label:^A Cool Label$", ["label/add:Another Label", "tracktitle/replace:lalala"])
+    rule = Rule.parse("'label:^A Cool Label$'", ["label/add:Another Label", "tracktitle/replace:lalala"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     for f in ["01.m4a", "02.m4a"]:
         af = AudioTags.from_file(source_dir / "Test Release 1" / f)
@@ -601,7 +655,7 @@ def test_release_tags_are_read_from_first_track(config: Config, source_dir: Path
 
 
 def test_copy_track_tag_to_release_tag_reads_first_matched_track(config: Config, source_dir: Path) -> None:
-    rule = Rule.parse("tracktitle:^Track 2$", ["releasetitle/copy:tracktitle"])
+    rule = Rule.parse("'tracktitle:^Track 2$'", ["releasetitle/copy:tracktitle"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     for f in ["01.m4a", "02.m4a"]:
         assert AudioTags.from_file(source_dir / "Test Release 1" / f).releasetitle == "Track 2"
@@ -617,7 +671,7 @@ def test_copy_release_tag_to_track_tag(config: Config, source_dir: Path) -> None
 
 @pytest.mark.usefixtures("source_dir")
 def test_release_changes_are_displayed_once_per_release(config: Config, caplog: pytest.LogCaptureFixture) -> None:
-    rule = Rule.parse("releasetitle:^I Love Blackpink$", ["genre/add:lalala", "new/replace:false"])
+    rule = Rule.parse("'releasetitle:^I Love Blackpink$'", ["genre/add:lalala", "new/replace:false"])
     displayed: list[tuple[str, list[str]]] = []
     execute_metadata_rule(
         config,
@@ -631,7 +685,7 @@ def test_release_changes_are_displayed_once_per_release(config: Config, caplog: 
 
 
 def test_ignore_values_on_another_tag(config: Config, source_dir: Path) -> None:
-    rule = Rule.parse("tracktitle:rack", ["replace:lalala"], ["releasetitle:^I Love Blackpink$"])
+    rule = Rule.parse("tracktitle:rack", ["replace:lalala"], ["'releasetitle:^I Love Blackpink$'"])
     execute_metadata_rule(config, rule, confirm_yes=False)
     assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").tracktitle == "Track 1"
     assert AudioTags.from_file(source_dir / "Test Release 2" / "01.m4a").tracktitle == "lalala"
@@ -825,7 +879,7 @@ def test_collage_and_playlist_matchers(config: Config, source_dir: Path) -> None
 
     # A collage matches all tracks of its releases.
     other_genres = genres("Test Release 2")
-    execute_metadata_rule(config, Rule.parse("collage:^Road Trip$", ["genre/replace:Driving"]))
+    execute_metadata_rule(config, Rule.parse("'collage:^Road Trip$'", ["genre/replace:Driving"]))
     assert genres("Test Release 1") == genres("Test Release 1", "02.m4a") == ["Driving"]
     assert genres("Test Release 2") == other_genres
     # A playlist only matches its tracks.
@@ -839,5 +893,149 @@ def test_collage_and_playlist_matchers(config: Config, source_dir: Path) -> None
 
     # Changes to a collage take effect immediately.
     remove_release_from_collage(config, "Road Trip", track1.release_id)
-    execute_metadata_rule(config, Rule.parse("collage:^Road Trip$", ["genre/replace:Pop"]))
+    execute_metadata_rule(config, Rule.parse("'collage:^Road Trip$'", ["genre/replace:Pop"]))
     assert genres("Test Release 1") == ["Driving"]
+
+
+def _run_and_list_changed_tracks(config: Config, source_dir: Path, matcher: str, value: str) -> list[str]:
+    """Run a rule that sets the track number to `value`, and return the tracks that it was set on."""
+    execute_metadata_rule(config, Rule.parse(matcher, [f"tracknumber/replace:{value}"]), confirm_yes=False)
+    paths = sorted(
+        p for r in ["Test Release 1", "Test Release 2", "Test Release 3"] for p in (source_dir / r).glob("*.m4a")
+    )
+    return [str(p.relative_to(source_dir)) for p in paths if AudioTags.from_file(p).tracknumber == value]
+
+
+def test_rules_execution_negated_matcher_on_missing_tags(config: Config, source_dir: Path) -> None:
+    # Test Release 1 has no genres, and its first track has no title. The cache stores a missing
+    # title as `Unknown Title`, but the rule engine matches on the tags, where the title is empty.
+    for f in ["01.m4a", "02.m4a"]:
+        af = AudioTags.from_file(source_dir / "Test Release 1" / f)
+        if f == "01.m4a":
+            af.tracktitle = None
+        af.genre = []
+        af.flush(config)
+    update_cache(config)
+    assert [t.tracktitle for t in list_tracks(config)][0] == "Unknown Title"
+
+    r1t1, r1t2 = "Test Release 1/01.m4a", "Test Release 1/02.m4a"
+    r2t1, r2t2 = "Test Release 2/01.m4a", "Test Release 2/02.m4a"
+    r3t1, r3t2 = "Test Release 3/01.m4a", "Test Release 3/02.m4a"
+    cases = [
+        # A missing title is not matched by a pattern, so it is matched by the negated pattern.
+        ("not tracktitle:Track", [r1t1]),
+        ("not not tracktitle:Track", [r1t2, r2t1, r2t2, r3t1, r3t2]),
+        # The missing title is not `Unknown Title`: that is only how the cache stores it.
+        ("'tracktitle:^Unknown Title$'", []),
+        ("not 'tracktitle:^Unknown Title$'", [r1t1, r1t2, r2t1, r2t2, r3t1, r3t2]),
+        ("not 'tracktitle:^Unknown Title$' and not tracktitle:Track", [r1t1]),
+        # A missing title is an empty title.
+        ("tracktitle:^$", [r1t1]),
+        ("not tracktitle:^$", [r1t2, r2t1, r2t2, r3t1, r3t2]),
+        ("not not tracktitle:^$", [r1t1]),
+        # A tag with no values has no value that matches a pattern, not even the empty pattern.
+        ("not genre:^Pop$", [r1t1, r1t2, r3t1, r3t2]),
+        ("not genre:Pop", [r1t1, r1t2]),
+        ("genre:^$", []),
+        ("not genre:^$", [r1t1, r1t2, r2t1, r2t2, r3t1, r3t2]),
+        # De Morgan holds for missing tags too.
+        ("not (tracktitle:Track or genre:^K-Pop$)", [r1t1]),
+        ("not tracktitle:Track and not genre:^K-Pop$", [r1t1]),
+        ("not (tracktitle:Track and genre:Pop)", [r1t1, r1t2]),
+        ("not tracktitle:Track or not genre:Pop", [r1t1, r1t2]),
+        # A positive matcher next to the negated one does not change what the negated one matches.
+        ("not 'tracktitle:^Unknown Title$' and releasetitle:Blackpink", [r1t1, r1t2]),
+        ("releasetitle:Carly or not tracktitle:Track", [r1t1, r2t1, r2t2]),
+    ]
+    for value, (matcher, expected) in enumerate(cases, start=101):
+        assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
+
+    # Above READ_CACHE_FILTER_THRESHOLD matched tracks, the rule engine filters the matches with the
+    # read cache before reading tags. A negated matcher matches every track in the fast search, so
+    # build a library large enough to take that path: the results are the same, since the cached
+    # values of the missing tags are not trusted. The tracks of the big release are excluded by
+    # their release title, and none of them are written to.
+    big_release = source_dir / "Big Release"
+    big_release.mkdir()
+    for i in range(READ_CACHE_FILTER_THRESHOLD):
+        shutil.copyfile(TEST_TAGGER / "track5.opus.ogg", big_release / f"{i:03d}.opus")
+    update_cache(config)
+    big_tags = [AudioTags.from_file(big_release / f"{i:03d}.opus") for i in (0, READ_CACHE_FILTER_THRESHOLD - 1)]
+    for value, (matcher, expected) in enumerate(cases, start=201):
+        # An expression in which every matcher is negated cannot be narrowed by the fast search.
+        only_negated = not list_matchers(Matcher.parse(matcher), include_negated=False)
+        matcher = f"({matcher}) and not 'releasetitle:^A Cool Album$'"
+        if only_negated:
+            assert len(fast_search_for_matching_tracks(config, Matcher.parse(matcher))) > READ_CACHE_FILTER_THRESHOLD
+        assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
+    assert [
+        AudioTags.from_file(big_release / f"{i:03d}.opus") for i in (0, READ_CACHE_FILTER_THRESHOLD - 1)
+    ] == big_tags
+
+
+def test_rules_execution_de_morgan_and_double_negation(config: Config, source_dir: Path) -> None:
+    r1t1, r1t2 = "Test Release 1/01.m4a", "Test Release 1/02.m4a"
+    r2t1, r2t2 = "Test Release 2/01.m4a", "Test Release 2/02.m4a"
+    r3t1, r3t2 = "Test Release 3/01.m4a", "Test Release 3/02.m4a"
+    everything = [r1t1, r1t2, r2t1, r2t2, r3t1, r3t2]
+    a, b = "'tracktitle:^Track 1$'", "releaseartist:BLACKPINK"
+    cases = [
+        (f"not ({a} and {b})", [r1t2, r2t1, r2t2, r3t1, r3t2]),
+        (f"not {a} or not {b}", [r1t2, r2t1, r2t2, r3t1, r3t2]),
+        (f"not ({a} or {b})", [r2t2, r3t2]),
+        (f"not {a} and not {b}", [r2t2, r3t2]),
+        (f"not (not {a} or not {b})", [r1t1]),
+        (f"not (not {a} and not {b})", [r1t1, r1t2, r2t1, r3t1]),
+        (f"not ({a} and not {b})", [r1t1, r1t2, r2t2, r3t2]),
+        (f"not not {a}", [r1t1, r2t1, r3t1]),
+        (f"not not not {a}", [r1t2, r2t2, r3t2]),
+        (f"not not ({a} and {b})", [r1t1]),
+        (f"not (not not {a} or {b})", [r2t2, r3t2]),
+        # A contradiction matches nothing and a tautology matches everything.
+        (f"{a} and not {a}", []),
+        (f"{a} or not {a}", everything),
+        (f"not ({a} or not {a})", []),
+    ]
+    for value, (matcher, expected) in enumerate(cases, start=101):
+        assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
+        update_cache(config)
+
+    # The fast search finds a superset of the matches: a negated matcher cannot be searched for, so
+    # it selects every track. A matcher that is negated twice is searched for again.
+    def fast_search(matcher: str) -> list[str]:
+        results = fast_search_for_matching_tracks(config, Matcher.parse(matcher))
+        return sorted(str(r.path.relative_to(source_dir)) for r in results)
+
+    assert fast_search(b) == [r1t1, r1t2]
+    assert fast_search(f"not {b}") == everything
+    assert fast_search(f"not not {b}") == [r1t1, r1t2]
+    assert fast_search(f"not not not {b}") == everything
+    assert fast_search(f"not ({b} and releasetitle:Carly)") == everything
+    assert fast_search(f"not ({b} or releasetitle:Carly)") == everything
+    assert fast_search(f"not (not {b} or not releasetitle:Blackpink)") == [r1t1, r1t2]
+    assert fast_search(f"not (not {b} and not releasetitle:Carly)") == [r1t1, r1t2, r2t1, r2t2]
+    assert fast_search(f"not {b} and releasetitle:Carly") == [r2t1, r2t2]
+    assert fast_search(f"not {b} or releasetitle:Carly") == everything
+
+
+def test_run_stored_rules_boolean_expression(config: Config, source_dir: Path) -> None:
+    config = dataclasses.replace(
+        config,
+        stored_metadata_rules=[
+            Rule.parse(
+                "(releaseartist:BLACKPINK or releaseartist:NewJeans)\nand not 'tracktitle:^Track 2$'\n",
+                ["tracktitle/replace:first"],
+            ),
+            # The rules run in order: this one matches the tracks that the first rule left alone.
+            Rule.parse(
+                "not tracktitle:^first$", ["tracktitle/replace:second"], ["releasetitle:Carly and tracknumber:^1$"]
+            ),
+        ],
+    )
+    execute_stored_metadata_rules(config)
+    titles = [
+        AudioTags.from_file(source_dir / r / t).tracktitle
+        for r in ["Test Release 1", "Test Release 2", "Test Release 3"]
+        for t in ["01.m4a", "02.m4a"]
+    ]
+    assert titles == ["first", "second", "Track 1", "second", "first", "second"]

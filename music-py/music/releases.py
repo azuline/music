@@ -48,7 +48,16 @@ from music.common import (
     uniq,
 )
 from music.config import Config
-from music.rule_parser import ALL_TAGS, RELEASE_TAGS, Action, Matcher
+from music.rule_parser import (
+    ALL_TAGS,
+    RELEASE_TAGS,
+    Action,
+    Matcher,
+    MatcherAnd,
+    MatcherExpression,
+    MatcherNot,
+    list_matchers,
+)
 from music.rules import (
     ChangesConfirmer,
     ChangesPreviewer,
@@ -650,7 +659,16 @@ You can reattempt the release edit and fix the metadata file with the command:
     update_cache_for_releases(c, [release.source_path], force=True)
 
 
-def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tracks: bool = True) -> list[Release]:
+def find_releases_matching_rule(
+    c: Config,
+    matcher: MatcherExpression,
+    *,
+    include_loose_tracks: bool = True,
+) -> list[Release]:
+    if not isinstance(matcher, Matcher):
+        matching_ids = _find_release_ids_matching_expression(c, matcher, include_loose_tracks=include_loose_tracks)
+        return list_releases(c, list(matching_ids), include_loose_tracks=include_loose_tracks)
+
     # Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
     # are case sensitive, and ignore an empty needle (`^$`).
     # TODO: Morning
@@ -711,12 +729,34 @@ def find_releases_matching_rule(c: Config, matcher: Matcher, *, include_loose_tr
     )
 
 
-def find_releases_with_matching_track(c: Config, matcher: Matcher) -> list[Release]:
+def _find_release_ids_matching_expression(
+    c: Config,
+    matcher: MatcherExpression,
+    *,
+    include_loose_tracks: bool,
+) -> set[str]:
+    """
+    Find the releases that match a boolean expression of matchers by combining the releases that
+    each matcher finds. That way, a matcher finds the same releases inside of an expression as it
+    does on its own, including the releases that it only finds through aliases and child genres.
+    """
+    if isinstance(matcher, Matcher):
+        return {r.id for r in find_releases_matching_rule(c, matcher, include_loose_tracks=include_loose_tracks)}
+    if isinstance(matcher, MatcherNot):
+        found = _find_release_ids_matching_expression(c, matcher.operand, include_loose_tracks=include_loose_tracks)
+        return {r.id for r in list_releases(c, include_loose_tracks=include_loose_tracks)} - found
+    operands = [
+        _find_release_ids_matching_expression(c, x, include_loose_tracks=include_loose_tracks) for x in matcher.operands
+    ]
+    return set.intersection(*operands) if isinstance(matcher, MatcherAnd) else set.union(*operands)
+
+
+def find_releases_with_matching_track(c: Config, matcher: MatcherExpression) -> list[Release]:
     """
     Find the releases that have at least one track that matches. Unlike find_releases_matching_rule,
     this supports matchers on track tags.
     """
-    if all(t in RELEASE_TAGS for t in matcher.tags):
+    if all(t in RELEASE_TAGS for m in list_matchers(matcher) for t in m.tags):
         return find_releases_matching_rule(c, matcher)
     return list({t.release.id: t.release for t in find_tracks_matching_rule(c, matcher)}.values())
 

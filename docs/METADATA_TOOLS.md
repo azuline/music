@@ -415,6 +415,46 @@ For example, the pattern `\^.\$` matches the value `=^.$=`.
 `flags` modifies the matching logic. The only available flag is `i`, which makes the match case
 insensitive.
 
+### Boolean Logic
+
+Track matchers can be combined into a _matcher expression_ with the `and`, `or`, and `not`
+operators:
+
+- `genre:^K-Pop$ and label:^BlockBerry$` matches the tracks that match both matchers.
+- `genre:^K-Pop$ or genre:^J-Pop$` matches the tracks that match at least one of the matchers.
+- `not genre:^K-Pop$` matches the tracks that do not match the matcher.
+
+`not` binds tighter than `and`, which binds tighter than `or`. Use parentheses to group differently.
+For example, `genre:^K-Pop$ or genre:^J-Pop$ and not new:^true$` matches all K-Pop tracks, while
+`(genre:^K-Pop$ or genre:^J-Pop$) and not new:^true$` leaves out the new ones.
+
+The operators and parentheses are separated from the matchers by whitespace. Because of that, **a
+matcher that contains whitespace or parentheses must be quoted**, with either single or double
+quotes. Quotes work like they do in a Unix shell: they can open and close anywhere inside of a
+matcher, and everything inside of them is literal. The following three matchers are the same:
+
+- `"genre:Dream Pop"`
+- `genre:"Dream Pop"`
+- `genre:Dream" Pop"`
+
+To match a literal quote, either wrap it in the other kind of quote, as in `"tracktitle:Don't"`, or
+double it inside of a quoted section, as in `'tracktitle:Don''t'`. There are no backslash escapes.
+Operators that are quoted, or that are part of a matcher, are not operators: `tracktitle:and` and
+`tracktitle:"not"` are plain matchers.
+
+A matcher expression can be used anywhere a matcher can: in `music rules run`, in stored rules, in
+[ignore matchers](#ignoring-tracks), in the `print-all` commands, and in the
+[views of the virtual filesystem](./VIRTUAL_FILESYSTEM.md#matchers).
+
+Each matcher of an expression is tested against the whole track: `genre:^K-Pop$ and genre:^Dance$`
+matches the tracks that have both genres. A release tag matches all tracks of its release, so
+`not collage:^Road Trip$` matches the tracks of every release outside of the collage.
+
+> [!NOTE]
+> On the command line, the shell strips one layer of quotes before Music sees the matcher. Wrap the
+> whole expression in one kind of quote, and quote the matchers inside of it with the other kind:
+> `music rules run 'genre:"Dream Pop" and not label:"4AD"' 'genre/replace:Shoegaze'`.
+
 ### Actions
 
 An action is a tuple of `(tags, pattern, flags, kind, *kind_specific_args)`.
@@ -425,7 +465,9 @@ The tag matcher may differ from the track matcher. For example, you can match tr
 `label:^SUNSEASKY$`, and modify their `genre` tags.
 
 By default, `tags` is `matched`, which means "act on the tags of the track matcher," and `pattern`
-and `flags` are those of the track matcher. An action with the default tag matcher therefore only
+and `flags` are those of the track matcher. This default only exists if the track matcher is a single
+matcher: the actions of a rule that combines matchers with [boolean logic](#boolean-logic) must
+specify their `tags`. An action with the default tag matcher therefore only
 modifies the values that the track matcher matched. If `tags` is set to anything other than
 `matched`, the `pattern` no longer defaults to the track matcher's pattern. It defaults to null,
 which matches all values.
@@ -515,6 +557,12 @@ tags, and `pattern` is a string. For example:
 - `tracktitle:Hello`
 - `tracktitle,releasetitle:^Hello`
 - `tracktitle:Hello:i`
+- `"tracktitle:Hello World"` _(matchers with whitespace or parentheses are quoted)_
+
+Matchers are combined with `and`, `or`, `not`, and parentheses. For example:
+
+- `tracktitle:Hello and not releasetitle:World`
+- `(genre:^K-Pop$ or genre:^J-Pop$) and label:"Hello World"`
 
 An action is written as `tags:pattern/kind:{kind_args}`. `tags` and `pattern` are optional, as they
 default to the `tags` and `pattern` of the matcher. `kind` is one of the six action kinds, and
@@ -533,7 +581,8 @@ default to the `tags` and `pattern` of the matcher. `kind` is one of the six act
 - `label:/delete` _(null pattern)_
 
 Colons and slashes that are not delimiters must be escaped by doubling them. For example,
-`sed:::://` replaces the `:` character with `/`.
+`sed:::://` replaces the `:` character with `/`. Quotes inside of a quoted section of a matcher are
+escaped in the same way: `"tracktitle:say ""hi"""`. Actions are not quoted.
 
 > [!NOTE]
 > When writing `sed` actions in the shell or in TOML, escape your backslashes carefully. You may
@@ -542,7 +591,11 @@ Colons and slashes that are not delimiters must be escaped by doubling them. For
 The formal syntax is defined by the following grammar:
 
 ```
-<trackmatcher> ::= <tags> ':' <pattern> | <tags> ':' <pattern> ':' <flags>
+<trackmatcher> ::= <or-expr>
+<or-expr>      ::= <and-expr> | <and-expr> 'or' <or-expr>
+<and-expr>     ::= <not-expr> | <not-expr> 'and' <and-expr>
+<not-expr>     ::= 'not' <not-expr> | '(' <or-expr> ')' | <matcher>
+<matcher>      ::= <tags> ':' <pattern> | <tags> ':' <pattern> ':' <flags>
 <tags>         ::= string | string ',' <tags>
 <pattern>      ::= string | '^' string | string '$' | '^' string '$'
 <flags>        ::= 'i' | ''
@@ -566,18 +619,18 @@ is excluded from the rule even if it matches the track matcher.
 On the command line, ignore matchers are specified with the `--ignore/-i` option:
 
 ```bash
-$ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Eli & Fur$'
+$ music rules run '"artist: & "' 'split: & ' --ignore '"artist:^Eli & Fur$"'
 # Multiple matchers may be specified by passing multiple --ignore/-i arguments.
-$ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Eli & Fur$' --ignore 'artist:^Above & Beyond$'
+$ music rules run '"artist: & "' 'split: & ' --ignore '"artist:^Eli & Fur$"' --ignore '"artist:^Above & Beyond$"'
 ```
 
 In stored rules, ignore matchers are specified with the `ignore` key:
 
 ```toml
 [[stored_metadata_rules]]
-matcher = "artist: & "
+matcher = "'artist: & '"
 actions = ["split: & "]
-ignore = ["artist:^Eli & Fur$"]
+ignore = ["'artist:^Eli & Fur$'"]
 ```
 
 ## Dry Runs
@@ -602,6 +655,12 @@ before writing anything. Pass `--yes/-y` to skip the confirmation.
 The following rules show the rules engine applied to common cleanup tasks. Each is written as the
 arguments of `music rules run`: a matcher followed by one or more actions.
 
+Replace a genre, but only on the releases of two labels that are not in a collage:
+
+```bash
+$ music rules run '(label:^Kranky$ or label:"^Ghostly International$") and genre:^Electronic$ and not collage:^Keep$' 'genre:^Electronic$/replace:Ambient'
+```
+
 Rename a genre everywhere:
 
 ```bash
@@ -611,14 +670,14 @@ $ music rules run 'genre:^Hip-Hop$' 'replace:Hip Hop'
 Replace one genre with multiple genres. A `;` in the replacement splits it into multiple values:
 
 ```bash
-$ music rules run 'genre:^Alternative Pop/Rock$' 'replace:Alternative Rock;Pop Rock'
+$ music rules run '"genre:^Alternative Pop/Rock$"' 'replace:Alternative Rock;Pop Rock'
 ```
 
 Remove a placeholder label from every release that has it. Only the matched value is deleted; other
 labels on the release are kept:
 
 ```bash
-$ music rules run 'label:^[no label]$' 'delete'
+$ music rules run '"label:^[no label]$"' 'delete'
 ```
 
 Remove all labels from the releases of one artist. The null pattern in `label:` selects every label:
@@ -630,28 +689,28 @@ $ music rules run 'releaseartist:^Chuu$' 'label:/delete'
 Split artists that were tagged as a single name, except for the duos that really are one artist:
 
 ```bash
-$ music rules run 'artist: & ' 'split: & ' --ignore 'artist:^Above & Beyond$'
+$ music rules run '"artist: & "' 'split: & ' --ignore '"artist:^Above & Beyond$"'
 ```
 
 Set the release type of every release by "Various Artists". The matcher and the action use
 different tags:
 
 ```bash
-$ music rules run 'releaseartist:^Various Artists$' 'releasetype/replace:compilation'
+$ music rules run '"releaseartist:^Various Artists$"' 'releasetype/replace:compilation'
 ```
 
 Strip a suffix from track titles with a regex. The `i` flag makes the matcher case insensitive, and
 `(?i)` does the same for the regex:
 
 ```bash
-$ music rules run 'tracktitle: - remastered$:i' 'sed:(?i) - remastered$:'
+$ music rules run '"tracktitle: - remastered$:i"' 'sed:(?i) - remastered$:'
 ```
 
 Move edition information from the release title into the `edition` tag. The two actions run in
 order on the same matched releases:
 
 ```bash
-$ music rules run 'releasetitle: (Deluxe Edition)$' 'sed: \(Deluxe Edition\)$:' 'edition/replace:Deluxe'
+$ music rules run '"releasetitle: (Deluxe Edition)$"' 'sed: \(Deluxe Edition\)$:' 'edition/replace:Deluxe'
 ```
 
 Tag every release that you have not listened to yet:
