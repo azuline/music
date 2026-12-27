@@ -105,28 +105,23 @@ def test_migration(config: Config) -> None:
 
 
 def test_locks(config: Config) -> None:
-    """Test that taking locks works. The times are a bit loose b/c GH Actions is slow."""
+    """Test that taking locks works."""
     lock_name = "lol"
 
-    # Test that the locking and timeout work.
+    # A held lock blocks a second acquisition until its timeout expires. The timeout starts before
+    # the first lock is acquired, so measure from before that.
     start = time.time()
-    with lock(config, lock_name, timeout=0.2):
-        lock1_acq = time.time()
-        with lock(config, lock_name, timeout=0.2):
-            lock2_acq = time.time()
-    # Assert that we had to wait ~0.1sec to get the second lock.
-    assert lock1_acq - start < 0.08
-    assert lock2_acq - lock1_acq > 0.17
-
-    # Test that releasing a lock actually works.
-    start = time.time()
-    with lock(config, lock_name, timeout=0.2):
-        lock1_acq = time.time()
-    with lock(config, lock_name, timeout=0.2):
+    with lock(config, lock_name, timeout=0.2), lock(config, lock_name, timeout=0.2):
         lock2_acq = time.time()
-    # Assert that we had to wait negligible time to get the second lock.
-    assert lock1_acq - start < 0.08
-    assert lock2_acq - lock1_acq < 0.08
+    assert lock2_acq - start >= 0.2
+
+    # A released lock does not: the second acquisition does not wait for the first one's timeout.
+    # The timeout is far longer than a slow CI runner can take to get here.
+    with lock(config, lock_name, timeout=60):
+        lock1_acq = time.time()
+    with lock(config, lock_name, timeout=60):
+        lock2_acq = time.time()
+    assert lock2_acq - lock1_acq < 30
 
 
 def test_update_cache_all(config: Config) -> None:
