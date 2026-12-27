@@ -196,6 +196,40 @@ def test_flush_empty_tags(
 
 
 @pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
+def test_flush_ignores_vorbis_comment_key_case(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that a file whose Vorbis comment keys only differ in case from ours is not rewritten."""
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    af = AudioTags.from_file(fpath)
+    af.media = "Digital Media"
+    af.flush(config)
+
+    # Rewrite every key in uppercase, as other taggers do.
+    m = mutagen.File(fpath)  # type: ignore
+    comments = [(k.upper(), v) for k, v in m.tags]
+    assert ("MEDIA", "Digital Media") in comments
+    m.tags.clear()
+    m.tags.extend(comments)
+    m.save()
+    assert ("MEDIA", "Digital Media") in list(mutagen.File(fpath).tags)  # type: ignore
+    contents = fpath.read_bytes()
+    mtime = fpath.stat().st_mtime_ns
+
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+    af = AudioTags.from_file(fpath)
+    assert af.media == "Digital Media"
+    af.flush(config)
+    assert fpath.read_bytes() == contents
+    assert fpath.stat().st_mtime_ns == mtime
+
+    # A real change still rewrites the file.
+    af.media = "CD"
+    af.flush(config)
+    assert AudioTags.from_file(fpath).media == "CD"
+    assert not read_audio_file_state(config, fpath).needs_tag_flush
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
 def test_flush_cleared_label_with_alternate_label_tag(config: Config, isolated_dir: Path, filename: str) -> None:
     """Test that a cleared label does not come back from the other tags that we read the label from."""
     fpath = isolated_dir / filename

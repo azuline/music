@@ -89,7 +89,8 @@ CREATE TABLE tracks (
     -- Whether flushing the file's tags would change the file, meaning that the tags are not yet
     -- stored in the canonical format. A reflush only rewrites the tags of the tracks where this is
     -- true. Empty tags and missing tags compare equal, so files that older versions flushed with
-    -- empty unset fields do not need a flush.
+    -- empty unset fields do not need a flush. Neither do files whose Vorbis comment keys only
+    -- differ in case from the keys that we write.
     needs_tag_flush BOOLEAN NOT NULL,
     -- Whether the file has an embedded image. A reflush only looks for embedded cover arts to
     -- extract in the tracks where this is true.
