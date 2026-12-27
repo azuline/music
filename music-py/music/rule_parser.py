@@ -586,6 +586,14 @@ class _MatcherExpressionParser:
         if token := self._peek():
             # The only token that ends an expression without being consumed is a closing parenthesis.
             raise self._error(token.start, "Unmatched closing parenthesis: no opening parenthesis found.")
+        # Whitespace used to be part of the pattern. Do not silently broaden a matcher like
+        # `tracktitle: ` into `tracktitle:` by dropping it.
+        end = len(self.raw.rstrip())
+        if end != len(self.raw) and self.tokens[-1].kind == "matcher":
+            raise self._error(
+                end,
+                "Trailing whitespace found. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.",
+            )
         return matcher
 
     def _parse_or(self) -> MatcherExpression:
