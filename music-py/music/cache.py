@@ -52,7 +52,7 @@ from typing import Any, Literal, TypeVar
 import tomli_w
 import uuid6
 
-from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate, read_audio_file_state
+from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate, MusicDateRange, read_audio_file_state
 from music.common import (
     VERSION,
     Artist,
@@ -218,7 +218,7 @@ class Release:
     releasetype: str
     releasedate: MusicDate | None
     originaldate: MusicDate | None
-    compositiondate: MusicDate | None
+    compositiondate: MusicDate | MusicDateRange | None
     edition: str | None
     catalognumber: str | None
     media: str | None
@@ -249,7 +249,7 @@ def cached_release_from_view(c: Config, row: dict[str, Any], aliases: bool = Tru
         releasetype=row["releasetype"],
         releasedate=MusicDate.parse(row["releasedate"]),
         originaldate=MusicDate.parse(row["originaldate"]),
-        compositiondate=MusicDate.parse(row["compositiondate"]),
+        compositiondate=MusicDateRange.parse(row["compositiondate"]),
         catalognumber=row["catalognumber"],
         media=row["media"],
         edition=row["edition"],

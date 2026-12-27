@@ -120,7 +120,16 @@ artists = [
 
 The date fields (`releasedate`, `originaldate`, and `compositiondate`) are strings formatted as
 either `YYYY` or `YYYY-MM-DD`. An empty string means that the date is not set; likewise for `edition`
-and `catalognumber`. `rating` is an integer between 1 and 100, and `-1` means that the release is
+and `catalognumber`.
+
+`compositiondate` can also be a range, for a work that was composed over several years. A range
+between two years is formatted as `YYYY-YYYY` (e.g. `1804-1808`). If either end is a full date, the
+two dates are separated by a slash (e.g. `1804-03-01/1808`). In the rules engine, the range is
+matched and edited as that string: `compositiondate:^1804` matches a release composed in
+`1804-1808`. The slash is the delimiter of an action, so it is doubled in an action:
+`compositiondate/replace:1804-03-01//1808`. `releasedate` and `originaldate` do not accept a range.
+
+`rating` is an integer between 1 and 100, and `-1` means that the release is
 unrated. See [Managing Releases](./RELEASES.md) for more on ratings.
 
 ## Resuming a Failed Edit

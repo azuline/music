@@ -17,7 +17,7 @@ from typing import Literal
 import tomli_w
 from send2trash import send2trash
 
-from music.audiotags import AudioTags, MusicDate, read_embedded_arts, remove_embedded_arts
+from music.audiotags import AudioTags, MusicDate, MusicDateRange, read_embedded_arts, remove_embedded_arts
 from music.cache import (
     STORED_DATA_FILE_REGEX,
     Release,
@@ -365,7 +365,7 @@ class MetadataRelease:
     releasetype: str
     releasedate: MusicDate | None
     originaldate: MusicDate | None
-    compositiondate: MusicDate | None
+    compositiondate: MusicDate | MusicDateRange | None
     artists: list[MetadataArtist]
     edition: str | None
     catalognumber: str | None
@@ -437,7 +437,7 @@ class MetadataRelease:
             releasetype=d["releasetype"],
             originaldate=MusicDate.parse(d["originaldate"]),
             releasedate=MusicDate.parse(d["releasedate"]),
-            compositiondate=MusicDate.parse(d["compositiondate"]),
+            compositiondate=MusicDateRange.parse(d["compositiondate"]),
             genres=d["genres"],
             secondary_genres=d["secondary_genres"],
             descriptors=d["descriptors"],

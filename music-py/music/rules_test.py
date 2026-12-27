@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from conftest import TEST_TAGGER
-from music.audiotags import AudioTags, MusicDate
+from music.audiotags import AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     get_release,
     list_releases,
@@ -1039,3 +1039,69 @@ def test_run_stored_rules_boolean_expression(config: Config, source_dir: Path) -
         for t in ["01.m4a", "02.m4a"]
     ]
     assert titles == ["first", "second", "Track 1", "second", "first", "second"]
+
+
+def test_rules_compositiondate_range(config: Config, source_dir: Path) -> None:
+    def compositiondates(release: str) -> list[MusicDate | MusicDateRange | None]:
+        return [AudioTags.from_file(source_dir / release / f).compositiondate for f in ["01.m4a", "02.m4a"]]
+
+    def run(matcher: str, actions: list[str]) -> None:
+        execute_metadata_rule(config, Rule.parse(matcher, actions), confirm_yes=False)
+
+    def matched_releases(matcher: str) -> list[str]:
+        results = fast_search_for_matching_releases(config, Matcher.parse(matcher))
+        releases = filter_release_false_positives_using_read_cache(
+            config, Matcher.parse(matcher), [r for r in list_releases(config) if r.id in {x.id for x in results}]
+        )
+        return sorted(r.source_path.name for r in releases)
+
+    span = MusicDateRange(MusicDate(1804), MusicDate(1808))
+
+    # A replace action writes a range to every track of the matched release, and to no other release.
+    run("releasetitle:Blackpink", ["compositiondate/replace:1804-1808"])
+    assert compositiondates("Test Release 1") == [span, span]
+    assert compositiondates("Test Release 2") == [None, None]
+    release = next(r for r in list_releases(config) if r.source_path.name == "Test Release 1")
+    assert release.compositiondate == span
+
+    # A matcher sees the range in its string format, so both years and the whole range match.
+    assert matched_releases("compositiondate:1804") == ["Test Release 1"]
+    assert matched_releases("compositiondate:1808") == ["Test Release 1"]
+    assert matched_releases("compositiondate:^1804") == ["Test Release 1"]
+    assert matched_releases("compositiondate:1808$") == ["Test Release 1"]
+    assert matched_releases("compositiondate:^1804-1808$") == ["Test Release 1"]
+    assert matched_releases("compositiondate:^1808") == []
+    assert matched_releases("compositiondate:^1804$") == []
+    assert matched_releases("compositiondate:1806") == []
+
+    # Replacing the range with the same range, in any accepted format, is a no-op.
+    assert _noop_filter(config, source_dir, "compositiondate:1804", ["compositiondate/replace:1804-1808"]) == []
+    assert _noop_filter(config, source_dir, "compositiondate:1804", ["compositiondate/replace:1804/1808"]) == []
+    assert _noop_filter(config, source_dir, "compositiondate:1804", ["compositiondate/replace:1804-1809"]) == [
+        "Test Release 1/01.m4a",
+        "Test Release 1/02.m4a",
+    ]
+
+    # A sed action edits the string format of the range.
+    run("compositiondate:^1804-1808$", ["compositiondate/sed:1808$:1810"])
+    assert compositiondates("Test Release 1") == [MusicDateRange(MusicDate(1804), MusicDate(1810))] * 2
+    # Full dates are separated by a slash, which is the action delimiter and so is doubled.
+    run("compositiondate:^1804-1810$", ["compositiondate/replace:1804-03-01//1810-12-22"])
+    assert compositiondates("Test Release 1") == [MusicDateRange(MusicDate(1804, 3, 1), MusicDate(1810, 12, 22))] * 2
+    assert matched_releases("compositiondate:^1804-03-01//1810-12-22$") == ["Test Release 1"]
+    # A sed action can collapse the range into a single date.
+    run("compositiondate:^1804-03-01", ["compositiondate/sed://.*$:"])
+    assert compositiondates("Test Release 1") == [MusicDate(1804, 3, 1)] * 2
+
+    # The other dates do not accept a range.
+    run("releasetitle:Blackpink", ["originaldate/replace:1804-1808", "compositiondate/replace:1804-1808"])
+    assert compositiondates("Test Release 1") == [span, span]
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").originaldate is None
+    run("releasetitle:Blackpink", ["originaldate/replace:1804-03-01//1808", "releasedate/replace:1804-03-01//1808"])
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").originaldate is None
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").releasedate is None
+
+    # A delete action clears the range.
+    run("compositiondate:^1804-1808$", ["compositiondate/delete"])
+    assert compositiondates("Test Release 1") == [None, None]
+    assert matched_releases("compositiondate:1804") == []
