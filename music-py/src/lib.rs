@@ -25,7 +25,11 @@ mod _rust {
     use super::*;
 
     #[pymodule_export]
-    use crate::audiotags::{MusicDate, MusicDateRange, UnsupportedFiletypeError, UnsupportedTagValueTypeError};
+    use crate::audiotags::{
+        MusicDate, MusicDateRange, UnsupportedFiletypeError, UnsupportedTagValueTypeError, audio_tags_flush,
+        audio_tags_from_file, format_artist_string, parse_artist_string, read_audio_file_state, read_embedded_arts,
+        remove_embedded_arts,
+    };
     #[pymodule_export]
     use crate::collages::{
         CollageAlreadyExistsError, CollageDoesNotExistError, CollageModifiedDuringEditError, DescriptionMismatchError,

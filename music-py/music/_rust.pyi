@@ -9,7 +9,9 @@ pickles and prints as that class.
 from pathlib import Path
 from typing import Any, Final, Self, final
 
+from music.audiotags import AudioFileState, AudioTags
 from music.cache import Release, Track
+from music.common import ArtistMapping
 from music.config import Config
 from music.templates import PathContext, PathTemplateConfig, PathTemplateTriad
 
@@ -52,13 +54,20 @@ __all__ = [
     "UnsupportedFiletypeError",
     "UnsupportedTagValueTypeError",
     "VERSION",
+    "audio_tags_flush",
+    "audio_tags_from_file",
     "config_parse",
     "evaluate_release_template",
     "evaluate_track_template",
+    "format_artist_string",
     "get_sample_music",
     "normalize_unicode",
+    "parse_artist_string",
     "path_template_config_parse",
     "path_template_triad_parse",
+    "read_audio_file_state",
+    "read_embedded_arts",
+    "remove_embedded_arts",
 ]
 
 VERSION: Final[str]
@@ -120,6 +129,22 @@ class MusicDateRange:
     def __reduce__(self) -> tuple[type[MusicDateRange], tuple[MusicDate, MusicDate]]: ...
     def __copy__(self) -> Self: ...
     def __deepcopy__(self, _memo: Any) -> Self: ...
+
+def audio_tags_from_file(cls: type[AudioTags], p: Path) -> AudioTags: ...
+def audio_tags_flush(tags: AudioTags, c: Config, *, validate: bool = True) -> None: ...
+def read_audio_file_state(c: Config, p: Path) -> AudioFileState: ...
+def read_embedded_arts(p: Path) -> list[bytes]: ...
+def remove_embedded_arts(p: Path, arts: list[bytes]) -> bool: ...
+def parse_artist_string(
+    main: str | None,
+    *,
+    remixer: str | None = None,
+    composer: str | None = None,
+    conductor: str | None = None,
+    producer: str | None = None,
+    dj: str | None = None,
+) -> ArtistMapping: ...
+def format_artist_string(mapping: ArtistMapping) -> str: ...
 
 # music.config
 

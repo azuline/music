@@ -27,6 +27,7 @@ from music.common import (
     flatten,
     normalize_unicode,
     ported,
+    ported_as,
     uniq,
 )
 from music.genre_hierarchy import TRANSITIVE_PARENT_GENRES
@@ -215,6 +216,7 @@ class AudioTags:
     path: Path
 
     @classmethod
+    @ported_as("audio_tags_from_file")
     def from_file(cls, p: Path) -> AudioTags:
         """Read the tags of an audio file on disk."""
         return cls._from_mutagen(_open_audio_file(p), p)  # type: ignore[no-untyped-call]
@@ -385,6 +387,7 @@ class AudioTags:
             )
         raise UnsupportedFiletypeError(f"{p} is not a supported audio file")
 
+    @ported_as("audio_tags_flush")
     @no_type_check
     def flush(self, c: Config, *, validate: bool = True) -> None:
         """
@@ -632,6 +635,7 @@ class AudioFileState:
     has_embedded_art: bool
 
 
+@ported
 def read_audio_file_state(c: Config, p: Path) -> AudioFileState:
     """Read an audio file's tags and whether a reflush has anything to do on the file."""
     m = _open_audio_file(p)  # type: ignore[no-untyped-call]
@@ -732,6 +736,7 @@ def _with_previous_total(number: str | None, previous: str | None) -> str | None
 _FRONT_COVER_PICTURE_TYPE = 3
 
 
+@ported
 def read_embedded_arts(p: Path) -> list[bytes]:
     """
     Read the images embedded in an audio file. The front cover is returned first if the file marks
@@ -765,6 +770,7 @@ def _embedded_arts(m: Any, p: Path) -> list[bytes]:
     return [pic.data for pic in sorted(pictures, key=lambda pic: pic.type != _FRONT_COVER_PICTURE_TYPE)]
 
 
+@ported
 @no_type_check
 def remove_embedded_arts(p: Path, arts: list[bytes]) -> bool:
     """
@@ -914,6 +920,7 @@ def _parse_int(x: str | None) -> int | None:
 TAG_SPLITTER_REGEX = re.compile(r" \\\\ | / |; ?| vs\. ")
 
 
+@ported
 def parse_artist_string(
     main: str | None,
     *,
@@ -972,6 +979,7 @@ def parse_artist_string(
     return rval
 
 
+@ported
 def format_artist_string(mapping: ArtistMapping) -> str:
     def format_role(xs: list[Artist]) -> str:
         return ";".join([x.name for x in xs if not x.alias])
