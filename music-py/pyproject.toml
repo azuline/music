@@ -1,0 +1,24 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "music"
+# The version comes from Cargo.toml.
+dynamic = ["version"]
+requires-python = ">= 3.12"
+authors = [{ name = "blissful", email = "blissful@sunsetglow.net" }]
+license = "Apache-2.0"
+dependencies = [
+  "appdirs",
+  "click",
+  "jinja2",
+  "llfuse",
+  "mutagen",
+  "send2trash",
+  "tomli-w",
+  "uuid6",
+]
+
+[tool.maturin]
+module-name = "music._rust"

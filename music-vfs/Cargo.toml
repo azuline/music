@@ -1,0 +1,14 @@
+[package]
+name = "music-vfs"
+description = "The virtual filesystem frontend."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+music-core.workspace = true
+
+[lints]
+workspace = true

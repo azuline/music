@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["music-core", "music-py", "music-cli", "music-vfs", "music-watch"]
+
+[workspace.package]
+# Kept equal to music-py/music/.version by scripts/bump_version.sh.
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["blissful <blissful@sunsetglow.net>"]
+publish = false
+
+[workspace.dependencies]
+music-core = { path = "music-core" }
+pyo3 = "0.30"
+unicode-normalization = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }

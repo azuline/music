@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from music.cache import CACHE_SCHEMA_PATH, process_string_for_fts, update_cache
-from music.common import VERSION, initialize_logging
+from music.common import IMPLEMENTATION, VERSION, initialize_logging
 from music.config import Config, VirtualFSConfig, VirtualViewConfig
 from music.templates import PathTemplateConfig
 
@@ -26,6 +26,10 @@ TEST_RELEASE_3 = TESTDATA / "Test Release 3"
 TEST_COLLAGE_1 = TESTDATA / "Collage 1"
 TEST_PLAYLIST_1 = TESTDATA / "Playlist 1"
 TEST_TAGGER = TESTDATA / "Tagger"
+
+
+def pytest_report_header() -> str:
+    return f"music implementation: {IMPLEMENTATION} (set by MUSIC_IMPL)"
 
 
 @pytest.fixture(autouse=True)

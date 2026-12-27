@@ -9,11 +9,30 @@ All tooling runs inside the Nix dev shell.
 
 ```bash
 nix develop --command make check      # typecheck + test + lintcheck; run before pushing
-nix develop --command make lint       # autoformat: ruff format, ruff check --fix, prettier
+nix develop --command make lint       # autoformat: cargo fmt, clippy --fix, ruff, prettier
+nix develop --command make build      # build the Rust extension module into music-py/music/_rust.so
 nix develop --command make snapshot   # regenerate syrupy snapshots after an intended output change
 ```
 
 The virtual filesystem tests mount a real FUSE filesystem and need `/dev/fuse`.
+
+`make test` runs the Rust tests and then the Python suite twice: once on the Rust implementation of
+the ported functions and once with `MUSIC_IMPL=python`. `make typecheck` and `make test` run
+`make build` first.
+
+## Rust port
+
+The library is being ported to Rust one function at a time; see "Language Choice" in
+`docs/ARCHITECTURE.md`.
+
+- `music-core/src/<module>.rs` is the port of `music-py/music/<module>.py`. Keep the Python module
+  layout, names, and docstrings, and diverge only where Rust idiom calls for it.
+- `music-py/src/<module>.rs` binds it into the `music._rust` extension module. Declare each binding
+  in `music-py/music/_rust.pyi`; `make typecheck` fails if the stub and the module disagree.
+- To switch a function over, decorate its Python implementation with `@ported`. The Python
+  implementation stays until the whole library is ported.
+- The exhaustive tests stay in the Python `*_test.py` files, since they run against both
+  implementations. Rust unit tests cover what Python cannot observe.
 
 ## Architecture rules
 

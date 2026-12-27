@@ -12,9 +12,9 @@ import os.path
 import re
 import sys
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import appdirs
 
@@ -27,6 +27,40 @@ with (Path(__file__).parent / ".version").open("r") as fp:
 
 class MusicError(Exception):
     pass
+
+
+def _read_implementation() -> Literal["rust", "python"]:
+    implementation = os.environ.get("MUSIC_IMPL", "rust")
+    if implementation == "rust":
+        return "rust"
+    if implementation == "python":
+        return "python"
+    raise MusicError(f'Invalid MUSIC_IMPL environment variable {implementation!r}: must be "rust" or "python"')
+
+
+# The library is being ported to Rust one function at a time. This is the implementation that the
+# ported functions run: the Rust one by default, or the Python one that it replaces if the MUSIC_IMPL
+# environment variable is "python". The test suite runs once on each, which holds the two to the same
+# behavior. Functions that are not ported yet run in Python regardless.
+IMPLEMENTATION: Literal["rust", "python"] = _read_implementation()
+
+
+def ported[F: Callable[..., Any]](fn: F) -> F:
+    """
+    Mark a function as ported to Rust: replace it with the function of the same name in the
+    `music._rust` extension module, unless the Python implementation is selected. The extension
+    module is built from the music-py crate, whose `music/_rust.pyi` declares its types.
+    """
+    if IMPLEMENTATION == "python":
+        return fn
+    try:
+        from music import _rust
+    except ImportError as e:
+        raise ImportError(
+            "The Rust extension module music._rust is not built: run `make build`, "
+            "or set MUSIC_IMPL=python to run the Python implementation"
+        ) from e
+    return cast(F, getattr(_rust, fn.__name__))
 
 
 class MusicExpectedError(MusicError):
@@ -106,6 +140,7 @@ def uniq[T](xs: list[T]) -> list[T]:
     return rv
 
 
+@ported
 def normalize_unicode(x: str) -> str:
     """
     Normalize to NFC. Unicode can encode the same text in multiple ways: "é" is one codepoint in NFC

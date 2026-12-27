@@ -1,0 +1,20 @@
+[package]
+name = "music-cli"
+description = "The `music` command line interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "music"
+path = "src/main.rs"
+
+[dependencies]
+music-core.workspace = true
+music-vfs = { path = "../music-vfs" }
+music-watch = { path = "../music-watch" }
+
+[lints]
+workspace = true

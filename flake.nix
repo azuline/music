@@ -77,6 +77,10 @@
                 pkgs.ruff
                 pkgs.nodePackages.prettier
                 python-with-deps
+                pkgs.cargo
+                pkgs.rustc
+                pkgs.clippy
+                pkgs.rustfmt
               ];
             })
           ];
