@@ -141,6 +141,18 @@ def _set_vorbis(comments: list[tuple[str, str | None]], *, keep_case: bool = Fal
         if m.tags is None:
             m.add_tags()
         for key in {k.lower() for k, _ in comments}:
+@no_type_check
+def _implicit_mp4_text(p: Path) -> None:
+    _set_mp4({"\xa9nam": ["Implicit Title"], "\xa9alb": ["Implicit Album"]})(p)
+    # Mutagen marks the text that it writes as UTF-8. Other taggers leave the type of a value out.
+    data = p.read_bytes()
+    for text in [b"Implicit Title", b"Implicit Album"]:
+        typed = b"data" + bytes([0, 0, 0, 1, 0, 0, 0, 0]) + text
+        assert data.count(typed) == 1
+        data = data.replace(typed, b"data" + bytes(8) + text)
+    p.write_bytes(data)
+
+
             if key in m.tags:
                 del m.tags[key]
         for key, value in comments:
@@ -398,6 +410,7 @@ ALL_CASES = [(filename, "as is") for filename in ALL_FILES] + [
 
 
 def _case_path(directory: Path, filename: str, case: str) -> Path:
+        "implicit text": _implicit_mp4_text,
     return directory / f"{case.replace(' ', '-')}.{filename}"
 
 

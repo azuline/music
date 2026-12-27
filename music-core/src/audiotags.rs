@@ -1480,6 +1480,21 @@ enum Mp4SnapshotValue {
     Other(String),
 }
 
+/// The text of a value that does not say what its type is. Mutagen reads such a value of a standard
+/// text tag as text.
+fn mp4_implicit_text(ident: &AtomIdent<'_>, data: &AtomData) -> Option<String> {
+    match (ident, data) {
+        (
+            AtomIdent::Fourcc([0xa9, ..] | [b'a', b'A', b'R', b'T']),
+            AtomData::Unknown {
+                code: DataType::Reserved,
+                data,
+            },
+        ) => String::from_utf8(data.clone()).ok(),
+        _ => None,
+    }
+}
+
 fn mp4_get_tag(t: Option<&Ilst>, keys: &[&AtomIdent<'_>], split: bool, first: bool) -> Option<String> {
     let t = t?;
     // The first tag that exists and is text is the one that is read, even if it stores nothing.
@@ -1491,7 +1506,7 @@ fn mp4_get_tag(t: Option<&Ilst>, keys: &[&AtomIdent<'_>], split: bool, first: bo
                 AtomData::Unknown { data, .. } if matches!(key, AtomIdent::Freeform { .. }) => {
                     String::from_utf8(data.clone()).ok()
                 }
-                _ => None,
+                data => mp4_implicit_text(key, data),
             })
             .collect::<Option<Vec<String>>>()
     })?;
@@ -1539,13 +1554,20 @@ fn mp4_snapshot(t: &Ilst) -> TagSnapshot {
                         unset &= is_unset_tag_value(data, is_date_tag);
                         Mp4SnapshotValue::Bytes(data.clone())
                     }
-                    data => {
-                        unset = false;
-                        match mp4_pair(data) {
-                            Some((number, total)) if pair => Mp4SnapshotValue::Pair(number, total),
-                            _ => Mp4SnapshotValue::Other(format!("{data:?}")),
+                    data => match (mp4_implicit_text(ident, data), mp4_pair(data)) {
+                        (Some(x), _) => {
+                            unset &= is_unset_tag_value(x.as_bytes(), is_date_tag);
+                            Mp4SnapshotValue::Text(x)
                         }
-                    }
+                        (None, Some((number, total))) if pair => {
+                            unset = false;
+                            Mp4SnapshotValue::Pair(number, total)
+                        }
+                        _ => {
+                            unset = false;
+                            Mp4SnapshotValue::Other(format!("{data:?}"))
+                        }
+                    },
                 })
                 .collect();
             (!unset).then(|| (format!("{ident:?}"), values))
