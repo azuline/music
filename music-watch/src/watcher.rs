@@ -134,7 +134,13 @@ fn handle_event(c: &Config, e: &WatchdogEvent) -> Result<(), CacheError> {
         WatchdogEvent::Release(EventType::Created | EventType::Modified, release) => {
             update_cache_for_releases(c, Some(std::slice::from_ref(release)), false, false)
         }
-        WatchdogEvent::Release(EventType::Deleted, _) => update_cache_evict_nonexistent_releases(c),
+        // A deleted file leaves its release behind, which no longer has that track.
+        WatchdogEvent::Release(EventType::Deleted, release) => {
+            if release.is_dir() {
+                update_cache_for_releases(c, Some(std::slice::from_ref(release)), false, false)?;
+            }
+            update_cache_evict_nonexistent_releases(c)
+        }
         WatchdogEvent::Release(EventType::Moved, release) => {
             update_cache_for_releases(c, Some(std::slice::from_ref(release)), false, false)?;
             update_cache_evict_nonexistent_releases(c)
