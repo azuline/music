@@ -18,12 +18,15 @@ import subprocess
 import sys
 import time
 import tomllib
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from music.audiotags import AudioTags
 from music.common import IMPLEMENTATION
+from music.config import Config
 
 from conftest import (
     TEST_COLLAGE_1,
@@ -384,6 +387,88 @@ def test_fs_mount_unmount(config_path: Path, isolated_dir: Path) -> None:
     while list(mount_dir.iterdir()):
         assert time.time() - start < 10, "timed out waiting for vfs to unmount"
         time.sleep(0.05)
+
+
+def test_fs_mount_operations(music: Music, config_path: Path, isolated_dir: Path) -> None:
+    from music_vfs.virtualfs_test import _macfuse_available
+
+    if sys.platform == "darwin" and not _macfuse_available():
+        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
+
+    mount_dir = isolated_dir / "mount"
+    source_dir = isolated_dir / "source"
+    config_path.write_text(
+        config_path.read_text()
+        + """
+vfs.artists_pinned = ["BLACKPINK"]
+vfs.pinned_prefix = "+ "
+"""
+    )
+    music("fs", "mount", capture_output=False)
+    try:
+        for _ in retry_for_sec(10):
+            if release_dirs := sorted((mount_dir / "1. Releases").glob("*I Love NewJeans*")):
+                break
+        else:
+            raise AssertionError("timed out waiting for vfs to mount and cache to update")
+        release_dir = release_dirs[0]
+
+        # The mount belongs to the user that mounted it, who can read the files of the library in it.
+        assert mount_dir.stat().st_uid == os.getuid()
+        track = sorted(release_dir.glob("*.m4a"))[0]
+        source_track = Path(_json(music("tracks", "print", str(track)))["source_path"])
+        assert track.read_bytes() == source_track.read_bytes()
+
+        # Pinned artists are listed under the configured prefix.
+        assert (mount_dir / "2. Artists" / "+ BLACKPINK").is_dir()
+        assert not (mount_dir / "2. Artists" / "BLACKPINK").exists()
+
+        # Create a collage with a decomposed name, as Finder does. The collage has the composed name,
+        # and both names find it.
+        nfc, nfd = unicodedata.normalize("NFC", "Olé"), unicodedata.normalize("NFD", "Olé")
+        assert nfc != nfd
+        (mount_dir / "7. Collages" / nfd).mkdir()
+        assert (source_dir / "!collages" / f"{nfc}.toml").is_file()
+        assert (mount_dir / "7. Collages" / nfd).is_dir()
+        assert (mount_dir / "7. Collages" / nfc).is_dir()
+        # Add the release to the collage, rename the collage, and remove the release from it.
+        subprocess.run(["cp", "-rp", str(release_dir), str(mount_dir / "7. Collages" / nfd / "anything")], check=True)
+        assert [r["releasetitle"] for r in _json(music("collages", "print", nfc))["releases"]] == ["I Love NewJeans"]
+        (mount_dir / "7. Collages" / nfd).rename(mount_dir / "7. Collages" / "Hype")
+        assert not (source_dir / "!collages" / f"{nfc}.toml").exists()
+        (collage_release_dir,) = (mount_dir / "7. Collages" / "Hype").glob("1. *I Love NewJeans*")
+        collage_release_dir.rmdir()
+        assert _json(music("collages", "print", "Hype"))["releases"] == []
+        (mount_dir / "7. Collages" / "Hype").rmdir()
+        assert not (source_dir / "!collages" / "Hype.toml").exists()
+
+        # Write new tags to a track through the mount. They are applied once the file is closed.
+        edited = isolated_dir / "edited.m4a"
+        shutil.copyfile(source_track, edited)
+        tags = AudioTags.from_file(edited)
+        tags.tracktitle = "Through The Mount"
+        tags.flush(Config.parse(config_path), validate=False)
+        with track.open("wb") as fp:
+            fp.write(edited.read_bytes())
+        assert AudioTags.from_file(source_track).tracktitle == "Through The Mount"
+        for _ in retry_for_sec(10):
+            if sorted(release_dir.glob("*Through The Mount.m4a")):
+                break
+        else:
+            raise AssertionError("timed out waiting for the vfs to show the written tags")
+
+        # Delete the release.
+        release = _json(music("releases", "print", str(source_track.parent)))
+        release_dir.rmdir()
+        assert not source_track.parent.exists()
+        assert release["id"] not in [r["id"] for r in _json(music("releases", "print-all"))]
+    finally:
+        music("fs", "unmount")
+    for _ in retry_for_sec(10):
+        if not list(mount_dir.iterdir()):
+            break
+    else:
+        raise AssertionError("timed out waiting for vfs to unmount")
 
 
 def test_fs_reload(config_path: Path, isolated_dir: Path) -> None:
