@@ -1,10 +1,9 @@
 //! Bindings for `music_core::config`.
 
-use std::cell::RefCell;
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
-use music_core::config::{self, ConfigError, RuleSyntax, StoredRule};
+use music_core::config::{self, ConfigError};
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -12,6 +11,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyTuple, PyType};
 
 use crate::common::{MusicExpectedError, set_python_module};
+use crate::rule_parser::{matcher_expression_to_py, rule_to_py};
 use crate::templates::{path_template_config_to_py, path_template_triad_to_py};
 
 create_exception!(_rust, ConfigNotFoundError, MusicExpectedError);
@@ -58,61 +58,6 @@ fn config_error(py: Python<'_>, e: ConfigError) -> PyErr {
     }
 }
 
-/// The rule parser is not ported yet, so the syntax of the rules in a configuration is checked by
-/// parsing them in Python.
-struct PythonRuleSyntax<'py> {
-    rule_parser: Bound<'py, PyModule>,
-    /// An exception other than a syntax error, which is raised once the configuration is parsed.
-    unexpected_error: RefCell<Option<PyErr>>,
-}
-
-impl<'py> PythonRuleSyntax<'py> {
-    fn new(py: Python<'py>) -> PyResult<Self> {
-        Ok(Self {
-            rule_parser: py.import("music.rule_parser")?,
-            unexpected_error: RefCell::new(None),
-        })
-    }
-
-    fn parse_matcher(&self, matcher: &str) -> PyResult<Bound<'py, PyAny>> {
-        self.rule_parser.getattr("Matcher")?.call_method1("parse", (matcher,))
-    }
-
-    fn parse_rule(&self, rule: &StoredRule) -> PyResult<Bound<'py, PyAny>> {
-        self.rule_parser
-            .getattr("Rule")?
-            .call_method1("parse", (&rule.matcher, &rule.actions, &rule.ignore))
-    }
-
-    /// The message of a syntax error. Any other exception is kept for later, and reported as a
-    /// syntax error in the meantime to stop the parsing.
-    fn check(&self, result: PyResult<Bound<'py, PyAny>>) -> Result<(), String> {
-        let Err(e) = result else {
-            return Ok(());
-        };
-        let py = self.rule_parser.py();
-        let is_syntax_error = self
-            .rule_parser
-            .getattr("RuleSyntaxError")
-            .is_ok_and(|class| e.matches(py, class).unwrap_or(false));
-        let message = e.value(py).to_string();
-        if !is_syntax_error {
-            self.unexpected_error.replace(Some(e));
-        }
-        Err(message)
-    }
-}
-
-impl RuleSyntax for PythonRuleSyntax<'_> {
-    fn check_matcher(&self, matcher: &str) -> Result<(), String> {
-        self.check(self.parse_matcher(matcher))
-    }
-
-    fn check_rule(&self, rule: &StoredRule) -> Result<(), String> {
-        self.check(self.parse_rule(rule))
-    }
-}
-
 fn aliases_to_py<'py>(py: Python<'py>, aliases: &IndexMap<String, Vec<String>>) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     for (name, names) in aliases {
@@ -121,13 +66,13 @@ fn aliases_to_py<'py>(py: Python<'py>, aliases: &IndexMap<String, Vec<String>>) 
     Ok(dict)
 }
 
-// The dataclasses of `music.config` are not ported yet, because they hold the rules of the rule
-// parser, which is not ported yet. The configuration that `music_core` parses is converted to them.
+// The configuration stays Python dataclasses, which the configuration that `music_core` parses is
+// converted to.
 
 fn virtual_view_config_to_py<'py>(
     module: &Bound<'py, PyModule>,
     view: &config::VirtualViewConfig,
-    rule_syntax: &PythonRuleSyntax<'py>,
+    rule_parser: &Bound<'py, PyModule>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = module.py();
     let kwargs = PyDict::new(py);
@@ -137,7 +82,7 @@ fn virtual_view_config_to_py<'py>(
         "matcher",
         view.matcher
             .as_ref()
-            .map(|matcher| rule_syntax.parse_matcher(matcher))
+            .map(|matcher| matcher_expression_to_py(rule_parser, matcher))
             .transpose()?,
     )?;
     kwargs.set_item("path_templates", path_template_triad_to_py(py, &view.path_templates)?)?;
@@ -147,12 +92,12 @@ fn virtual_view_config_to_py<'py>(
 fn virtual_fs_config_to_py<'py>(
     module: &Bound<'py, PyModule>,
     vfs: &config::VirtualFSConfig,
-    rule_syntax: &PythonRuleSyntax<'py>,
+    rule_parser: &Bound<'py, PyModule>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let views = vfs
         .views
         .iter()
-        .map(|view| virtual_view_config_to_py(module, view, rule_syntax))
+        .map(|view| virtual_view_config_to_py(module, view, rule_parser))
         .collect::<PyResult<Vec<_>>>()?;
     let kwargs = PyDict::new(module.py());
     kwargs.set_item("mount_dir", &vfs.mount_dir)?;
@@ -185,17 +130,14 @@ fn virtual_fs_config_to_py<'py>(
     module.getattr("VirtualFSConfig")?.call((), Some(&kwargs))
 }
 
-fn config_to_py<'py>(
-    class: &Bound<'py, PyType>,
-    c: &config::Config,
-    rule_syntax: &PythonRuleSyntax<'py>,
-) -> PyResult<Bound<'py, PyAny>> {
+fn config_to_py<'py>(class: &Bound<'py, PyType>, c: &config::Config) -> PyResult<Bound<'py, PyAny>> {
     let py = class.py();
     let module = py.import("music.config")?;
+    let rule_parser = py.import("music.rule_parser")?;
     let stored_metadata_rules = c
         .stored_metadata_rules
         .iter()
-        .map(|rule| rule_syntax.parse_rule(rule))
+        .map(|rule| rule_to_py(&rule_parser, rule))
         .collect::<PyResult<Vec<_>>>()?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("music_source_dir", &c.music_source_dir)?;
@@ -220,7 +162,7 @@ fn config_to_py<'py>(
     )?;
     kwargs.set_item("path_templates", path_template_config_to_py(py, &c.path_templates)?)?;
     kwargs.set_item("stored_metadata_rules", stored_metadata_rules)?;
-    kwargs.set_item("vfs", virtual_fs_config_to_py(&module, &c.vfs, rule_syntax)?)?;
+    kwargs.set_item("vfs", virtual_fs_config_to_py(&module, &c.vfs, &rule_parser)?)?;
     class.call((), Some(&kwargs))
 }
 
@@ -233,10 +175,6 @@ pub fn config_parse<'py>(
     config_path_override: Option<PathBuf>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let rule_syntax = PythonRuleSyntax::new(py)?;
-    let parsed = config::Config::parse(config_path_override.as_deref(), &rule_syntax);
-    if let Some(e) = rule_syntax.unexpected_error.take() {
-        return Err(e);
-    }
-    config_to_py(cls, &parsed.map_err(|e| config_error(py, e))?, &rule_syntax)
+    let parsed = config::Config::parse(config_path_override.as_deref());
+    config_to_py(cls, &parsed.map_err(|e| config_error(py, e))?)
 }

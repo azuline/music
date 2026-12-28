@@ -46,6 +46,7 @@ class PlaylistAlreadyExistsError(MusicExpectedError):
     pass
 
 
+@ported
 def create_playlist(c: Config, name: str) -> None:
     (c.music_source_dir / "!playlists").mkdir(parents=True, exist_ok=True)
     path = playlist_path(c, name)
@@ -57,6 +58,7 @@ def create_playlist(c: Config, name: str) -> None:
     update_cache_for_playlists(c, [name], force=True)
 
 
+@ported
 def delete_playlist(c: Config, name: str) -> None:
     path = playlist_path(c, name)
     with lock(c, playlist_lock_name(name)):
@@ -69,6 +71,7 @@ def delete_playlist(c: Config, name: str) -> None:
     update_cache_evict_nonexistent_playlists(c)
 
 
+@ported
 def rename_playlist(c: Config, old_name: str, new_name: str) -> None:
     logger.info(f"Renamed playlist {old_name} to {new_name}")
     old_path = playlist_path(c, old_name)
@@ -91,6 +94,7 @@ def rename_playlist(c: Config, old_name: str, new_name: str) -> None:
     update_cache_evict_nonexistent_playlists(c)
 
 
+@ported
 def remove_track_from_playlist(
     c: Config,
     playlist_name: str,
@@ -117,6 +121,7 @@ def remove_track_from_playlist(
     update_cache_for_playlists(c, [playlist_name], force=True)
 
 
+@ported
 def add_track_to_playlist(
     c: Config,
     playlist_name: str,
@@ -169,6 +174,7 @@ def _playlist_line_mapping(raw_tracks: list[dict[str, Any]]) -> tuple[list[str],
     return lines, uuid_mapping
 
 
+@ported
 def serialize_playlist(c: Config, playlist_name: str) -> str:
     """
     Serialize a playlist's track list into a newline-delimited string of track descriptions,
@@ -184,6 +190,7 @@ def serialize_playlist(c: Config, playlist_name: str) -> str:
     return "\n".join(lines)
 
 
+@ported
 def upsert_playlist(
     c: Config,
     playlist_name: str,
@@ -227,6 +234,7 @@ def upsert_playlist(
     update_cache_for_playlists(c, [playlist_name], force=True)
 
 
+@ported
 def set_playlist_cover_art(c: Config, playlist_name: str, new_cover_art_path: Path) -> None:
     """
     This function removes all potential cover arts for the playlist, and then copies the file
@@ -251,6 +259,7 @@ def set_playlist_cover_art(c: Config, playlist_name: str, new_cover_art_path: Pa
     update_cache_for_playlists(c, [playlist_name])
 
 
+@ported
 def delete_playlist_cover_art(c: Config, playlist_name: str) -> None:
     """This function removes all potential cover arts for the playlist."""
     path = playlist_path(c, playlist_name)
@@ -269,5 +278,6 @@ def delete_playlist_cover_art(c: Config, playlist_name: str) -> None:
     update_cache_for_playlists(c, [playlist_name])
 
 
+@ported
 def playlist_path(c: Config, name: str) -> Path:
     return find_normalized_path(c.music_source_dir / "!playlists" / f"{name}.toml")

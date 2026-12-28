@@ -17,7 +17,7 @@ from typing import Literal
 
 import click
 
-from music.common import MusicError, MusicExpectedError, normalize_unicode, ported, uniq
+from music.common import MusicError, MusicExpectedError, normalize_unicode, ported, ported_as, uniq
 
 logger = logging.getLogger(__name__)
 
@@ -364,6 +364,7 @@ class Pattern:
                 self.needle = self.needle[:-1]
         self.case_insensitive = case_insensitive
 
+    @ported_as("pattern_str")
     def __str__(self) -> str:
         r = escape(self.needle)
 
@@ -397,6 +398,7 @@ class Matcher:
         self.tags = uniq(_tags)
         self.pattern = pattern
 
+    @ported_as("matcher_expression_str")
     def __str__(self) -> str:
         r = stringify_tags(self.tags)
         r += ":"
@@ -407,6 +409,7 @@ class Matcher:
         return r
 
     @classmethod
+    @ported_as("matcher_parse")
     def parse(cls, raw: str, *, rule_name: str = "matcher") -> MatcherExpression:
         """
         Parse a matcher expression: one or more `tags:pattern` matchers, combined with the `and`,
@@ -424,6 +427,7 @@ class MatcherAnd:
 
     operands: list[MatcherExpression]
 
+    @ported_as("matcher_expression_str")
     def __str__(self) -> str:
         return " and ".join(f"({x})" if isinstance(x, MatcherAnd | MatcherOr) else str(x) for x in self.operands)
 
@@ -434,6 +438,7 @@ class MatcherOr:
 
     operands: list[MatcherExpression]
 
+    @ported_as("matcher_expression_str")
     def __str__(self) -> str:
         return " or ".join(f"({x})" if isinstance(x, MatcherOr) else str(x) for x in self.operands)
 
@@ -444,6 +449,7 @@ class MatcherNot:
 
     operand: MatcherExpression
 
+    @ported_as("matcher_expression_str")
     def __str__(self) -> str:
         return f"not ({self.operand})" if isinstance(self.operand, MatcherAnd | MatcherOr) else f"not {self.operand}"
 
@@ -463,6 +469,7 @@ def evaluate_matcher(matcher: MatcherExpression, test: Callable[[Matcher], bool]
     return not evaluate_matcher(matcher.operand, test)
 
 
+@ported
 def list_matchers(matcher: MatcherExpression, *, include_negated: bool = True) -> list[Matcher]:
     """
     List the `Matcher`s of a matcher expression. Unset `include_negated` to leave out the matchers
@@ -747,6 +754,7 @@ class Action:
         self.behavior = behavior
         self.pattern = pattern
 
+    @ported_as("action_str")
     def __str__(self) -> str:
         r = ""
         r += stringify_tags(self.tags)
@@ -785,6 +793,7 @@ class Action:
         return r
 
     @classmethod
+    @ported_as("action_parse")
     def parse(
         cls,
         raw: str,
@@ -1136,6 +1145,7 @@ class Rule:
     actions: list[Action]
     ignore: list[MatcherExpression]
 
+    @ported_as("rule_str")
     def __str__(self) -> str:
         rval: list[str] = []
         rval.append(f"matcher={shlex.quote(str(self.matcher))}")
@@ -1144,6 +1154,7 @@ class Rule:
         return " ".join(rval)
 
     @classmethod
+    @ported_as("rule_parse")
     def parse(
         cls,
         matcher: str,

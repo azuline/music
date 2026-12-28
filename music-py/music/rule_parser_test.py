@@ -715,17 +715,12 @@ Failed to parse action 1, invalid syntax:
         matcher=Matcher(tags=["genre"], pattern=Pattern("haha")),
     )
 
-    test_err(
-        "sed:invalid[",
-        """\
-Failed to parse action 1, invalid syntax:
-
-    sed:invalid[
-        ^
-        Failed to compile the sed pattern regex: invalid pattern: unterminated character set at position 7
-""",
-        matcher=Matcher(tags=["genre"], pattern=Pattern("haha")),
-    )
+    # The reason that a regex is invalid is worded by the regex engine, which the Rust and the Python
+    # implementations do not share.
+    with pytest.raises(RuleSyntaxError) as exc:
+        Action.parse("sed:invalid[", 1, Matcher(tags=["genre"], pattern=Pattern("haha")))
+    assert (exc.value.rule_name, exc.value.rule, exc.value.index) == ("action 1", "sed:invalid[", 4)
+    assert exc.value.feedback.startswith("Failed to compile the sed pattern regex: invalid pattern: ")
 
     test_err(
         "sed:hihi:byebye:",

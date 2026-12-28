@@ -218,6 +218,7 @@ def is_adjacent_file(f: Path, source_path: Path) -> bool:
     return not owner.exists() or owner.samefile(source_path)
 
 
+@ported
 def sanitize_dirname(
     c: "Config",
     name: str,
@@ -243,6 +244,7 @@ def sanitize_dirname(
     return normalize_unicode(name)
 
 
+@ported
 def sanitize_filename(
     c: "Config",
     name: str,

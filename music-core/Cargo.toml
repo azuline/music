@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+fancy-regex.workspace = true
+trash.workspace = true
 indexmap.workspace = true
 log.workspace = true
 lofty.workspace = true

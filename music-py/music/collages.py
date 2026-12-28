@@ -44,6 +44,7 @@ class CollageAlreadyExistsError(MusicExpectedError):
     pass
 
 
+@ported
 def create_collage(c: Config, name: str) -> None:
     (c.music_source_dir / "!collages").mkdir(parents=True, exist_ok=True)
     path = collage_path(c, name)
@@ -55,6 +56,7 @@ def create_collage(c: Config, name: str) -> None:
     update_cache_for_collages(c, [name], force=True)
 
 
+@ported
 def delete_collage(c: Config, name: str) -> None:
     path = collage_path(c, name)
     with lock(c, collage_lock_name(name)):
@@ -67,6 +69,7 @@ def delete_collage(c: Config, name: str) -> None:
     update_cache_evict_nonexistent_collages(c)
 
 
+@ported
 def rename_collage(c: Config, old_name: str, new_name: str) -> None:
     old_path = collage_path(c, old_name)
     new_path = collage_path(c, new_name)
@@ -89,6 +92,7 @@ def rename_collage(c: Config, old_name: str, new_name: str) -> None:
     update_cache_evict_nonexistent_collages(c)
 
 
+@ported
 def remove_release_from_collage(c: Config, collage_name: str, release_id: str) -> None:
     release_logtext = get_release_logtext(c, release_id)
     if not release_logtext:
@@ -112,6 +116,7 @@ def remove_release_from_collage(c: Config, collage_name: str, release_id: str) -
     update_cache_for_collages(c, [collage_name], force=True)
 
 
+@ported
 def add_release_to_collage(
     c: Config,
     collage_name: str,
@@ -142,6 +147,7 @@ def add_release_to_collage(
     update_cache_for_collages(c, [collage_name], force=True)
 
 
+@ported
 def serialize_collage(c: Config, collage_name: str) -> str:
     """
     Serialize a collage's release list into a newline-delimited string of release descriptions,
@@ -156,6 +162,7 @@ def serialize_collage(c: Config, collage_name: str) -> str:
     return "\n".join(r["description_meta"] for r in data.get("releases", []))
 
 
+@ported
 def upsert_collage(
     c: Config,
     collage_name: str,
@@ -201,5 +208,6 @@ def upsert_collage(
     update_cache_for_collages(c, [collage_name], force=True)
 
 
+@ported
 def collage_path(c: Config, name: str) -> Path:
     return find_normalized_path(c.music_source_dir / "!collages" / f"{name}.toml")

@@ -11,15 +11,16 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use music_core::cache::{self, CacheError, CaseVariantEntity, Release, ReleaseFilter, Track, TrackFilter};
 use music_core::config::{Config, VirtualFSConfig};
-use music_core::templates::{PathTemplate, PathTemplateConfig, PathTemplateTriad};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use crate::audiotags::{MusicDate, audio_tags_error, optional_date_or_range_from_py, optional_date_or_range_to_py};
 use crate::common::{artist_mapping_from_py, artist_mapping_to_py};
+use crate::rule_parser::rule_from_py;
+use crate::templates::path_template_config_from_py;
 
-fn cache_error(py: Python<'_>, e: CacheError) -> PyErr {
+pub fn cache_error(py: Python<'_>, e: CacheError) -> PyErr {
     match e {
         // What Python's sqlite3 module raises.
         CacheError::Sqlite(e) => match py
@@ -51,18 +52,11 @@ fn aliases_from_py(aliases: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Vec<
     Ok(map)
 }
 
-fn empty_triad() -> PathTemplateTriad {
-    PathTemplateTriad {
-        release: PathTemplate::new(""),
-        track: PathTemplate::new(""),
-        all_tracks: PathTemplate::new(""),
-    }
-}
-
-/// Convert the fields of a configuration that the cache reads. The path templates, the rules, and
-/// the virtual filesystem configuration are left empty: the cache does not read them, and the rules
-/// are those of the rule parser, which is not ported yet.
-fn config_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
+/// Convert a configuration, except for the stored metadata rules and the virtual filesystem
+/// configuration, which are left empty. The library does not read the latter, and the former are
+/// only read when they are executed (see `config_with_rules_from_py`): they are costly to convert,
+/// and this function is called on every read of the cache.
+pub fn config_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
     Ok(Config {
         music_source_dir: c.getattr("music_source_dir")?.extract()?,
         cache_dir: c.getattr("cache_dir")?.extract()?,
@@ -78,21 +72,7 @@ fn config_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
         artist_aliases_parents_map: aliases_from_py(&c.getattr("artist_aliases_parents_map")?)?,
         label_aliases_map: aliases_from_py(&c.getattr("label_aliases_map")?)?,
         label_aliases_parents_map: aliases_from_py(&c.getattr("label_aliases_parents_map")?)?,
-        path_templates: PathTemplateConfig {
-            source: empty_triad(),
-            releases: empty_triad(),
-            releases_favorite: empty_triad(),
-            releases_new: empty_triad(),
-            releases_added_on: empty_triad(),
-            releases_released_on: empty_triad(),
-            artists: empty_triad(),
-            genres: empty_triad(),
-            descriptors: empty_triad(),
-            labels: empty_triad(),
-            loose_tracks: empty_triad(),
-            collages: empty_triad(),
-            playlists: PathTemplate::new(""),
-        },
+        path_templates: path_template_config_from_py(&c.getattr("path_templates")?)?,
         stored_metadata_rules: vec![],
         vfs: VirtualFSConfig {
             mount_dir: PathBuf::new(),
@@ -115,6 +95,17 @@ fn config_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
             hide_labels_with_only_new_releases: false,
         },
     })
+}
+
+/// Convert a configuration, including the stored metadata rules.
+pub fn config_with_rules_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
+    let mut config = config_from_py(c)?;
+    config.stored_metadata_rules = c
+        .getattr("stored_metadata_rules")?
+        .try_iter()?
+        .map(|rule| rule_from_py(&rule?))
+        .collect::<PyResult<_>>()?;
+    Ok(config)
 }
 
 fn optional_date_from_py(date: &Bound<'_, PyAny>) -> PyResult<Option<music_core::audiotags::MusicDate>> {
@@ -237,12 +228,12 @@ fn playlist_to_py<'py>(py: Python<'py>, playlist: &cache::Playlist) -> PyResult<
         .call1((&playlist.name, &playlist.source_mtime, &playlist.cover_path))
 }
 
-fn releases_to_py<'py>(py: Python<'py>, releases: &[Release]) -> PyResult<Vec<Bound<'py, PyAny>>> {
+pub fn releases_to_py<'py>(py: Python<'py>, releases: &[Release]) -> PyResult<Vec<Bound<'py, PyAny>>> {
     releases.iter().map(|release| release_to_py(py, release)).collect()
 }
 
 /// Convert tracks. The tracks of one release share its Python object, as they share it in Rust.
-fn tracks_to_py<'py>(py: Python<'py>, tracks: &[Track]) -> PyResult<Vec<Bound<'py, PyAny>>> {
+pub fn tracks_to_py<'py>(py: Python<'py>, tracks: &[Track]) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let mut releases: HashMap<*const Release, Bound<'py, PyAny>> = HashMap::new();
     tracks
         .iter()

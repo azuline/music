@@ -85,6 +85,7 @@ class InvalidReplacementValueError(MusicExpectedError):
     pass
 
 
+@ported
 def execute_stored_metadata_rules(
     c: Config,
     *,
@@ -98,6 +99,7 @@ def execute_stored_metadata_rules(
         execute_metadata_rule(c, rule, dry_run=dry_run, confirm_yes=confirm_yes, preview=preview, confirm=confirm)
 
 
+@ported
 def execute_metadata_rule(
     c: Config,
     rule: Rule,
@@ -787,6 +789,7 @@ def value_to_str(value: TagValue) -> str:
     return ""
 
 
+@ported
 def matches_pattern(pattern: Pattern, value: TagValue) -> bool:
     value = value_to_str(value)
 

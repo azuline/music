@@ -34,6 +34,7 @@ class TrackDoesNotExistError(MusicExpectedError):
     pass
 
 
+@ported
 def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher]:
     """
     Expand an exact case insensitive matcher into one case sensitive matcher per capitalization. Exact
@@ -55,6 +56,7 @@ def expand_case_insensitive_matcher(c: Config, matcher: Matcher) -> list[Matcher
     return [Matcher(matcher.tags, Pattern(x, strict=True)) for x in list_case_variants(c, entity, pattern.needle)]
 
 
+@ported
 def find_tracks_matching_rule(
     c: Config,
     matcher: MatcherExpression,
@@ -119,6 +121,7 @@ def _find_track_ids_matching_expression(
     return {i for operand in matcher.operands for i in _find_track_ids_matching_expression(c, operand, track_ids)}
 
 
+@ported
 def run_actions_on_track(
     c: Config,
     track_id: str,

@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fancy-regex = "0.16"
 indexmap = "2"
 log = "0.4"
 lofty = "0.26"
@@ -24,6 +25,7 @@ regex = "1"
 # number of releases in a query is not capped by the limit on the number of parameters.
 rusqlite = { version = "0.44", features = ["bundled", "array", "functions"] }
 sha2 = "0.10"
+trash = "5"
 toml = { version = "1.2", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }

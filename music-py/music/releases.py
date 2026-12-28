@@ -102,6 +102,7 @@ class InvalidRatingValueError(MusicExpectedError):
     pass
 
 
+@ported
 def delete_release(c: Config, release_id: str) -> None:
     release = get_release(c, release_id)
     if not release:
@@ -121,6 +122,7 @@ def delete_release(c: Config, release_id: str) -> None:
     update_cache_for_playlists(c, None, force=True)
 
 
+@ported
 def toggle_release_new(c: Config, release_id: str) -> None:
     release = get_release(c, release_id)
     if not release:
@@ -146,6 +148,7 @@ def toggle_release_new(c: Config, release_id: str) -> None:
     logger.critical(f"Failed to find .rose.toml in {release.source_path}")
 
 
+@ported
 def toggle_release_favorite(c: Config, release_id: str) -> None:
     release = get_release(c, release_id)
     if not release:
@@ -169,6 +172,7 @@ def toggle_release_favorite(c: Config, release_id: str) -> None:
     logger.critical(f"Failed to find .rose.toml in {release.source_path}")
 
 
+@ported
 def set_release_rating(c: Config, release_id: str, rating: int | None) -> None:
     if rating is not None and (rating < 1 or rating > 100):
         raise InvalidRatingValueError(f"Rating must be between 1 and 100, got {rating}")
@@ -198,6 +202,7 @@ def set_release_rating(c: Config, release_id: str, rating: int | None) -> None:
     logger.critical(f"Failed to find .rose.toml in {release.source_path}")
 
 
+@ported
 def set_release_cover_art(
     c: Config,
     release_id: str,
@@ -233,6 +238,7 @@ def set_release_cover_art(
     update_cache_for_releases(c, [release.source_path])
 
 
+@ported
 def delete_release_cover_art(c: Config, release_id: str) -> None:
     """This function deletes all potential cover arts in the release source directory."""
     release = get_release(c, release_id)
@@ -470,6 +476,7 @@ class MetadataRelease:
 FAILED_RELEASE_EDIT_FILENAME_REGEX = re.compile(r"failed-release-edit\.([^.]+)\.toml")
 
 
+@ported
 def serialize_release_metadata(
     c: Config,
     release_id: str,
@@ -508,6 +515,7 @@ def serialize_release_metadata(
     return MetadataRelease.from_audiotags(release, tracks, audiotags).serialize()
 
 
+@ported
 def upsert_release_metadata(
     c: Config,
     release_id: str,
@@ -666,6 +674,7 @@ You can reattempt the release edit and fix the metadata file with the command:
     update_cache_for_releases(c, [release.source_path], force=True)
 
 
+@ported
 def find_releases_matching_rule(
     c: Config,
     matcher: MatcherExpression,
@@ -758,6 +767,7 @@ def _find_release_ids_matching_expression(
     return set.intersection(*operands) if isinstance(matcher, MatcherAnd) else set.union(*operands)
 
 
+@ported
 def find_releases_with_matching_track(c: Config, matcher: MatcherExpression) -> list[Release]:
     """
     Find the releases that have at least one track that matches. Unlike find_releases_matching_rule,
@@ -771,6 +781,7 @@ def find_releases_with_matching_track(c: Config, matcher: MatcherExpression) -> 
 TagEntity = Literal["artist", "genre", "descriptor", "label"]
 
 
+@ported
 def list_tag_entities_of_releases(c: Config, entity: TagEntity, releases: list[Release]) -> set[str]:
     """
     List the artists, genres, descriptors, or labels that at least one of the releases belongs to.
@@ -798,6 +809,7 @@ def list_tag_entities_of_releases(c: Config, entity: TagEntity, releases: list[R
     return rval
 
 
+@ported
 def run_actions_on_release(
     c: Config,
     release_id: str,
@@ -819,6 +831,7 @@ def run_actions_on_release(
     )
 
 
+@ported
 def reflush_releases(
     c: Config,
     *,
@@ -989,6 +1002,7 @@ def _rename_release_source_files(c: Config, release: Release, tracks: list[Track
     return renamed
 
 
+@ported
 def create_single_release(
     c: Config,
     track_path: Path,

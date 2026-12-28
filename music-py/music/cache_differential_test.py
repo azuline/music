@@ -399,7 +399,12 @@ def _without_ids_and_times(home: Path, report: dict[str, Any]) -> Any:
     text = re.sub(r"(source|datafile)_mtime=(\\*')[0-9.]+\\*'", r"\1_mtime=\2<time>\2", text)
     # The metahash is of the IDs.
     text = re.sub(r"metahash=(\\*')[0-9a-f]{64}\\*'", r"metahash=\1<hash>\1", text)
-    return json.loads(text)
+    report = json.loads(text)
+    # The rows were sorted by the IDs and the times that they had.
+    for name, rows in report["tables"].items():
+        if isinstance(rows, list):
+            report["tables"][name] = sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
+    return report
 
 
 @dataclasses.dataclass

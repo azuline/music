@@ -3690,19 +3690,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::config::{RuleSyntax, StoredRule};
-
-    struct NoRules;
-
-    impl RuleSyntax for NoRules {
-        fn check_matcher(&self, _: &str) -> std::result::Result<(), String> {
-            Ok(())
-        }
-
-        fn check_rule(&self, _: &StoredRule) -> std::result::Result<(), String> {
-            Ok(())
-        }
-    }
 
     /// A directory for one test, which holds its configuration file, source directory, and cache.
     struct TestDir(PathBuf);
@@ -3730,7 +3717,7 @@ mod tests {
                 self.0.display()
             );
             fs::write(&path, text).unwrap();
-            Config::parse(Some(&path), &NoRules).unwrap()
+            Config::parse(Some(&path)).unwrap()
         }
     }
 
