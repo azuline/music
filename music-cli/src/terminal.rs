@@ -118,8 +118,8 @@ pub fn confirm(text: &str, default: bool) -> Result<bool, CliError> {
     loop {
         echo_raw(&format!("{text} [{choices}]"));
         match read_line()?.trim().to_lowercase().as_str() {
-            "y" | "yes" | "1" | "true" | "t" | "on" => return Ok(true),
-            "n" | "no" | "0" | "false" | "f" | "off" => return Ok(false),
+            "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
             "" => return Ok(default),
             _ => echo("Error: invalid input"),
         }
