@@ -1,39 +1,36 @@
-"""Tests that the whole public API of `music` is served by the selected implementation."""
+"""Tests that the whole public API of `music` is the one that scripts were written against."""
 
 import dataclasses
 import inspect
-import os
+import json
 import subprocess
 import sys
 
 import music
+from conftest import REFERENCE
 from music import _rust
-from music.common import IMPLEMENTATION
 
-# The exports that are Python under both implementations: the data that the functions exchange, and
-# the logging setup of the Python process.
+# The exports that are written in Python: the logging setup of the Python process, and the error
+# that formats itself for the terminal. The dataclasses that the functions exchange are also Python.
 PYTHON_FUNCTIONS = {"initialize_logging"}
 PYTHON_CLASSES = {"RuleSyntaxError"}
 
 
-def test_public_functions_and_errors_are_served_by_the_implementation() -> None:
+def test_public_functions_and_errors_are_served_by_the_rust_library() -> None:
     functions = {n for n in music.__all__ if inspect.isroutine(getattr(music, n))}
     classes = {n for n in music.__all__ if inspect.isclass(getattr(music, n))}
     dataclass_names = {n for n in classes if dataclasses.is_dataclass(getattr(music, n))}
-    # The errors, and under the Rust implementation, the value classes that it defines.
+    # The errors, and the value classes that the Rust library defines.
     errors = classes - dataclass_names
     assert len(functions) >= 80
     assert len(errors) > 20
 
     rust = {n for n in functions | errors if getattr(_rust, n, None) is getattr(music, n)}
-    if IMPLEMENTATION == "rust":
-        assert (functions | errors) - rust == PYTHON_FUNCTIONS | PYTHON_CLASSES
-    else:
-        assert rust == set()
+    assert (functions | errors) - rust == PYTHON_FUNCTIONS | PYTHON_CLASSES
 
 
-def test_implementations_export_the_same_api() -> None:
-    # The names, the kinds, and the parameters of the functions.
+def test_public_api_matches_reference() -> None:
+    """The names, the kinds, and the parameters of the exports are those of the Python implementation."""
     script = (
         "import inspect, json, music\n"
         "def kind(o):\n"
@@ -45,14 +42,5 @@ def test_implementations_export_the_same_api() -> None:
         "        return None\n"
         "print(json.dumps({n: [kind(getattr(music, n)), inspect.isroutine(getattr(music, n)) and params(getattr(music, n))] for n in sorted(music.__all__)}))\n"
     )
-    exports = {
-        implementation: subprocess.run(
-            [sys.executable, "-c", script],
-            env={**os.environ, "MUSIC_IMPL": implementation},
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        for implementation in ["python", "rust"]
-    }
-    assert exports["rust"] == exports["python"]
+    exports = subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True).stdout
+    assert json.loads(exports) == json.loads((REFERENCE / "public-api.json").read_text())

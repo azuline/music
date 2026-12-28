@@ -5,10 +5,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from music import Config
-from music.cache import connect
+from music._rust import start_watchdog
 
-from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_2, TEST_RELEASE_3, retry_for_sec
-from music_watch.watcher import start_watchdog
+from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_2, TEST_RELEASE_3, connect, retry_for_sec
 
 
 @contextmanager

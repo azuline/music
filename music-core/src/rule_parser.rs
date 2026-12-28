@@ -1534,6 +1534,17 @@ mod tests {
     }
 
     #[test]
+    fn test_take() {
+        let take = |x: &str, until: char| take(&x.chars().collect::<Vec<_>>(), until, true);
+        assert_eq!(take("hello", ':'), ("hello".to_string(), 5));
+        assert_eq!(take("hello:hi", ':'), ("hello".to_string(), 6));
+        assert_eq!(take("h::lo:hi", ':'), ("h:lo".to_string(), 6));
+        assert_eq!(take("h:://lo:hi", ':'), ("h:/lo".to_string(), 8));
+        assert_eq!(take("h::lo/hi", '/'), ("h:lo".to_string(), 6));
+        assert_eq!(take("h:://lo/hi", '/'), ("h:/lo".to_string(), 8));
+    }
+
+    #[test]
     fn test_matcher_parse_round_trips() {
         let cases = [
             ("tracktitle:Track", "tracktitle:Track"),

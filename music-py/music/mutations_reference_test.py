@@ -1,35 +1,31 @@
 """
-A side-by-side comparison of the two implementations of everything that changes a library: the rule
-parser, the rules engine, and the release, track, collage, and playlist modules.
+Everything that changes a library, walked through one scenario, and held to what the Python
+implementation did in the same scenario: the rule parser, the rules engine, and the release, track,
+collage, and playlist modules.
 
-An implementation is selected when `music` is imported, so the two cannot run in one process. Each
-one walks the same scenario over the same library in a process of its own. After every step of the
-scenario, it reports what the step returned or raised, the tags of every track, every row of the
-cache, and the files of the library. The tests compare the reports step by step.
+This project was first written in Python. `testdata/reference` holds what the Python implementation
+reported after every step of the scenario: what the step returned or raised, the tags of every
+track, every row of the cache, and the files of the library. The tests compare the reports of this
+implementation with them, step by step.
 
-The library is the one of the cache comparison, with IDs on disk, so that the two implementations
-operate on the same releases and tracks. Both work at the same path, one after the other, because
-the cache stores absolute paths.
+The library is the one of the cache comparison, with releases that have cover art in their tags,
+and with IDs on disk, so that the scenario operates on the same releases and tracks as it did in
+the Python implementation. It is kept in `testdata/reference/mutations-library.tar.xz`.
 """
 
 import dataclasses
-import fcntl
 import hashlib
 import json
-import os
 import re
 import shutil
-import subprocess
-import sys
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import mutagen.flac
-import mutagen.mp4
 import pytest
 
+from conftest import RECORD_REFERENCE, _make_config, extract_reference, read_reference, shared_report, write_reference
 from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     get_playlist,
@@ -38,7 +34,7 @@ from music.cache import (
     list_tracks,
     update_cache,
 )
-from music.cache_differential_test import COVER, IMPLEMENTATIONS, _config, _make_corpus, _report
+from music.cache_reference_test import COVER, _config, _report
 from music.collages import (
     add_release_to_collage,
     create_collage,
@@ -48,7 +44,7 @@ from music.collages import (
     serialize_collage,
     upsert_collage,
 )
-from music.common import IMPLEMENTATION, sanitize_dirname, sanitize_filename
+from music.common import sanitize_dirname, sanitize_filename
 from music.config import Config
 from music.playlists import (
     add_track_to_playlist,
@@ -293,6 +289,11 @@ def _report_parser() -> dict[str, Any]:
         ],
         "patterns": [[repr(pattern), repr(value), matches_pattern(pattern, value)] for pattern, value in PATTERNS],
     }
+
+
+def _each(fn: Callable[[str], object], args: list[str]) -> list[object]:
+    """Run an operation once per argument."""
+    return [fn(a) for a in args]
 
 
 def _release_id(c: Config, dirname: str) -> str:
@@ -648,10 +649,10 @@ STEPS: list[Step] = [
     ("create collage again", lambda c: create_collage(c, "Mixed")),
     (
         "add to collage",
-        lambda c: [
-            add_release_to_collage(c, "Mixed", _release_id(c, name))
-            for name in ["Test Release 1", "Rélease", "Dated", "Nested", "Test Release 1"]
-        ],
+        lambda c: _each(
+            lambda name: add_release_to_collage(c, "Mixed", _release_id(c, name)),
+            ["Test Release 1", "Rélease", "Dated", "Nested", "Test Release 1"],
+        ),
     ),
     ("add a missing release to collage", lambda c: add_release_to_collage(c, "Mixed", "nope")),
     ("add to a missing collage", lambda c: add_release_to_collage(c, "Nope", _release_id(c, "Dated"))),
@@ -666,12 +667,15 @@ STEPS: list[Step] = [
     ("create playlist again", lambda c: create_playlist(c, "Mixed")),
     (
         "add to playlist",
-        lambda c: [
-            add_track_to_playlist(c, "Mixed", t.id)
-            for t in sorted(list_tracks(c), key=lambda t: t.id)
-            if t.release.source_path.name
-            in [_dirname(c, "Nested"), _dirname(c, "Dated"), _dirname(c, "Test Release 3")]
-        ],
+        lambda c: _each(
+            lambda track_id: add_track_to_playlist(c, "Mixed", track_id),
+            [
+                t.id
+                for t in sorted(list_tracks(c), key=lambda t: t.id)
+                if t.release.source_path.name
+                in [_dirname(c, "Nested"), _dirname(c, "Dated"), _dirname(c, "Test Release 3")]
+            ],
+        ),
     ),
     ("add a missing track to playlist", lambda c: add_track_to_playlist(c, "Mixed", "nope")),
     ("add to a missing playlist", lambda c: add_track_to_playlist(c, "Nope", _track_id(c, "Dated", 0))),
@@ -746,35 +750,7 @@ def _report_library(c: Config) -> dict[str, Any]:
     return report
 
 
-def _add_cover_art_cases(corpus: Path) -> None:
-    """Give the corpus releases whose tracks have an image in their tags beside a cover art file."""
-    large = COVER.read_bytes()
-    # The same image in the tags and as a file: the file is kept.
-    shutil.copyfile(COVER, corpus / "Tagger" / "folder.jpg")
-    flac = mutagen.flac.FLAC(corpus / "Tagger" / "track1.flac")
-    picture = mutagen.flac.Picture()  # type: ignore[no-untyped-call]
-    picture.type = 3
-    picture.mime = "image/jpeg"
-    picture.data = large
-    flac.add_picture(picture)  # type: ignore[no-untyped-call]
-    flac.save()
-    # A larger image in the tags than the one that is a file: the one in the tags replaces the file.
-    (corpus / "Test Release 2" / "cover.png").write_bytes(large[: len(large) // 2])
-    for name in ["01.m4a", "02.m4a"]:
-        mp4 = mutagen.mp4.MP4(corpus / "Test Release 2" / name)  # type: ignore[no-untyped-call]
-        assert mp4.tags is not None
-        mp4.tags["covr"] = [mutagen.mp4.MP4Cover(large, imageformat=mutagen.mp4.MP4Cover.FORMAT_JPEG)]
-        mp4.save()
-    # A smaller image in the tags than the one that is a file: the file is kept.
-    mp4 = mutagen.mp4.MP4(corpus / "Re\u0301lease" / "1-1.m4a")  # type: ignore[no-untyped-call]
-    assert mp4.tags is not None
-    mp4.tags["covr"] = [mutagen.mp4.MP4Cover(large[: len(large) // 2], imageformat=mutagen.mp4.MP4Cover.FORMAT_JPEG)]
-    mp4.save()
-
-
 def _run_scenario(home: Path, corpus: Path) -> dict[str, Any]:
-    from conftest import _make_config
-
     c = _config(_make_config(home))
     # The copy preserves the mtimes.
     shutil.copytree(corpus, c.music_source_dir, dirs_exist_ok=True)
@@ -821,115 +797,78 @@ def _without_new_ids_and_times(ids: list[str], step: dict[str, Any]) -> Any:
 
 
 @pytest.fixture(scope="session")
-def scenarios(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> dict[str, Any]:
-    # The test processes of a parallel run share one set of reports, which the first of them to get
-    # here makes.
-    root = tmp_path_factory.getbasetemp()
-    if worker_id != "master":
-        root = root.parent
-    root /= "mutations-differential"
-    root.mkdir(exist_ok=True)
-    with (root / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not (root / "reports.json").exists():
-            _make_scenarios(root)
-    with (root / "reports.json").open() as fp:
-        reports: dict[str, Any] = json.load(fp)
-    return reports
+def scenario(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> dict[str, Any]:
+    _, report = shared_report(tmp_path_factory, worker_id, "mutations-reference", _make_scenario)
+    assert isinstance(report, dict)
+    return report
 
 
-def _make_scenarios(root: Path) -> None:
-    from conftest import _make_config
+@pytest.fixture(scope="session")
+def reference(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> dict[str, Any]:
+    """What the Python implementation reported."""
+    workdir, _ = shared_report(tmp_path_factory, worker_id, "mutations-reference", _make_scenario)
+    report = read_reference("mutations", workdir / "home")
+    assert isinstance(report, dict)
+    return report
 
-    # Another test process may have failed partway through.
-    for directory in ["corpus", "home", "config"]:
-        shutil.rmtree(root / directory, ignore_errors=True)
-    (root / "config").mkdir()
-    c = _config(_make_config(root / "config"))
-    _make_corpus(c, root / "corpus")
-    _add_cover_art_cases(root / "corpus")
-    # Give the releases and the tracks of the corpus their IDs.
-    c = dataclasses.replace(c, music_source_dir=root / "corpus")
-    update_cache(c)
 
-    reports = {}
-    for implementation in IMPLEMENTATIONS:
-        shutil.rmtree(root / "home", ignore_errors=True)
-        (root / "home").mkdir()
-        result = subprocess.run(
-            [sys.executable, __file__, str(root / "home"), str(root / "corpus")],
-            env={**os.environ, "MUSIC_IMPL": implementation},
-            cwd=Path(__file__).parents[2],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        output = json.loads(result.stdout)
-        assert output["implementation"] == implementation
-        reports[implementation] = output["report"]
-    with (root / "reports.json.tmp").open("w") as fp:
-        json.dump(reports, fp)
-    (root / "reports.json.tmp").rename(root / "reports.json")
+def _make_scenario(workdir: Path) -> dict[str, Any]:
+    extract_reference("mutations-library", workdir / "corpus")
+    home = workdir / "home"
+    home.mkdir()
+    report = _run_scenario(home, workdir / "corpus")
+    if RECORD_REFERENCE:
+        write_reference("mutations", report, home)
+    return report
 
 
 @pytest.mark.parametrize("section", ["matchers", "actions", "rules", "invalid rules", "patterns"])
-def test_implementations_agree_on_parser(scenarios: dict[str, Any], section: str) -> None:
-    assert scenarios["rust"]["parser"][section] == scenarios["python"]["parser"][section]
+def test_reference_of_parser(scenario: dict[str, Any], reference: dict[str, Any], section: str) -> None:
+    assert scenario["parser"][section] == reference["parser"][section]
 
 
-def test_implementations_agree_on_sanitized_names(scenarios: dict[str, Any]) -> None:
-    assert scenarios["rust"]["sanitized"] == scenarios["python"]["sanitized"]
+def test_reference_of_sanitized_names(scenario: dict[str, Any], reference: dict[str, Any]) -> None:
+    assert scenario["sanitized"] == reference["sanitized"]
 
 
 @pytest.mark.parametrize("step", ["start", *[name for name, _ in STEPS]])
-def test_implementations_agree_on_step(scenarios: dict[str, Any], step: str) -> None:
+def test_reference_of_step(scenario: dict[str, Any], reference: dict[str, Any], step: str) -> None:
     """Each step returns or raises the same, and leaves the same tags, cache, and files behind."""
-    assert scenarios["rust"]["ids"] == scenarios["python"]["ids"]
-    rust = _without_new_ids_and_times(scenarios["rust"]["ids"], scenarios["rust"]["steps"][step])
-    python = _without_new_ids_and_times(scenarios["python"]["ids"], scenarios["python"]["steps"][step])
-    assert rust["outcome"] == python["outcome"] if step != "start" else True
+    assert scenario["ids"] == reference["ids"]
+    ours = _without_new_ids_and_times(scenario["ids"], scenario["steps"][step])
+    theirs = _without_new_ids_and_times(reference["ids"], reference["steps"][step])
+    assert ours["outcome"] == theirs["outcome"] if step != "start" else True
     for section in ["tags", "tables", "mtimes_are_current", "reads", "files", "hashes"]:
-        assert rust["library"][section] == python["library"][section], section
+        assert ours["library"][section] == theirs["library"][section], section
 
 
-def test_scenario_invariants(scenarios: dict[str, Any]) -> None:
-    """What must hold of the reports, whichever implementation made them."""
-    for implementation in IMPLEMENTATIONS:
-        report = scenarios[implementation]
-        steps = report["steps"]
-        # The parser cases are not all errors, and neither are the steps.
-        parsed = [raw for raw, outcome in report["parser"]["matchers"].items() if "returned" in outcome]
-        assert len(parsed) >= 25
-        assert len(report["parser"]["matchers"]) - len(parsed) >= 20
-        assert all(report["parser"]["matchers"][raw]["returned"]["roundtrips"] for raw in parsed)
-        assert sum("returned" in steps[name]["outcome"] for name, _ in STEPS) > 60
-        # The cache is in step with the files once the scenario is over.
-        assert all(steps["update the whole cache"]["library"]["mtimes_are_current"].values())
-        # A dry run and a declined rule write nothing.
-        for name in ["rule: dry run", "rule: declined", "rule: no matches", "rule: no changes"]:
-            before = steps[STEPS[[n for n, _ in STEPS].index(name) - 1][0]]["library"]
-            assert steps[name]["library"] == before, name
-        assert steps["rule: declined"]["outcome"]["returned"]["confirmed"] > 0
-        # The first reflush finds nothing to flush: the rules engine flushes what it writes.
-        nothing: dict[str, Any] = {"returned": {"removed": [], "created": [], "written": []}}
-        assert steps["reflush"]["outcome"] == nothing
-        assert steps["reflush again"]["outcome"] == nothing
-        # A reflush of a library that is flushed, renamed, and extracted does not write a byte.
-        assert steps["reflush and extract the covers"]["outcome"] != nothing
-        assert steps["reflush and rename"]["outcome"] != nothing
-        assert steps["reflush everything"]["outcome"] == nothing
-        assert steps["reflush everything again"]["outcome"] == nothing
-        # The larger image wins, and the tags of the tracks keep no image.
-        hashes = steps["reflush everything again"]["library"]["hashes"]
-        covers = [h for path, h in hashes.items() if Path(path).stem.lower() in ["cover", "folder"]]
-        assert covers.count(hashlib.sha256(COVER.read_bytes()).hexdigest()) >= 2
-        assert not any(
-            row["has_embedded_art"] for row in steps["reflush everything again"]["library"]["tables"]["tracks"]
-        )
-
-
-if __name__ == "__main__":
-    print(  # noqa: T201
-        json.dumps({"implementation": IMPLEMENTATION, "report": _run_scenario(Path(sys.argv[1]), Path(sys.argv[2]))})
-    )
+def test_scenario_invariants(scenario: dict[str, Any]) -> None:
+    """What must hold of the report."""
+    steps = scenario["steps"]
+    # The parser cases are not all errors, and neither are the steps.
+    parsed = [raw for raw, outcome in scenario["parser"]["matchers"].items() if "returned" in outcome]
+    assert len(parsed) >= 25
+    assert len(scenario["parser"]["matchers"]) - len(parsed) >= 20
+    assert all(scenario["parser"]["matchers"][raw]["returned"]["roundtrips"] for raw in parsed)
+    assert sum("returned" in steps[name]["outcome"] for name, _ in STEPS) > 60
+    # The cache is in step with the files once the scenario is over.
+    assert all(steps["update the whole cache"]["library"]["mtimes_are_current"].values())
+    # A dry run and a declined rule write nothing.
+    for name in ["rule: dry run", "rule: declined", "rule: no matches", "rule: no changes"]:
+        before = steps[STEPS[[n for n, _ in STEPS].index(name) - 1][0]]["library"]
+        assert steps[name]["library"] == before, name
+    assert steps["rule: declined"]["outcome"]["returned"]["confirmed"] > 0
+    # The first reflush finds nothing to flush: the rules engine flushes what it writes.
+    nothing: dict[str, Any] = {"returned": {"removed": [], "created": [], "written": []}}
+    assert steps["reflush"]["outcome"] == nothing
+    assert steps["reflush again"]["outcome"] == nothing
+    # A reflush of a library that is flushed, renamed, and extracted does not write a byte.
+    assert steps["reflush and extract the covers"]["outcome"] != nothing
+    assert steps["reflush and rename"]["outcome"] != nothing
+    assert steps["reflush everything"]["outcome"] == nothing
+    assert steps["reflush everything again"]["outcome"] == nothing
+    # The larger image wins, and the tags of the tracks keep no image.
+    hashes = steps["reflush everything again"]["library"]["hashes"]
+    covers = [h for path, h in hashes.items() if Path(path).stem.lower() in ["cover", "folder"]]
+    assert covers.count(hashlib.sha256(COVER.read_bytes()).hexdigest()) >= 2
+    assert not any(row["has_embedded_art"] for row in steps["reflush everything again"]["library"]["tables"]["tracks"])

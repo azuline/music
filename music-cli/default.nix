@@ -15,9 +15,9 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      # The library, with the schema of the read cache and the version that it includes.
       ../music-core
-      # The schema of the read cache, which music-core includes.
-      ../music-py/music/cache.sql
+      ../music-py/music/.version
       (crate ../music-py)
       (crate ./.)
       (crate ../music-vfs)
@@ -26,7 +26,10 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../Cargo.lock;
   cargoBuildFlags = [ "--package" "music-cli" ];
-  # The tests run in the development shell, against the Python CLI.
+  # The tests mount a filesystem and run the Python test suite, so they run in the development shell.
   doCheck = false;
-  meta.mainProgram = "music";
+  meta = {
+    description = "A music manager with a virtual filesystem";
+    mainProgram = "music";
+  };
 }

@@ -10,124 +10,112 @@ from music import (
     ArtistMapping,
     AudioTags,
     Config,
-    Matcher,
     MusicDate,
     MusicDateRange,
     list_releases,
     update_cache,
 )
 
-from conftest import TEST_RELEASE_1
-from music_cli.dump import (
-    dump_all_artists,
-    dump_all_collages,
-    dump_all_descriptors,
-    dump_all_genres,
-    dump_all_labels,
-    dump_all_playlists,
-    dump_all_releases,
-    dump_all_tracks,
-    dump_artist,
-    dump_collage,
-    dump_descriptor,
-    dump_genre,
-    dump_label,
-    dump_playlist,
-    dump_release,
-    dump_track,
-)
+from conftest import TEST_RELEASE_1, run_music
+
+
+def _dump(c: Config, *args: str) -> Any:
+    """The JSON that a print command prints."""
+    return json.loads(run_music(c, *args).stdout)
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_release(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_release(config, "r1")))
+    # The IDs of the seeded cache are not UUIDs, so the `print` command does not take them.
+    [entity] = [x for x in _dump(config, "releases", "print-all") if x["id"] == "r1"]
+    snapshot.assert_match(entity)
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_releases(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_releases(config)))
+    snapshot.assert_match(_dump(config, "releases", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_releases_matcher(config: Config, snapshot: Any) -> None:
-    matcher = Matcher.parse("releasetitle:2$")
-    snapshot.assert_match(json.loads(dump_all_releases(config, matcher)))
+    snapshot.assert_match(_dump(config, "releases", "print-all", "releasetitle:2$"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_tracks(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_tracks(config)))
+    snapshot.assert_match(_dump(config, "tracks", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_tracks_with_matcher(config: Config, snapshot: Any) -> None:
-    matcher = Matcher.parse("'artist:Techno Man'")
-    snapshot.assert_match(json.loads(dump_all_tracks(config, matcher)))
+    snapshot.assert_match(_dump(config, "tracks", "print-all", "'artist:Techno Man'"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_track(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_track(config, "t1")))
+    # The IDs of the seeded cache are not UUIDs, so the `print` command does not take them.
+    [entity] = [x for x in _dump(config, "tracks", "print-all") if x["id"] == "t1"]
+    snapshot.assert_match(entity)
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_artist(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_artist(config, "Bass Man")))
+    snapshot.assert_match(_dump(config, "artists", "print", "Bass Man"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_artists(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_artists(config)))
+    snapshot.assert_match(_dump(config, "artists", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_genre(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_genre(config, "Deep House")))
+    snapshot.assert_match(_dump(config, "genres", "print", "Deep House"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_genres(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_genres(config)))
+    snapshot.assert_match(_dump(config, "genres", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_label(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_label(config, "Silk Music")))
+    snapshot.assert_match(_dump(config, "labels", "print", "Silk Music"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_labels(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_labels(config)))
+    snapshot.assert_match(_dump(config, "labels", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_descriptor(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_descriptor(config, "Warm")))
+    snapshot.assert_match(_dump(config, "descriptors", "print", "Warm"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_descriptors(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_descriptors(config)))
+    snapshot.assert_match(_dump(config, "descriptors", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_collage(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_collage(config, "Rose Gold")))
+    snapshot.assert_match(_dump(config, "collages", "print", "Rose Gold"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_collages(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_collages(config)))
+    snapshot.assert_match(_dump(config, "collages", "print-all"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_playlist(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_playlist(config, "Lala Lisa")))
+    snapshot.assert_match(_dump(config, "playlists", "print", "Lala Lisa"))
 
 
 @pytest.mark.usefixtures("static_cache")
 def test_dump_playlists(config: Config, snapshot: Any) -> None:
-    snapshot.assert_match(json.loads(dump_all_playlists(config)))
+    snapshot.assert_match(_dump(config, "playlists", "print-all"))
 
 
 def test_dump_by_name_normalizes_unicode(config: Config) -> None:
@@ -143,11 +131,11 @@ def test_dump_by_name_normalizes_unicode(config: Config) -> None:
         af.flush(config)
     update_cache(config)
 
-    artist = json.loads(dump_artist(config, nfd))
+    artist = _dump(config, "artists", "print", nfd)
     assert artist["name"] == nfc
     assert len(artist["roles"]["main"]) == 1
-    for dump_fn in [dump_genre, dump_label, dump_descriptor]:
-        entity = json.loads(dump_fn(config, nfd))
+    for kind in ["genres", "labels", "descriptors"]:
+        entity = _dump(config, kind, "print", nfd)
         assert entity["name"] == nfc
         assert len(entity["releases"]) == 1
 
@@ -155,7 +143,7 @@ def test_dump_by_name_normalizes_unicode(config: Config) -> None:
 def test_dump_compositiondate_range(config: Config, source_dir: Path) -> None:
     release_dir = source_dir / TEST_RELEASE_1.name
     release = next(r for r in list_releases(config) if r.source_path == release_dir)
-    assert json.loads(dump_release(config, release.id))["compositiondate"] is None
+    assert _dump(config, "releases", "print", release.id)["compositiondate"] is None
 
     for f in ["01.m4a", "02.m4a"]:
         af = AudioTags.from_file(release_dir / f)
@@ -163,6 +151,6 @@ def test_dump_compositiondate_range(config: Config, source_dir: Path) -> None:
         af.flush(config)
     update_cache(config)
 
-    assert json.loads(dump_release(config, release.id))["compositiondate"] == "1804-1808"
-    tracks = json.loads(dump_all_tracks(config, Matcher.parse("compositiondate:^1804-1808$")))
+    assert _dump(config, "releases", "print", release.id)["compositiondate"] == "1804-1808"
+    tracks = _dump(config, "tracks", "print-all", "compositiondate:^1804-1808$")
     assert [(t["release_id"], t["compositiondate"]) for t in tracks] == [(release.id, "1804-1808")] * 2

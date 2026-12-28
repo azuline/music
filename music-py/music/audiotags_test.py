@@ -17,7 +17,6 @@ from music.audiotags import (
     MusicDate,
     MusicDateRange,
     UnsupportedTagValueTypeError,
-    _split_tag,
     format_artist_string,
     parse_artist_string,
     read_audio_file_state,
@@ -623,23 +622,26 @@ def test_date_range_parts() -> None:
 def test_parse_date_number() -> None:
     """An unquoted year in an edited TOML file is a number."""
     for parse in [MusicDate.parse, MusicDateRange.parse]:
-        assert parse(2021) == MusicDate(2021)  # type: ignore[arg-type]
-        assert parse(2021.0) == MusicDate(2021)  # type: ignore[arg-type]
+        assert parse(2021) == MusicDate(2021)
+        assert parse(2021.0) == MusicDate(2021)
         # Zero is how an absent year is written, as TOML has no null.
-        assert parse(0) is None  # type: ignore[arg-type]
+        assert parse(0) is None
         # A number that is not a year is an error, and not an absent date that would clear the tag.
         for invalid in [float("nan"), float("inf"), float("-inf")]:
             with pytest.raises((ArithmeticError, TypeError, ValueError)):
-                parse(invalid)  # type: ignore[arg-type]
+                parse(invalid)
 
 
 def test_split_tag() -> None:
-    assert _split_tag(r"a \\ b") == ["a", "b"]
-    assert _split_tag(r"a \ b") == [r"a \ b"]
-    assert _split_tag("a;b") == ["a", "b"]
-    assert _split_tag("a; b") == ["a", "b"]
-    assert _split_tag("a vs. b") == ["a", "b"]
-    assert _split_tag("a / b") == ["a", "b"]
+    def split(x: str) -> list[str]:
+        return [a.name for a in parse_artist_string(x).main]
+
+    assert split(r"a \\ b") == ["a", "b"]
+    assert split(r"a \ b") == [r"a \ b"]
+    assert split("a;b") == ["a", "b"]
+    assert split("a; b") == ["a", "b"]
+    assert split("a vs. b") == ["a", "b"]
+    assert split("a / b") == ["a", "b"]
 
 
 def test_parse_artist_string() -> None:

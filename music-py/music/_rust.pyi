@@ -20,7 +20,7 @@ from music.rule_parser import Action, Matcher, MatcherExpression, Pattern, Rule
 from music.rules import ChangesConfirmer, ChangesPreviewer
 from music.templates import PathContext, PathTemplateConfig, PathTemplateTriad
 
-# music_vfs.virtualfs
+# music-vfs (virtual filesystem crate)
 
 class FUSEError(Exception):
     errno: int
@@ -62,7 +62,7 @@ def validate_virtualfs_config(c: Config) -> None: ...
 def reload_virtualfs(c: Config) -> list[int]: ...
 def unmount_virtualfs(c: Config) -> None: ...
 
-# music_watch.watcher
+# music-watch (watcher crate)
 
 def start_watchdog(c: Config, ready: Event | None = None) -> None: ...
 

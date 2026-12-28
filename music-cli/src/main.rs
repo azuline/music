@@ -1,6 +1,4 @@
 //! The `music` command line interface.
-//!
-//! This is the port of the Python package `music_cli` next to this crate.
 
 mod cli;
 mod completion;

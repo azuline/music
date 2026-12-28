@@ -1,34 +1,30 @@
 """
-A side-by-side comparison of the two implementations of the cache module: the Python one, on the
-`sqlite3` module, and the Rust one, on rusqlite.
+The cache module, run over a library of every kind of release, and held to what the Python
+implementation did with the same library.
 
-An implementation is selected when `music` is imported, so the two cannot run in one process. Each
-one updates the cache of the same library in a process of its own, and reports every row of the
-cache, what the read functions return, and the JSON of the `print-all` commands. The tests compare
-the reports.
+This project was first written in Python, on the `sqlite3` module. `testdata/reference` holds what
+the Python implementation reported after each update of the cache: every row of the cache, what the
+read functions returned, the JSON of the `print-all` commands, and the files of the library. The
+tests compare the reports of this implementation with them.
 
 The library is compared in two stages:
 
 1. A library that has never been cached. The update gives each release and track a new ID, so the
    IDs and the timestamps are replaced with placeholders before the reports are compared.
-2. The library that stage one left behind, whose IDs are now on disk. The cache is rebuilt from
-   scratch, the library is changed, and the cache is updated and then forcibly rebuilt. The reports
-   are compared as they are: the two caches must be the same row for row, metahashes included.
-
-Both implementations work at the same path, one after the other, because the cache stores absolute
-paths.
+2. The library that the Python implementation left behind after stage one, whose IDs are on disk,
+   and to which collages and playlists of those IDs were added. It is kept in
+   `testdata/reference/cache-library.tar.xz`. The cache is rebuilt from scratch, the library is
+   changed, and the cache is updated and then forcibly rebuilt. The reports are compared row for
+   row. Only the metahashes are left out, because they cover the path of the library.
 """
 
 import copy
 import dataclasses
-import fcntl
 import json
 import os
 import re
 import shutil
 import sqlite3
-import subprocess
-import sys
 import tomllib
 import unicodedata
 from pathlib import Path
@@ -38,7 +34,21 @@ import mutagen.flac
 import mutagen.mp4
 import pytest
 
-from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_1, TEST_RELEASE_2, TEST_RELEASE_3, TEST_TAGGER
+from conftest import (
+    RECORD_REFERENCE,
+    TEST_COLLAGE_1,
+    TEST_PLAYLIST_1,
+    TEST_RELEASE_1,
+    TEST_RELEASE_2,
+    TEST_RELEASE_3,
+    TEST_TAGGER,
+    _make_config,
+    extract_reference,
+    read_reference,
+    run_music,
+    shared_report,
+    write_reference,
+)
 from music.audiotags import AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     get_collage,
@@ -61,10 +71,9 @@ from music.cache import (
     list_tracks,
     update_cache,
 )
-from music.common import IMPLEMENTATION, Artist, ArtistMapping
+from music.common import Artist, ArtistMapping
 from music.config import Config
 
-IMPLEMENTATIONS = ["python", "rust"]
 # An mtime that survives the round trip through a float without loss.
 FIXED_MTIME = 1_700_000_000
 COVER = TEST_PLAYLIST_1 / "Lala Lisa.jpg"
@@ -174,57 +183,6 @@ def _make_corpus(c: Config, corpus: Path) -> None:
     _copy_track(c, TEST_RELEASE_1 / "01.m4a", corpus / "Ignored" / "01.m4a")
 
 
-def _add_collages_and_playlists(home: Path, source: Path) -> None:
-    """Add collages and playlists of the releases and tracks that stage one gave IDs to."""
-    with sqlite3.connect(home / "cache" / "cache.sqlite3") as conn:
-        releases = {Path(p).name: i for i, p in conn.execute("SELECT id, source_path FROM releases")}
-        tracks = {
-            str(Path(p).relative_to(home / "source")): i for i, p in conn.execute("SELECT id, source_path FROM tracks")
-        }
-    conn.close()
-    files = {
-        # The description of the first release is out of date, and the last release does not exist.
-        f"!collages/Caf{NFD_E}.toml": f"""\
-[[releases]]
-uuid = "{releases["Test Release 2"]}"
-description_meta = "stale"
-
-[[releases]]
-uuid = "{releases["Dated"]}"
-description_meta = ""
-
-[[releases]]
-uuid = "{releases["Test Release 1"]}"
-description_meta = ""
-
-[[releases]]
-uuid = "gone"
-description_meta = "[1990-02-05] Gone - Forever"
-""",
-        "!collages/Empty.toml": "",
-        "!playlists/Mixed.toml": f"""\
-[[tracks]]
-uuid = "{tracks["Test Release 2/02.m4a"]}"
-description_meta = "stale"
-
-[[tracks]]
-uuid = "{tracks["Nested/CD2/01.m4a"]}"
-description_meta = ""
-
-[[tracks]]
-uuid = "{tracks["Test Release 1/01.m4a"]}"
-description_meta = ""
-
-[[tracks]]
-uuid = "gone"
-description_meta = "Gone - Forever"
-""",
-    }
-    for name, text in files.items():
-        (source / name).write_text(text)
-    shutil.copyfile(COVER, source / "!playlists" / "Mixed.PNG")
-
-
 def _change_library(c: Config) -> None:
     """Change the library of stage two in the ways that a user would between two cache updates."""
     source = c.music_source_dir
@@ -256,17 +214,6 @@ def _change_library(c: Config) -> None:
 
 def _report(c: Config) -> dict[str, Any]:
     """Report everything that is in the cache, and what the library looks like after the update."""
-    from music_cli.dump import (
-        dump_all_artists,
-        dump_all_collages,
-        dump_all_descriptors,
-        dump_all_genres,
-        dump_all_labels,
-        dump_all_playlists,
-        dump_all_releases,
-        dump_all_tracks,
-    )
-
     report: dict[str, Any] = {"tables": {}, "mtimes_are_current": {}}
     with sqlite3.connect(c.cache_database_path) as conn:
         names = [
@@ -339,14 +286,8 @@ def _report(c: Config) -> dict[str, Any]:
             report["reads"][kind][name][0] = re.sub(rf"source_mtime='(?!{FIXED_MTIME}\.0)[0-9.]+'", "", entity)
     # The JSON of the `print-all` commands, as the text that they print.
     report["print_all"] = {
-        "releases": dump_all_releases(c),
-        "tracks": dump_all_tracks(c),
-        "artists": dump_all_artists(c),
-        "genres": dump_all_genres(c),
-        "labels": dump_all_labels(c),
-        "descriptors": dump_all_descriptors(c),
-        "collages": dump_all_collages(c),
-        "playlists": dump_all_playlists(c),
+        kind: run_music(c, kind, "print-all").stdout.removesuffix("\n")
+        for kind in ["releases", "tracks", "artists", "genres", "labels", "descriptors", "collages", "playlists"]
     }
     # The files that the update writes: the datafiles, and the collages and the playlists.
     report["files"] = {
@@ -358,8 +299,6 @@ def _report(c: Config) -> dict[str, Any]:
 
 
 def _run_stage(stage: str, home: Path, corpus: Path) -> dict[str, Any]:
-    from conftest import _make_config
-
     c = _config(_make_config(home))
     # The copy preserves the mtimes.
     shutil.copytree(corpus, c.music_source_dir, dirs_exist_ok=True)
@@ -407,107 +346,81 @@ def _without_ids_and_times(home: Path, report: dict[str, Any]) -> Any:
     return report
 
 
+def _without_metahashes(report: dict[str, Any]) -> Any:
+    text = json.dumps(report)
+    text = re.sub(r'"metahash": "[0-9a-f]{64}"', '"metahash": "<hash>"', text)
+    text = re.sub(r"metahash=(\\*')[0-9a-f]{64}\\*'", r"metahash=\1<hash>\1", text)
+    return json.loads(text)
+
+
 @dataclasses.dataclass
 class Observations:
     home: Path
-    # The reports of each implementation, by stage and then by step.
-    reports: dict[str, dict[str, dict[str, Any]]]
+    # The reports, by stage and then by step.
+    reports: dict[str, dict[str, Any]]
+    # What the Python implementation reported.
+    reference: dict[str, dict[str, Any]]
 
 
 @pytest.fixture(scope="session")
 def observations(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Observations:
-    # The test processes of a parallel run share one set of observations, which the first of them
-    # to get here makes.
-    root = tmp_path_factory.getbasetemp()
-    if worker_id != "master":
-        root = root.parent
-    root /= "cache-differential"
-    root.mkdir(exist_ok=True)
-    with (root / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not (root / "reports.json").exists():
-            _make_observations(root)
-    with (root / "reports.json").open() as fp:
-        return Observations(home=root / "home", reports=json.load(fp))
+    workdir, reports = shared_report(tmp_path_factory, worker_id, "cache-reference", _make_observations)
+    home = workdir / "home"
+    return Observations(home=home, reports=reports, reference=read_reference("cache", home))
 
 
-def _make_observations(root: Path) -> None:
-    from conftest import _make_config
+def _make_observations(workdir: Path) -> dict[str, Any]:
+    (workdir / "config").mkdir()
+    _make_corpus(_make_config(workdir / "config"), workdir / "corpus")
+    extract_reference("cache-library", workdir / "seeded")
 
-    # Another test process may have failed partway through.
-    for directory in ["corpus", "seeded", "home", "config"]:
-        shutil.rmtree(root / directory, ignore_errors=True)
-    (root / "config").mkdir()
-    _make_corpus(_make_config(root / "config"), root / "corpus")
-
-    reports: dict[str, dict[str, Any]] = {}
-    for stage, corpus in [("new", root / "corpus"), ("seeded", root / "seeded")]:
-        for implementation in IMPLEMENTATIONS:
-            shutil.rmtree(root / "home", ignore_errors=True)
-            (root / "home").mkdir()
-            result = subprocess.run(
-                [sys.executable, __file__, stage, str(root / "home"), str(corpus)],
-                env={**os.environ, "MUSIC_IMPL": implementation},
-                cwd=Path(__file__).parents[2],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert result.returncode == 0, result.stderr
-            output = json.loads(result.stdout)
-            assert output["implementation"] == implementation
-            reports.setdefault(implementation, {})[stage] = output["reports"]
-            # Stage two starts from the library that the Python implementation gave IDs to.
-            if stage == "new" and implementation == "python":
-                shutil.copytree(root / "home" / "source", root / "seeded")
-                _add_collages_and_playlists(root / "home", root / "seeded")
-    with (root / "reports.json.tmp").open("w") as fp:
-        json.dump(reports, fp)
-    (root / "reports.json.tmp").rename(root / "reports.json")
+    home = workdir / "home"
+    reports = {}
+    for stage, corpus in [("new", workdir / "corpus"), ("seeded", workdir / "seeded")]:
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir()
+        reports[stage] = _run_stage(stage, home, corpus)
+    if RECORD_REFERENCE:
+        write_reference("cache", reports, home)
+    return reports
 
 
 SECTIONS = ["tables", "mtimes_are_current", "reads", "print_all", "files"]
 
 
 @pytest.mark.parametrize("section", SECTIONS)
-def test_implementations_agree_on_new_library(observations: Observations, section: str) -> None:
+def test_reference_of_new_library(observations: Observations, section: str) -> None:
     """A library that has no IDs yet is cached the same, apart from the IDs that are generated."""
-    python = _without_ids_and_times(observations.home, observations.reports["python"]["new"]["updated"])
-    rust = _without_ids_and_times(observations.home, observations.reports["rust"]["new"]["updated"])
-    assert rust[section] == python[section]
+    reference = _without_ids_and_times(observations.home, observations.reference["new"]["updated"])
+    report = _without_ids_and_times(observations.home, observations.reports["new"]["updated"])
+    assert report[section] == reference[section]
 
 
 @pytest.mark.parametrize("step", ["rebuilt", "updated again", "changed", "forced"])
 @pytest.mark.parametrize("section", SECTIONS)
-def test_implementations_agree_on_seeded_library(observations: Observations, step: str, section: str) -> None:
+def test_reference_of_seeded_library(observations: Observations, step: str, section: str) -> None:
     """A library that has IDs is cached the same, row for row, and prints the same JSON."""
-    python = observations.reports["python"]["seeded"][step]
-    rust = observations.reports["rust"]["seeded"][step]
-    assert rust[section] == python[section]
+    reference = _without_metahashes(observations.reference["seeded"][step])
+    report = _without_metahashes(observations.reports["seeded"][step])
+    assert report[section] == reference[section]
 
 
 def test_invariants(observations: Observations) -> None:
-    """What must hold of the reports, whichever implementation made them."""
-    for implementation in IMPLEMENTATIONS:
-        new = observations.reports[implementation]["new"]["updated"]
-        assert len(new["tables"]["releases"]) == 9
-        assert len(new["tables"]["tracks"]) == 19
-        seeded = observations.reports[implementation]["seeded"]
-        for step in seeded.values():
-            assert all(step["mtimes_are_current"].values())
-            # Names are stored in NFC.
-            names = [
-                {k: v for k, v in row.items() if not k.endswith("_path")}
-                for rows in step["tables"].values()
-                for row in rows
-            ]
-            assert NFD_E not in json.dumps(names, ensure_ascii=False)
-            assert "Pokémon" in json.dumps(names, ensure_ascii=False)
-        # An update of a library that did not change is a no-op.
-        assert seeded["updated again"] == seeded["rebuilt"]
-        assert seeded["changed"] != seeded["rebuilt"]
-
-
-if __name__ == "__main__":
-    reports = _run_stage(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))
-    print(json.dumps({"implementation": IMPLEMENTATION, "reports": reports}))
+    """What must hold of the reports."""
+    new = observations.reports["new"]["updated"]
+    assert len(new["tables"]["releases"]) == 9
+    assert len(new["tables"]["tracks"]) == 19
+    seeded = observations.reports["seeded"]
+    for step in seeded.values():
+        assert all(step["mtimes_are_current"].values())
+        # Names are stored in NFC.
+        names = [
+            {k: v for k, v in row.items() if not k.endswith("_path")}
+            for rows in step["tables"].values()
+            for row in rows
+        ]
+        assert NFD_E not in json.dumps(names, ensure_ascii=False)
+        assert "Pokémon" in json.dumps(names, ensure_ascii=False)
+    # An update of a library that did not change is a no-op.
+    assert seeded["updated again"] == seeded["rebuilt"]
+    assert seeded["changed"] != seeded["rebuilt"]
