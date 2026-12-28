@@ -45,6 +45,7 @@ from conftest import (
     _make_config,
     extract_reference,
     read_reference,
+    run_music,
     shared_report,
     write_reference,
 )
@@ -213,17 +214,6 @@ def _change_library(c: Config) -> None:
 
 def _report(c: Config) -> dict[str, Any]:
     """Report everything that is in the cache, and what the library looks like after the update."""
-    from music_cli.dump import (
-        dump_all_artists,
-        dump_all_collages,
-        dump_all_descriptors,
-        dump_all_genres,
-        dump_all_labels,
-        dump_all_playlists,
-        dump_all_releases,
-        dump_all_tracks,
-    )
-
     report: dict[str, Any] = {"tables": {}, "mtimes_are_current": {}}
     with sqlite3.connect(c.cache_database_path) as conn:
         names = [
@@ -296,14 +286,8 @@ def _report(c: Config) -> dict[str, Any]:
             report["reads"][kind][name][0] = re.sub(rf"source_mtime='(?!{FIXED_MTIME}\.0)[0-9.]+'", "", entity)
     # The JSON of the `print-all` commands, as the text that they print.
     report["print_all"] = {
-        "releases": dump_all_releases(c),
-        "tracks": dump_all_tracks(c),
-        "artists": dump_all_artists(c),
-        "genres": dump_all_genres(c),
-        "labels": dump_all_labels(c),
-        "descriptors": dump_all_descriptors(c),
-        "collages": dump_all_collages(c),
-        "playlists": dump_all_playlists(c),
+        kind: run_music(c, kind, "print-all").stdout.removesuffix("\n")
+        for kind in ["releases", "tracks", "artists", "genres", "labels", "descriptors", "collages", "playlists"]
     }
     # The files that the update writes: the datafiles, and the collages and the playlists.
     report["files"] = {

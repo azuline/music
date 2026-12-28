@@ -1,18 +1,10 @@
-import click
-from click.testing import CliRunner
 from music import Config
 
-from music_cli.templates import (
-    preview_path_templates,
-)
+from conftest import run_music
 
 
 def test_preview_templates(config: Config) -> None:
-    runner = CliRunner()
-    with runner.isolated_filesystem(), runner.isolation() as out_streams:
-        preview_path_templates(config)
-        out_streams[0].seek(0)
-        output = click.unstyle(out_streams[0].read().decode())
+    output = run_music(config, "config", "preview-templates").stdout
 
     assert (
         output

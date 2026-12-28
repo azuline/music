@@ -471,7 +471,6 @@ def test_usage_errors(run: Run) -> None:
         assert (outcome.exit_code, outcome.stdout) == (2, ""), f"music {' '.join(args)}"
 
 
-RECORDING_COMMAND: list[str] | None = None
 COMPLETIONS = [
     "music ",
     "music re",
@@ -546,7 +545,7 @@ def test_completion_requests(line: str) -> None:
         "COMP_WORDS": line,
         "COMP_CWORD": str(len(words) - 1),
     }
-    res = subprocess.run(RECORDING_COMMAND or music_command(), env=env, capture_output=True, text=True)
+    res = subprocess.run(music_command(), env=env, capture_output=True, text=True)
     assert (res.returncode, res.stderr) == (0, "")
     ignored = {"plain,-h", "plain,--no-rename", "plain,--no-extract-covers"}
     candidates = sorted({line for line in res.stdout.splitlines() if line} - ignored)

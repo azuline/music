@@ -3,8 +3,6 @@ End-to-end tests over the CLI. Unlike the other tests in this package, these run
 in a subprocess with a real configuration file and a real source directory, so they exercise
 config parsing, cache invalidation, argument resolution, and the delegated library call together.
 
-The program is the Rust binary or the Python package, per `MUSIC_IMPL`: see `conftest.music_command`.
-
 The tests are intentionally brief: each one walks through a workflow and spot-checks the result.
 The exhaustive behavioral tests live next to the library functions in music-py.
 """
@@ -25,7 +23,6 @@ from typing import Any
 
 import pytest
 from music.audiotags import AudioTags
-from music.common import IMPLEMENTATION
 from music.config import Config
 
 from conftest import (
@@ -35,6 +32,7 @@ from conftest import (
     TEST_RELEASE_2,
     TEST_RELEASE_3,
     TESTDATA,
+    macfuse_available,
     music_command,
     retry_for_sec,
 )
@@ -362,9 +360,8 @@ def test_config_preview_templates(music: Music) -> None:
 
 
 def test_fs_mount_unmount(config_path: Path, isolated_dir: Path) -> None:
-    from music_vfs.virtualfs_test import _macfuse_available
 
-    if sys.platform == "darwin" and not _macfuse_available():
+    if sys.platform == "darwin" and not macfuse_available():
         pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
 
     mount_dir = isolated_dir / "mount"
@@ -390,9 +387,8 @@ def test_fs_mount_unmount(config_path: Path, isolated_dir: Path) -> None:
 
 
 def test_fs_mount_operations(music: Music, config_path: Path, isolated_dir: Path) -> None:
-    from music_vfs.virtualfs_test import _macfuse_available
 
-    if sys.platform == "darwin" and not _macfuse_available():
+    if sys.platform == "darwin" and not macfuse_available():
         pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
 
     mount_dir = isolated_dir / "mount"
@@ -472,9 +468,8 @@ vfs.pinned_prefix = "+ "
 
 
 def test_fs_reload(config_path: Path, isolated_dir: Path) -> None:
-    from music_vfs.virtualfs_test import _macfuse_available
 
-    if sys.platform == "darwin" and not _macfuse_available():
+    if sys.platform == "darwin" and not macfuse_available():
         pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
 
     mount_dir = isolated_dir / "mount"
@@ -885,9 +880,6 @@ def test_logging(music: Music) -> None:
     assert "DEBUG" not in music("releases", "print", release["id"]).stderr
 
 
-@pytest.mark.skipif(
-    IMPLEMENTATION == "python", reason="the Python CLI generates completions by running an installed `music`"
-)
 @pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
 def test_completion(music: Music, shell: str) -> None:
     script = music("config", "generate-completion", shell).stdout

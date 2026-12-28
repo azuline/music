@@ -1,16 +1,12 @@
 import dataclasses
 import errno
-import glob
 import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from multiprocessing import Process
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -28,42 +24,18 @@ from music import (
     list_playlists,
     update_cache,
 )
+from music._rust import FUSEError, VirtualFS
 
-from conftest import retry_for_sec
-from music_vfs.virtualfs import ALL_TRACKS, ROOT_INODE, FUSEError, VirtualFS, mount_virtualfs, unmount_virtualfs
+from conftest import retry_for_sec, start_virtual_fs
+
+# The directory of every track of a view, and the inode of the root of the virtual filesystem.
+ALL_TRACKS = "!All Tracks"
+ROOT_INODE = 1
 
 R1_VNAME = "Techno Man & Bass Man - 2023. Release 1 [FAVORITE]"
 R2_VNAME = "Violin Woman (feat. Conductor Woman) - 2021. Release 2 [NEW]"
 R3_VNAME = "Unknown Artists - 2021. Release 3"
 R4_VNAME = "Unknown Artists - 2021. Release 4"
-
-
-def _macfuse_available() -> bool:
-    # macFUSE exposes /dev/macfuse* (older osxfuse: /dev/osxfuse*) devices once its kernel extension
-    # is loaded. Loading a kext on Apple Silicon requires interactive approval and a reboot, which
-    # is impossible on hosted CI runners, so the mount can never succeed there.
-    return bool(glob.glob("/dev/macfuse*") or glob.glob("/dev/osxfuse*"))
-
-
-@contextmanager
-def start_virtual_fs(c: Config) -> Iterator[None]:
-    if sys.platform == "darwin" and not _macfuse_available():
-        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
-    p = Process(target=mount_virtualfs, args=[c, True])
-    try:
-        p.start()
-        # Takes >2 seconds to mount with MacFUSE, ~100ms on Linux.
-        start = time.time()
-        while not list(c.vfs.mount_dir.iterdir()):
-            diff = time.time() - start
-            assert diff < 10, "timed out waiting for vfs to mount"
-            time.sleep(0.05)
-        yield
-        unmount_virtualfs(c)
-        p.join(timeout=1)
-    finally:
-        if p.exitcode is None:  # pragma: no cover
-            p.terminate()
 
 
 def wait_for_release(applied: Callable[[], bool]) -> None:
