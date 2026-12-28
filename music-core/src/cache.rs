@@ -54,7 +54,7 @@ use crate::genre_hierarchy::{TRANSITIVE_CHILD_GENRES, transitive_child_genres, t
 use crate::templates::artistsfmt;
 
 /// The schema of the read cache. The Python package reads the same file.
-pub const CACHE_SCHEMA: &str = include_str!("../../music-py/music/cache.sql");
+pub const CACHE_SCHEMA: &str = include_str!("cache.sql");
 
 #[derive(Debug)]
 pub enum CacheError {

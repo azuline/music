@@ -7,19 +7,19 @@ import logging
 import lzma
 import multiprocessing
 import os
+import re
 import shutil
 import sqlite3
-import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from click.testing import CliRunner
-from music.cache import CACHE_SCHEMA_PATH, process_string_for_fts, update_cache
-from music.common import IMPLEMENTATION, VERSION, initialize_logging
+from music.cache import update_cache
+from music.common import VERSION, initialize_logging
 from music.config import Config, VirtualFSConfig, VirtualViewConfig
 from music.templates import PathTemplateConfig
 
@@ -45,18 +45,41 @@ MUSIC_BIN = Path(os.environ.get("MUSIC_BIN", TESTDATA.parent / "target" / "debug
 """The Rust `music` binary: the one that `make build` builds, unless `MUSIC_BIN` is another one."""
 
 
-def music_command(implementation: str = IMPLEMENTATION) -> list[str]:
-    """
-    The command that runs the `music` program of an implementation, by default the one under test:
-    the Rust binary, or the Python `music_cli` package.
-    """
-    if implementation == "python":
-        return [sys.executable, "-m", "music_cli"]
+def music_command() -> list[str]:
+    """The command that runs the `music` program."""
     return [str(MUSIC_BIN)]
 
 
-def pytest_report_header() -> str:
-    return f"music implementation: {IMPLEMENTATION} (set by MUSIC_IMPL)"
+CACHE_SCHEMA_PATH = TESTDATA.parent / "music-core" / "src" / "cache.sql"
+
+
+@contextlib.contextmanager
+def connect(c: Config) -> Iterator[sqlite3.Connection]:
+    """Connect to the read cache, as the tests that read or seed its tables do."""
+    conn = sqlite3.connect(
+        c.cache_database_path,
+        detect_types=sqlite3.PARSE_DECLTYPES,
+        isolation_level=None,
+        timeout=15.0,
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA journal_mode=WAL")
+        yield conn
+    finally:
+        conn.close()
+
+
+def unstyle(text: str) -> str:
+    """Remove the terminal styling of a message."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def process_string_for_fts(x: str) -> str:
+    # The full text search index of the read cache stores every character as a token, which makes
+    # substring search performant. The tokens are separated by "¬".
+    return "¬".join(str(x)) if x else x
 
 
 @pytest.fixture(autouse=True)
@@ -78,8 +101,14 @@ def debug_logging() -> None:
 
 @pytest.fixture
 def isolated_dir() -> Iterator[Path]:
-    with CliRunner().isolated_filesystem():
-        yield Path.cwd()
+    """A temporary directory, which is the working directory for the duration of the test."""
+    cwd = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            yield Path.cwd()
+        finally:
+            os.chdir(cwd)
 
 
 @pytest.fixture

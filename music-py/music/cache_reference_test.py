@@ -36,7 +36,11 @@ import pytest
 
 from conftest import (
     RECORD_REFERENCE,
-    TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_1, TEST_RELEASE_2, TEST_RELEASE_3,
+    TEST_COLLAGE_1,
+    TEST_PLAYLIST_1,
+    TEST_RELEASE_1,
+    TEST_RELEASE_2,
+    TEST_RELEASE_3,
     TEST_TAGGER,
     _make_config,
     extract_reference,

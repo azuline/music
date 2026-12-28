@@ -26,7 +26,6 @@ from typing import Any
 import pytest
 
 from conftest import RECORD_REFERENCE, _make_config, extract_reference, read_reference, shared_report, write_reference
-
 from music.audiotags import SUPPORTED_AUDIO_EXTENSIONS, AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     get_playlist,

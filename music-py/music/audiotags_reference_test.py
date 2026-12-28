@@ -14,7 +14,6 @@ The corpus is written with mutagen onto the files in `testdata/Tagger`.
 import base64
 import dataclasses
 import hashlib
-import json
 import shutil
 import struct
 from collections.abc import Callable
@@ -658,9 +657,7 @@ def test_invariants(observations: Observations, filename: str, case: str) -> Non
 
 
 @pytest.mark.parametrize(("filename", "case"), ALL_CASES)
-def test_files_of_python_implementation(
-    config: Config, observations: Observations, filename: str, case: str
-) -> None:
+def test_files_of_python_implementation(config: Config, observations: Observations, filename: str, case: str) -> None:
     """
     The files that the Python implementation flushed are flushed to this one. A reflush of a
     library that the Python implementation wrote must not rewrite it.

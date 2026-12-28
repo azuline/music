@@ -59,6 +59,10 @@ unfixable = [
   "F841",
 ]
 
+[tool.ruff.lint.isort]
+# The modules of the `music` package re-export the functions of `music._rust` as `x as x`.
+combine-as-imports = true
+
 [tool.mypy]
 strict = true
 strict_optional = true
