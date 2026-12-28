@@ -6,6 +6,8 @@ Each class reports the module of the Python class that it replaces as its `__mod
 pickles and prints as that class.
 """
 
+from collections.abc import Callable
+from multiprocessing.synchronize import Event
 from pathlib import Path
 from typing import Any, Final, Literal, Self, final
 
@@ -18,6 +20,52 @@ from music.rule_parser import Action, Matcher, MatcherExpression, Pattern, Rule
 from music.rules import ChangesConfirmer, ChangesPreviewer
 from music.templates import PathContext, PathTemplateConfig, PathTemplateTriad
 
+# music_vfs.virtualfs
+
+class FUSEError(Exception):
+    errno: int
+
+@final
+class EntryAttributes:
+    @property
+    def st_ino(self) -> int: ...
+    @property
+    def st_size(self) -> int: ...
+    @property
+    def st_mode(self) -> int: ...
+
+@final
+class VirtualFS:
+    def __new__(cls, config: Config) -> Self: ...
+    def reload(self, config: Config) -> None: ...
+    def getattr(self, inode: int, _ctx: object = None) -> EntryAttributes: ...
+    def lookup(self, parent_inode: int, name: bytes, _ctx: object = None) -> EntryAttributes: ...
+    def opendir(self, inode: int, _ctx: object = None) -> int: ...
+    def readdir(self, fh: int, offset: int = 0) -> list[tuple[bytes, EntryAttributes, int]]: ...
+    def releasedir(self, fh: int) -> None: ...
+    def open(self, inode: int, flags: int, _ctx: object = None) -> int: ...
+    def read(self, fh: int, offset: int, length: int) -> bytes: ...
+    def write(self, fh: int, offset: int, data: bytes) -> int: ...
+    def release(self, fh: int) -> None: ...
+    def create(
+        self, parent_inode: int, name: bytes, _mode: int, flags: int, _ctx: object = None
+    ) -> tuple[int, EntryAttributes]: ...
+    def unlink(self, parent_inode: int, name: bytes, _ctx: object = None) -> None: ...
+    def mkdir(self, parent_inode: int, name: bytes, _mode: int, _ctx: object = None) -> EntryAttributes: ...
+    def rmdir(self, parent_inode: int, name: bytes, _ctx: object = None) -> None: ...
+    def rename(
+        self, old_parent_inode: int, old_name: bytes, new_parent_inode: int, new_name: bytes, _ctx: object = None
+    ) -> None: ...
+
+def mount_virtualfs(c: Config, debug: bool = False, *, reload_config: Callable[[], Config] | None = None) -> None: ...
+def validate_virtualfs_config(c: Config) -> None: ...
+def reload_virtualfs(c: Config) -> list[int]: ...
+def unmount_virtualfs(c: Config) -> None: ...
+
+# music_watch.watcher
+
+def start_watchdog(c: Config, ready: Event | None = None) -> None: ...
+
 __all__ = [
     "ArtistDoesNotExistError",
     "CollageAlreadyExistsError",
@@ -27,6 +75,8 @@ __all__ = [
     "ConfigNotFoundError",
     "DescriptionMismatchError",
     "DescriptorDoesNotExistError",
+    "EntryAttributes",
+    "FUSEError",
     "GenreDoesNotExistError",
     "IMMEDIATE_CHILD_GENRES",
     "InvalidConfigValueError",
@@ -58,6 +108,7 @@ __all__ = [
     "UnsupportedFiletypeError",
     "UnsupportedTagValueTypeError",
     "VERSION",
+    "VirtualFS",
     "action_parse",
     "action_str",
     "add_release_to_collage",
@@ -124,6 +175,7 @@ __all__ = [
     "matcher_parse",
     "matches_pattern",
     "maybe_invalidate_cache_database",
+    "mount_virtualfs",
     "normalize_unicode",
     "parse_artist_string",
     "path_template_config_parse",
@@ -136,6 +188,7 @@ __all__ = [
     "reflush_releases",
     "release_lock_name",
     "release_within_collage",
+    "reload_virtualfs",
     "remove_embedded_arts",
     "remove_release_from_collage",
     "remove_track_from_playlist",
@@ -153,10 +206,12 @@ __all__ = [
     "set_playlist_cover_art",
     "set_release_cover_art",
     "set_release_rating",
+    "start_watchdog",
     "toggle_release_favorite",
     "toggle_release_new",
     "track_within_playlist",
     "track_within_release",
+    "unmount_virtualfs",
     "update_cache",
     "update_cache_evict_nonexistent_collages",
     "update_cache_evict_nonexistent_playlists",
@@ -167,6 +222,7 @@ __all__ = [
     "upsert_collage",
     "upsert_playlist",
     "upsert_release_metadata",
+    "validate_virtualfs_config",
 ]
 
 VERSION: Final[str]

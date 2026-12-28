@@ -45,7 +45,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
-fn config_error(py: Python<'_>, e: ConfigError) -> PyErr {
+pub fn config_error(py: Python<'_>, e: ConfigError) -> PyErr {
     match e {
         ConfigError::NotFound(message) => ConfigNotFoundError::new_err(message),
         ConfigError::Decode(message) => ConfigDecodeError::new_err(message),

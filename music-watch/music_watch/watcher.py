@@ -40,6 +40,7 @@ from music import (
     update_cache_for_playlists,
     update_cache_for_releases,
 )
+from music.common import ported
 from watchdog.events import (
     FileSystemEvent,
     FileSystemEventHandler,
@@ -188,6 +189,7 @@ async def event_processor(c: Config, queue: Queue[WatchdogEvent]) -> None:  # pr
         asyncio.create_task(handle_event(c, event, 2))
 
 
+@ported
 def start_watchdog(c: Config, ready: EventClass | None = None) -> None:  # pragma: no cover
     queue: Queue[WatchdogEvent] = Queue()
     observer = Observer()

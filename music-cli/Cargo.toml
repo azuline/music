@@ -19,6 +19,7 @@ log.workspace = true
 music-core.workspace = true
 music-vfs = { path = "../music-vfs" }
 music-watch = { path = "../music-watch" }
+nix.workspace = true
 
 [lints]
 workspace = true

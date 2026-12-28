@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from multiprocessing import Process
 from pathlib import Path
 
-import llfuse
 import pytest
 from music import (
     Artist,
@@ -31,7 +30,7 @@ from music import (
 )
 
 from conftest import retry_for_sec
-from music_vfs.virtualfs import ALL_TRACKS, VirtualFS, mount_virtualfs, unmount_virtualfs
+from music_vfs.virtualfs import ALL_TRACKS, ROOT_INODE, FUSEError, VirtualFS, mount_virtualfs, unmount_virtualfs
 
 R1_VNAME = "Techno Man & Bass Man - 2023. Release 1 [FAVORITE]"
 R2_VNAME = "Violin Woman (feat. Conductor Woman) - 2021. Release 2 [NEW]"
@@ -630,7 +629,7 @@ def test_virtual_filesystem_nfd_operations(config: Config) -> None:
     fs = VirtualFS(config)
 
     def walk(path: str) -> int:
-        inode: int = llfuse.ROOT_INODE
+        inode: int = ROOT_INODE
         for name in path.split("/"):
             inode = fs.lookup(inode, name.encode(), None).st_ino
         return inode
@@ -891,7 +890,7 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     fs = VirtualFS(config)
 
     def walk(path: str) -> int:
-        inode: int = llfuse.ROOT_INODE
+        inode: int = ROOT_INODE
         for name in path.split("/"):
             inode = fs.lookup(inode, name.encode(), None).st_ino
         return inode
@@ -908,7 +907,7 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     track_fh = fs.open(track_inode, os.O_RDONLY, None)
     head = fs.read(track_fh, 0, 256)
     dir_fh = fs.opendir(walk(f"1. Releases/{release}"), None)
-    root_fh = fs.opendir(llfuse.ROOT_INODE, None)
+    root_fh = fs.opendir(ROOT_INODE, None)
     # And start writing a cover art.
     release_inode = walk(f"1. Releases/{release}")
     cover_fh = fs.create(release_inode, b"cover.png", 0o644, os.O_CREAT | os.O_WRONLY, None)[0]
@@ -937,19 +936,19 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     # those entries do not resolve anymore.
     assert b"1. Releases" in [name for name, _, _ in fs.readdir(root_fh)]
     fs.releasedir(root_fh)
-    with pytest.raises(llfuse.FUSEError) as exc:
+    with pytest.raises(FUSEError) as exc:
         walk("1. Releases")
     assert exc.value.errno == errno.ENOENT
     # The new views, names, and blacklist are served, to old and new inodes alike.
-    assert ls(llfuse.ROOT_INODE) == ["2. Artists", "Albums"]
+    assert ls(ROOT_INODE) == ["2. Artists", "Albums"]
     assert ls(artists_inode) == ["Carly Rae Jepsen", "NewJeans"]
     assert "I Love Blackpink" in ls(walk("Albums"))
     # The paths that the new configuration does not serve are gone.
     for inode in [track_inode, release_inode]:
-        with pytest.raises(llfuse.FUSEError) as exc:
+        with pytest.raises(FUSEError) as exc:
             fs.getattr(inode, None)
         assert exc.value.errno == errno.ENOENT
-    with pytest.raises(llfuse.FUSEError):
+    with pytest.raises(FUSEError):
         walk("2. Artists/BLACKPINK")
     # The handles opened before the reload keep working until they are released.
     assert fs.read(track_fh, 0, 256) == head

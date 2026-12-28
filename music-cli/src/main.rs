@@ -1,7 +1,6 @@
 //! The `music` command line interface.
 //!
-//! This is the port of the Python package `music_cli` next to this crate. The commands of the
-//! virtual filesystem and of the watcher are not ported yet: they are passed to the Python CLI.
+//! This is the port of the Python package `music_cli` next to this crate.
 
 mod cli;
 mod completion;

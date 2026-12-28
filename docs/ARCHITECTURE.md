@@ -232,7 +232,14 @@ clap. Its commands, options, exit codes, and output are those of the Python CLI,
 of the JSON that it prints, and the test suite runs the same command lines in the two to keep it
 so. Errors that the user can cause are still printed under the names that they have in the Python
 library, such as `music.releases.ReleaseDoesNotExistError`. Only the messages for a command line
-that does not parse are clap's own. The commands of the virtual filesystem and of the watcher
-(`fs mount`, `fs reload`, `fs unmount`, `cache watch`, and `cache unwatch`) are not ported yet: the
-binary passes them to the Python CLI, which it runs with the interpreter in the `MUSIC_PYTHON`
-environment variable (`python3` by default; the Nix package sets it).
+that does not parse are clap's own.
+
+The virtual filesystem and the watcher are ported: `music-vfs/src/virtualfs.rs` serves the mount
+with `fuser`, and `music-watch/src/watcher.rs` watches the source directory with `notify`. Each
+mirrors the Python module next to it. The virtual filesystem holds no tree of the library in memory:
+as in Python, every operation reads the cache, behind the same short-lived caches. A daemonized
+`fs mount` or `cache watch` starts the same command line as a new background process, as a process
+with threads cannot safely fork. `VirtualFS`, `mount_virtualfs`, `reload_virtualfs`,
+`unmount_virtualfs`, `validate_virtualfs_config`, and `start_watchdog` are bound in `music._rust`
+like the library functions, so the virtual filesystem and watcher tests run on both
+implementations.

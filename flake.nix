@@ -106,16 +106,7 @@
               music-py
               ;
           };
-          music-cli = pkgs.callPackage ./music-cli {
-            inherit
-              version
-              python-pin
-              py-deps
-              music-py
-              music-vfs
-              music-watch
-              ;
-          };
+          music-cli = pkgs.callPackage ./music-cli { inherit version; };
           all = pkgs.buildEnv {
             name = "music-all";
             paths = [

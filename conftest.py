@@ -56,8 +56,6 @@ def multiprocessing_set_start_method() -> None:
     # inherit imported modules, so code that detects tests via `"pytest" in sys.modules` needs this
     # environment variable (which spawned children do inherit) to know it is running under a test.
     os.environ["MUSIC_IN_TEST"] = "1"
-    # The Rust CLI runs the commands that are not ported yet in the Python CLI of this interpreter.
-    os.environ["MUSIC_PYTHON"] = sys.executable
 
 
 @pytest.fixture(autouse=True)

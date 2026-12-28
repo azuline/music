@@ -130,6 +130,7 @@ from music import (
     update_cache,
     update_cache_for_releases,
 )
+from music.common import ported
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,10 @@ STORED_DATA_FILE_REGEX = re.compile(r"\.rose\.([^.]+)\.toml")
 
 # The signal that tells a mounted virtual filesystem to reload its configuration. llfuse reserves
 # SIGHUP (stop serving and unmount) and SIGUSR1 (internal) while the filesystem is mounted.
+ROOT_INODE: int = llfuse.ROOT_INODE
+# The error of a failed filesystem operation. `errno` is its error code.
+FUSEError = ported(llfuse.FUSEError)
+
 RELOAD_SIGNAL = signal.SIGUSR2
 
 K = TypeVar("K")
@@ -1418,6 +1423,7 @@ class INodeMapper:
         del self._path_to_inode_map[sold]
 
 
+@ported
 class VirtualFS(llfuse.Operations):  # type: ignore
     """
     This is the virtual filesystem class, which implements commands by delegating the Music-specific
@@ -1873,6 +1879,7 @@ class VirtualFS(llfuse.Operations):  # type: ignore
         )
 
 
+@ported
 def mount_virtualfs(
     c: Config,
     debug: bool = False,
@@ -1908,6 +1915,7 @@ def mount_virtualfs(
         llfuse.close()
 
 
+@ported
 def validate_virtualfs_config(c: Config) -> None:
     """Raise if the virtual filesystem cannot serve this configuration."""
     c.validate_path_templates_expensive()
@@ -1999,6 +2007,7 @@ def _register_mounted_pid(c: Config) -> Iterator[None]:
             path.unlink(missing_ok=True)
 
 
+@ported
 def reload_virtualfs(c: Config) -> list[int]:
     """
     Signal every mounted virtual filesystem to reload its configuration. Returns the PIDs of the
@@ -2025,5 +2034,6 @@ def reload_virtualfs(c: Config) -> list[int]:
     return pids
 
 
+@ported
 def unmount_virtualfs(c: Config) -> None:
     subprocess.run(["umount", str(c.vfs.mount_dir)])
