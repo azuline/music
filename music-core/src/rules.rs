@@ -1353,6 +1353,10 @@ fn parse_python_template(regex: &fancy_regex::Regex, template: &str) -> std::res
             Some('n') => literal.push('\n'),
             Some('t') => literal.push('\t'),
             Some('r') => literal.push('\r'),
+            Some('a') => literal.push('\x07'),
+            Some('b') => literal.push('\x08'),
+            Some('f') => literal.push('\x0c'),
+            Some('v') => literal.push('\x0b'),
             Some('\\') => literal.push('\\'),
             Some(c) if c.is_ascii_alphabetic() => return Err(format!("bad escape \\{c}")),
             Some(c) => {
@@ -1889,6 +1893,7 @@ mod tests {
             (r"\bfoo\Z", "bar", "foo foo", "foo bar"),
             (r"(.)\1", r"\1", "aabbc", "abc"),
             ("a", r"\n\t\\", "a", "\n\t\\"),
+            ("a", r"\a\b\f\r\v", "a", "\x07\x08\x0c\r\x0b"),
             // Octal escapes: a leading zero, or three octal digits.
             ("(a)(b)(c)(d)", r"\040\4\0\101\08", "abcd", " d\0A\08"),
         ];
