@@ -16,21 +16,19 @@ from music.collages import add_release_to_collage, create_collage, remove_releas
 from music.common import Artist
 from music.config import Config
 from music.playlists import add_track_to_playlist, create_playlist
-from music.rule_parser import Action, Matcher, Rule, list_matchers
+from music.releases import find_releases_matching_rule
+from music.rule_parser import Action, Matcher, Rule
 from music.rules import (
-    READ_CACHE_FILTER_THRESHOLD,
-    FastSearchResult,
     MissingConfirmerError,
     TrackTagNotAllowedError,
-    execute_metadata_actions,
     execute_metadata_rule,
     execute_stored_metadata_rules,
-    fast_search_for_matching_releases,
-    fast_search_for_matching_tracks,
-    filter_release_false_positives_using_read_cache,
-    filter_track_false_positives_using_read_cache,
-    filter_track_noops_using_read_cache,
 )
+from music.tracks import find_tracks_matching_rule, run_actions_on_track
+
+# The number of matched tracks above which the rules engine filters the matches with the read cache
+# before it reads their tags.
+READ_CACHE_FILTER_THRESHOLD = 400
 
 
 def test_rules_execution_match_substring(config: Config, source_dir: Path) -> None:
@@ -495,41 +493,13 @@ def test_run_stored_rules(config: Config, source_dir: Path) -> None:
 
 
 @pytest.mark.usefixtures("seeded_cache")
-def test_fast_search_for_matching_releases(config: Config) -> None:
-    results = fast_search_for_matching_releases(config, Matcher.parse("'releaseartist:Techno Man'"))
-    assert results == [FastSearchResult(id="r1", path=config.music_source_dir / "r1")]
-
-
-@pytest.mark.usefixtures("seeded_cache")
-def test_fast_search_for_matching_releases_invalid_tag(config: Config) -> None:
+def test_find_releases_matching_rule_invalid_tag(config: Config) -> None:
     with pytest.raises(TrackTagNotAllowedError):
-        fast_search_for_matching_releases(config, Matcher.parse("tracktitle:x"))
+        find_releases_matching_rule(config, Matcher.parse("tracktitle:x"))
     with pytest.raises(TrackTagNotAllowedError):
-        fast_search_for_matching_releases(config, Matcher.parse("trackartist:x"))
+        find_releases_matching_rule(config, Matcher.parse("trackartist:x"))
     # But allow artist tag:
-    fast_search_for_matching_releases(config, Matcher.parse("artist:x"))
-
-
-@pytest.mark.usefixtures("seeded_cache")
-def test_filter_release_false_positives_with_read_cache(config: Config) -> None:
-    matcher = Matcher.parse("releaseartist:^Man")
-    fsresults = fast_search_for_matching_releases(config, matcher)
-    assert len(fsresults) == 2
-    cacheresults = list_releases(config, [r.id for r in fsresults])
-    assert len(cacheresults) == 2
-    filteredresults = filter_release_false_positives_using_read_cache(config, matcher, cacheresults)
-    assert not filteredresults
-
-
-@pytest.mark.usefixtures("seeded_cache")
-def test_filter_track_false_positives_with_read_cache(config: Config) -> None:
-    matcher = Matcher.parse("trackartist:^Man")
-    fsresults = fast_search_for_matching_tracks(config, matcher)
-    assert len(fsresults) == 3
-    tracks = list_tracks(config, [r.id for r in fsresults])
-    assert len(tracks) == 3
-    filteredresults = filter_track_false_positives_using_read_cache(config, matcher, tracks)
-    assert not filteredresults
+    find_releases_matching_rule(config, Matcher.parse("artist:x"))
 
 
 def test_ignore_values(config: Config, source_dir: Path) -> None:
@@ -624,7 +594,8 @@ def test_release_action_is_written_to_all_tracks_of_release(config: Config, sour
 
 def test_release_action_on_single_track_is_written_to_all_tracks_of_release(config: Config, source_dir: Path) -> None:
     af2 = AudioTags.from_file(source_dir / "Test Release 1" / "02.m4a")
-    execute_metadata_actions(config, [Action.parse("releasetitle/replace:lalala")], [af2])
+    assert af2.id is not None
+    run_actions_on_track(config, af2.id, [Action.parse("releasetitle/replace:lalala")], confirm_yes=False)
     for f in ["01.m4a", "02.m4a"]:
         assert AudioTags.from_file(source_dir / "Test Release 1" / f).releasetitle == "lalala"
     assert af2.release_id is not None
@@ -719,111 +690,6 @@ def test_disctotal_matches_on_cached_count(config: Config, source_dir: Path) -> 
     assert AudioTags.from_file(source_dir / "Test Release 2" / "01.m4a").tracktitle == "Track 1"
 
 
-def _noop_filter(config: Config, source_dir: Path, matcher: str, actions: list[str]) -> list[str]:
-    rule = Rule.parse(matcher, actions)
-    tracks = filter_track_noops_using_read_cache(rule.actions, list_tracks(config))
-    return [str(t.source_path.relative_to(source_dir)) for t in tracks]
-
-
-def test_filter_track_noops_with_read_cache(config: Config, source_dir: Path) -> None:
-    all_tracks = [f"Test Release {r}/0{t}.m4a" for r in [1, 2, 3] for t in [1, 2]]
-    r1 = ["Test Release 1/01.m4a", "Test Release 1/02.m4a"]
-    r2 = ["Test Release 2/01.m4a", "Test Release 2/02.m4a"]
-    r3 = ["Test Release 3/01.m4a", "Test Release 3/02.m4a"]
-
-    # Single-value tags.
-    assert _noop_filter(config, source_dir, "label:Cool", ["tracktitle/replace:Track 1"]) == [
-        "Test Release 1/02.m4a",
-        "Test Release 2/02.m4a",
-        "Test Release 3/02.m4a",
-    ]
-    assert _noop_filter(config, source_dir, "label:Cool", ["releasetitle:Carly/sed:Carly:Carly"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["releasetitle:Carly/sed:Carly:Rae"]) == r2
-    assert _noop_filter(config, source_dir, "label:Cool", ["releasedate/replace:1990-02-05"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["releasedate/replace:1990"]) == all_tracks
-    assert _noop_filter(config, source_dir, "label:Cool", ["releasetype/replace:album"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["edition/delete"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["media/delete"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["media/replace:CD"]) == all_tracks
-    # Multi-value tags.
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre:^Dream Pop$/delete"]) == r2
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre:^R&B$/replace:Rhythm;Blues"]) == r3
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre:^Shoegaze$/replace:Dream Pop"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["trackartist[main]/add:BLACKPINK"]) == [*r2, *r3]
-    assert _noop_filter(config, source_dir, "label:Cool", ["trackartist/split: & "]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["trackartist:^BLACKPINK$/replace:BP"]) == r1
-    # Datafile tags.
-    assert _noop_filter(config, source_dir, "label:Cool", ["new/replace:false"]) == r1
-    assert _noop_filter(config, source_dir, "label:Cool", ["rating/delete"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["rating/replace:5"]) == all_tracks
-    # Copy actions.
-    assert _noop_filter(config, source_dir, "label:Cool", ["tracktitle/copy:tracktitle"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["trackartist[main]/copy:trackartist[main]"]) == []
-    assert _noop_filter(config, source_dir, "label:Cool", ["descriptor/copy:genre"]) == all_tracks
-    # If any action in a chain changes a tag, the track is kept.
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre:^Dream Pop$/delete", "new/replace:false"]) == [
-        *r1,
-        *r2,
-    ]
-
-
-def test_filter_track_noops_with_read_cache_keeps_undeterminable(config: Config, source_dir: Path) -> None:
-    all_tracks = [f"Test Release {r}/0{t}.m4a" for r in [1, 2, 3] for t in [1, 2]]
-    # The cache normalizes track and disc numbers, so they cannot be compared against the tags.
-    assert _noop_filter(config, source_dir, "label:Cool", ["discnumber/replace:1"]) == all_tracks
-    assert _noop_filter(config, source_dir, "label:Cool", ["tracktitle/copy:tracknumber"]) == all_tracks
-    # Invalid values are kept so that the executor raises on them.
-    assert _noop_filter(config, source_dir, "label:Cool", ["new/replace:lalala"]) == all_tracks
-    assert _noop_filter(config, source_dir, "label:Cool", ["rating/replace:lalala"]) == all_tracks
-    # The tracks of a release share its datafile, so a copy into it depends on every track.
-    assert _noop_filter(config, source_dir, "label:Cool", ["new/copy:new"]) == all_tracks
-    # A missing title is cached as a default value.
-    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
-    af.tracktitle = None
-    af.flush(config)
-    update_cache(config)
-    assert _noop_filter(config, source_dir, "label:Cool", ["tracktitle/replace:Unknown Title"]) == all_tracks
-    # A release tag copied from a track tag reads the first matched track of the release, so the
-    # track whose title already equals the edition is kept.
-    for f in ["01.m4a", "02.m4a"]:
-        af = AudioTags.from_file(source_dir / "Test Release 1" / f)
-        af.edition = "Track 2"
-        af.flush(config)
-    update_cache(config)
-    assert _noop_filter(config, source_dir, "label:Cool", ["edition/copy:tracktitle"]) == all_tracks
-
-
-def test_filter_track_noops_keeps_tags_deduplicated_by_cache(config: Config, source_dir: Path) -> None:
-    all_tracks = [f"Test Release {r}/0{t}.m4a" for r in [1, 2, 3] for t in [1, 2]]
-    r2 = ["Test Release 2/01.m4a", "Test Release 2/02.m4a"]
-    # The cache drops duplicate values, so it cannot prove that an action which rewrites one of
-    # these tags leaves the on-disk values unchanged.
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre/add:K-Pop"]) == all_tracks
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre:^Dream Pop$/replace:Dream Pop"]) == r2
-    assert _noop_filter(config, source_dir, "label:Cool", ["label/copy:label"]) == all_tracks
-    # An action whose pattern matches none of the values returns them untouched, duplicates included.
-    assert _noop_filter(config, source_dir, "label:Cool", ["genre:^Shoegaze$/replace:K-Pop"]) == []
-
-
-def test_filter_track_noops_ignores_artist_aliases(config: Config, source_dir: Path) -> None:
-    config = dataclasses.replace(
-        config,
-        artist_aliases_map={"BLACKPINK": ["JISOO"]},
-        artist_aliases_parents_map={"JISOO": ["BLACKPINK"]},
-    )
-    af = AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a")
-    af.trackartists.main = [Artist("JISOO")]
-    af.flush(config)
-    update_cache(config)
-    # BLACKPINK is only present as an alias of JISOO on this track, so adding it is a change.
-    assert "Test Release 1/01.m4a" in _noop_filter(
-        config, source_dir, "label:Cool", ["trackartist[main]/add:BLACKPINK"]
-    )
-    assert "Test Release 1/02.m4a" not in _noop_filter(
-        config, source_dir, "label:Cool", ["trackartist[main]/add:BLACKPINK"]
-    )
-
-
 def test_rules_execution_on_broad_match_writes_only_changes(config: Config, source_dir: Path) -> None:
     # Above READ_CACHE_FILTER_THRESHOLD matched tracks, the rule engine filters the matches with the
     # read cache before reading tags. Build a library large enough to take that path.
@@ -853,12 +719,8 @@ def test_rules_execution_on_broad_match_writes_only_changes(config: Config, sour
 
 
 @pytest.mark.usefixtures("seeded_cache")
-def test_fast_search_for_matching_releases_empty_value(config: Config) -> None:
-    matcher = Matcher.parse("media:^$")
-    fsresults = fast_search_for_matching_releases(config, matcher)
-    releases = filter_release_false_positives_using_read_cache(
-        config, matcher, list_releases(config, [r.id for r in fsresults])
-    )
+def test_find_releases_matching_rule_empty_value(config: Config) -> None:
+    releases = find_releases_matching_rule(config, Matcher.parse("media:^$"))
     assert {r.id for r in releases} == {"r1", "r3", "r4"}
 
 
@@ -962,11 +824,7 @@ def test_rules_execution_negated_matcher_on_missing_tags(config: Config, source_
     update_cache(config)
     big_tags = [AudioTags.from_file(big_release / f"{i:03d}.opus") for i in (0, READ_CACHE_FILTER_THRESHOLD - 1)]
     for value, (matcher, expected) in enumerate(cases, start=201):
-        # An expression in which every matcher is negated cannot be narrowed by the fast search.
-        only_negated = not list_matchers(Matcher.parse(matcher), include_negated=False)
         matcher = f"({matcher}) and not 'releasetitle:^A Cool Album$'"
-        if only_negated:
-            assert len(fast_search_for_matching_tracks(config, Matcher.parse(matcher))) > READ_CACHE_FILTER_THRESHOLD
         assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
     assert [
         AudioTags.from_file(big_release / f"{i:03d}.opus") for i in (0, READ_CACHE_FILTER_THRESHOLD - 1)
@@ -1000,22 +858,21 @@ def test_rules_execution_de_morgan_and_double_negation(config: Config, source_di
         assert _run_and_list_changed_tracks(config, source_dir, matcher, str(value)) == expected, matcher
         update_cache(config)
 
-    # The fast search finds a superset of the matches: a negated matcher cannot be searched for, so
-    # it selects every track. A matcher that is negated twice is searched for again.
-    def fast_search(matcher: str) -> list[str]:
-        results = fast_search_for_matching_tracks(config, Matcher.parse(matcher))
-        return sorted(str(r.path.relative_to(source_dir)) for r in results)
+    # A matcher that is negated twice matches what the matcher does.
+    def matched(matcher: str) -> list[str]:
+        results = find_tracks_matching_rule(config, Matcher.parse(matcher))
+        return sorted(str(r.source_path.relative_to(source_dir)) for r in results)
 
-    assert fast_search(b) == [r1t1, r1t2]
-    assert fast_search(f"not {b}") == everything
-    assert fast_search(f"not not {b}") == [r1t1, r1t2]
-    assert fast_search(f"not not not {b}") == everything
-    assert fast_search(f"not ({b} and releasetitle:Carly)") == everything
-    assert fast_search(f"not ({b} or releasetitle:Carly)") == everything
-    assert fast_search(f"not (not {b} or not releasetitle:Blackpink)") == [r1t1, r1t2]
-    assert fast_search(f"not (not {b} and not releasetitle:Carly)") == [r1t1, r1t2, r2t1, r2t2]
-    assert fast_search(f"not {b} and releasetitle:Carly") == [r2t1, r2t2]
-    assert fast_search(f"not {b} or releasetitle:Carly") == everything
+    assert matched(b) == [r1t1, r1t2]
+    assert matched(f"not {b}") == [r2t1, r2t2, r3t1, r3t2]
+    assert matched(f"not not {b}") == [r1t1, r1t2]
+    assert matched(f"not not not {b}") == [r2t1, r2t2, r3t1, r3t2]
+    assert matched(f"not ({b} and releasetitle:Carly)") == everything
+    assert matched(f"not ({b} or releasetitle:Carly)") == [r3t1, r3t2]
+    assert matched(f"not (not {b} or not releasetitle:Blackpink)") == [r1t1, r1t2]
+    assert matched(f"not (not {b} and not releasetitle:Carly)") == [r1t1, r1t2, r2t1, r2t2]
+    assert matched(f"not {b} and releasetitle:Carly") == [r2t1, r2t2]
+    assert matched(f"not {b} or releasetitle:Carly") == [r2t1, r2t2, r3t1, r3t2]
 
 
 def test_run_stored_rules_boolean_expression(config: Config, source_dir: Path) -> None:
@@ -1049,10 +906,7 @@ def test_rules_compositiondate_range(config: Config, source_dir: Path) -> None:
         execute_metadata_rule(config, Rule.parse(matcher, actions), confirm_yes=False)
 
     def matched_releases(matcher: str) -> list[str]:
-        results = fast_search_for_matching_releases(config, Matcher.parse(matcher))
-        releases = filter_release_false_positives_using_read_cache(
-            config, Matcher.parse(matcher), [r for r in list_releases(config) if r.id in {x.id for x in results}]
-        )
+        releases = find_releases_matching_rule(config, Matcher.parse(matcher))
         return sorted(r.source_path.name for r in releases)
 
     span = MusicDateRange(MusicDate(1804), MusicDate(1808))
@@ -1073,14 +927,6 @@ def test_rules_compositiondate_range(config: Config, source_dir: Path) -> None:
     assert matched_releases("compositiondate:^1808") == []
     assert matched_releases("compositiondate:^1804$") == []
     assert matched_releases("compositiondate:1806") == []
-
-    # Replacing the range with the same range, in any accepted format, is a no-op.
-    assert _noop_filter(config, source_dir, "compositiondate:1804", ["compositiondate/replace:1804-1808"]) == []
-    assert _noop_filter(config, source_dir, "compositiondate:1804", ["compositiondate/replace:1804/1808"]) == []
-    assert _noop_filter(config, source_dir, "compositiondate:1804", ["compositiondate/replace:1804-1809"]) == [
-        "Test Release 1/01.m4a",
-        "Test Release 1/02.m4a",
-    ]
 
     # A sed action edits the string format of the range.
     run("compositiondate:^1804-1808$", ["compositiondate/sed:1808$:1810"])

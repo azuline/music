@@ -1764,7 +1764,9 @@ mod tests {
     use super::*;
     use crate::rule_parser::SedPattern;
 
-    use crate::cache::list_tracks;
+    use crate::audiotags::AudioTags;
+    use crate::cache::{list_releases, list_tracks, update_cache};
+    use crate::common::Artist;
     use crate::testing::TestLibrary;
 
     fn rule(matcher: &str, actions: &[&str]) -> Rule {
@@ -1943,5 +1945,176 @@ mod tests {
                 "{needle} on {value}"
             );
         }
+    }
+
+    /// The paths of the tracks that the actions may change, as far as the read cache can tell.
+    fn noop_filter(library: &TestLibrary, c: &Config, actions: &[&str]) -> Vec<String> {
+        let rule = rule("label:Cool", actions);
+        let source_dir = library.source_dir();
+        filter_track_noops_using_read_cache(&rule.actions, list_tracks(c, None).unwrap())
+            .into_iter()
+            .map(|t| {
+                t.source_path
+                    .strip_prefix(&source_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    fn all_tracks() -> Vec<String> {
+        [1, 2, 3]
+            .iter()
+            .flat_map(|r| [1, 2].map(|t| format!("Test Release {r}/0{t}.m4a")))
+            .collect()
+    }
+
+    fn release_tracks(r: usize) -> Vec<String> {
+        [1, 2].map(|t| format!("Test Release {r}/0{t}.m4a")).to_vec()
+    }
+
+    #[test]
+    fn test_filter_track_noops_with_read_cache() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let filter = |actions: &[&str]| noop_filter(&library, c, actions);
+        let none: Vec<String> = vec![];
+        let (r1, r2, r3) = (release_tracks(1), release_tracks(2), release_tracks(3));
+
+        // Single-value tags.
+        assert_eq!(
+            filter(&["tracktitle/replace:Track 1"]),
+            ["Test Release 1/02.m4a", "Test Release 2/02.m4a", "Test Release 3/02.m4a"]
+        );
+        assert_eq!(filter(&["releasetitle:Carly/sed:Carly:Carly"]), none);
+        assert_eq!(filter(&["releasetitle:Carly/sed:Carly:Rae"]), r2);
+        assert_eq!(filter(&["releasedate/replace:1990-02-05"]), none);
+        assert_eq!(filter(&["releasedate/replace:1990"]), all_tracks());
+        assert_eq!(filter(&["releasetype/replace:album"]), none);
+        assert_eq!(filter(&["edition/delete"]), none);
+        assert_eq!(filter(&["media/delete"]), none);
+        assert_eq!(filter(&["media/replace:CD"]), all_tracks());
+        // Multi-value tags.
+        assert_eq!(filter(&["genre:^Dream Pop$/delete"]), r2);
+        assert_eq!(filter(&["genre:^R&B$/replace:Rhythm;Blues"]), r3);
+        assert_eq!(filter(&["genre:^Shoegaze$/replace:Dream Pop"]), none);
+        assert_eq!(filter(&["trackartist[main]/add:BLACKPINK"]), [r2.clone(), r3.clone()].concat());
+        assert_eq!(filter(&["trackartist/split: & "]), none);
+        assert_eq!(filter(&["trackartist:^BLACKPINK$/replace:BP"]), r1);
+        // Datafile tags.
+        assert_eq!(filter(&["new/replace:false"]), r1);
+        assert_eq!(filter(&["rating/delete"]), none);
+        assert_eq!(filter(&["rating/replace:5"]), all_tracks());
+        // Copy actions.
+        assert_eq!(filter(&["tracktitle/copy:tracktitle"]), none);
+        assert_eq!(filter(&["trackartist[main]/copy:trackartist[main]"]), none);
+        assert_eq!(filter(&["descriptor/copy:genre"]), all_tracks());
+        // If any action in a chain changes a tag, the track is kept.
+        assert_eq!(
+            filter(&["genre:^Dream Pop$/delete", "new/replace:false"]),
+            [r1.clone(), r2.clone()].concat()
+        );
+
+        // The cache drops duplicate values, so it cannot prove that an action which rewrites one of
+        // these tags leaves the on-disk values unchanged.
+        assert_eq!(filter(&["genre/add:K-Pop"]), all_tracks());
+        assert_eq!(filter(&["genre:^Dream Pop$/replace:Dream Pop"]), r2);
+        assert_eq!(filter(&["label/copy:label"]), all_tracks());
+        // An action whose pattern matches none of the values returns them untouched, duplicates
+        // included.
+        assert_eq!(filter(&["genre:^Shoegaze$/replace:K-Pop"]), none);
+
+        // Replacing a date range with the same range, in any accepted format, is a no-op.
+        let range = rule("releasetitle:Blackpink", &["compositiondate/replace:1804-1808"]);
+        execute_metadata_rule(c, &range, &mut ExecuteOptions::default()).unwrap();
+        let others = [r2.clone(), r3.clone()].concat();
+        assert_eq!(filter(&["compositiondate/replace:1804-1808"]), others);
+        assert_eq!(filter(&["compositiondate/replace:1804/1808"]), others);
+        assert_eq!(filter(&["compositiondate/replace:1804-1809"]), all_tracks());
+    }
+
+    #[test]
+    fn test_filter_track_noops_with_read_cache_keeps_undeterminable() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let filter = |actions: &[&str]| noop_filter(&library, c, actions);
+        let first = library.source_dir().join("Test Release 1");
+
+        // The cache normalizes track and disc numbers, so they cannot be compared against the tags.
+        assert_eq!(filter(&["discnumber/replace:1"]), all_tracks());
+        assert_eq!(filter(&["tracktitle/copy:tracknumber"]), all_tracks());
+        // Invalid values are kept so that the executor raises on them.
+        assert_eq!(filter(&["new/replace:lalala"]), all_tracks());
+        assert_eq!(filter(&["rating/replace:lalala"]), all_tracks());
+        // The tracks of a release share its datafile, so a copy into it depends on every track.
+        assert_eq!(filter(&["new/copy:new"]), all_tracks());
+        // A missing title is cached as a default value.
+        let mut af = AudioTags::from_file(&first.join("01.m4a")).unwrap();
+        af.tracktitle = None;
+        af.flush(false, true).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(filter(&["tracktitle/replace:Unknown Title"]), all_tracks());
+        // A release tag copied from a track tag reads the first matched track of the release, so the
+        // track whose title already equals the edition is kept.
+        for f in ["01.m4a", "02.m4a"] {
+            let mut af = AudioTags::from_file(&first.join(f)).unwrap();
+            af.edition = Some("Track 2".to_string());
+            af.flush(false, true).unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        assert_eq!(filter(&["edition/copy:tracktitle"]), all_tracks());
+    }
+
+    #[test]
+    fn test_filter_track_noops_ignores_artist_aliases() {
+        let library = TestLibrary::new();
+        let mut c = library.config.clone();
+        c.artist_aliases_map = [("BLACKPINK".to_string(), vec!["JISOO".to_string()])].into();
+        c.artist_aliases_parents_map = [("JISOO".to_string(), vec!["BLACKPINK".to_string()])].into();
+        let mut af = AudioTags::from_file(&library.source_dir().join("Test Release 1/01.m4a")).unwrap();
+        af.trackartists.main = vec![Artist::new("JISOO")];
+        af.flush(false, true).unwrap();
+        update_cache(&c, false, false).unwrap();
+        // BLACKPINK is only present as an alias of JISOO on this track, so adding it is a change.
+        let kept = noop_filter(&library, &c, &["trackartist[main]/add:BLACKPINK"]);
+        assert!(kept.contains(&"Test Release 1/01.m4a".to_string()));
+        assert!(!kept.contains(&"Test Release 1/02.m4a".to_string()));
+    }
+
+    /// The fast search may match more than the matcher does; the read cache filters those out.
+    #[test]
+    fn test_fast_search_and_read_cache_filters() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let matcher = |raw: &str| crate::rule_parser::Matcher::parse(raw, "matcher").unwrap();
+
+        // A release tag is searched for on releases, and a track tag is not.
+        let m = matcher("'releasetitle:^I Love Blackpink$'");
+        let found = fast_search_for_matching_releases(c, &m, true).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, library.release_id("Test Release 1"));
+        assert_eq!(found[0].path, library.source_dir().join("Test Release 1"));
+        assert!(fast_search_for_matching_releases(c, &matcher("tracktitle:x"), true).is_err());
+        assert!(fast_search_for_matching_releases(c, &matcher("trackartist:x"), true).is_err());
+        assert!(fast_search_for_matching_releases(c, &matcher("artist:x"), true).is_ok());
+
+        // The full text search matches substrings, so a strict pattern has false positives, which
+        // the read cache then filters out.
+        let m = matcher("releasetitle:^Love");
+        let found = fast_search_for_matching_releases(c, &m, true).unwrap();
+        assert_eq!(found.len(), 3);
+        let ids: Vec<String> = found.into_iter().map(|r| r.id).collect();
+        let releases = list_releases(c, Some(&ids), true).unwrap();
+        assert_eq!(releases.len(), 3);
+        assert!(filter_release_false_positives_using_read_cache(c, &m, releases, true).unwrap().is_empty());
+
+        let m = matcher("tracktitle:^rack");
+        let found = fast_search_for_matching_tracks(c, &m, None).unwrap();
+        assert_eq!(found.len(), 6);
+        let ids: Vec<String> = found.into_iter().map(|r| r.id).collect();
+        let tracks = list_tracks(c, Some(&ids)).unwrap();
+        assert_eq!(tracks.len(), 6);
+        assert!(filter_track_false_positives_using_read_cache(c, &m, tracks).unwrap().is_empty());
     }
 }
