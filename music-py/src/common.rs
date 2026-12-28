@@ -129,22 +129,81 @@ pub fn normalize_unicode<'py>(x: Bound<'py, PyString>) -> PyResult<Bound<'py, Py
 /// Normalize the text between the lone surrogates and keep the surrogates. A surrogate neither
 /// decomposes nor combines with its neighbors, so this equals normalizing the whole string.
 fn normalize_unicode_with_surrogates<'py>(x: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    map_text_between_surrogates(x, |valid| common::normalize_unicode(valid).into_owned())
+}
+
+/// Transform the text between the lone surrogates of a string and keep the surrogates.
+fn map_text_between_surrogates<'py>(
+    x: &Bound<'py, PyString>,
+    f: impl Fn(&str) -> String,
+) -> PyResult<Bound<'py, PyString>> {
     let encoded = x
         .call_method1("encode", ("utf-8", "surrogatepass"))?
         .cast_into::<PyBytes>()?;
     let mut rest = encoded.as_bytes();
-    let mut normalized = Vec::with_capacity(rest.len());
+    let mut mapped = Vec::with_capacity(rest.len());
     while !rest.is_empty() {
         let valid = match std::str::from_utf8(rest) {
             Ok(valid) => valid,
             Err(e) => std::str::from_utf8(&rest[..e.valid_up_to()]).expect("validated by the failed decode"),
         };
-        normalized.extend_from_slice(common::normalize_unicode(valid).as_bytes());
+        mapped.extend_from_slice(f(valid).as_bytes());
         // Whatever stops the decode is a surrogate, which surrogatepass encodes into three bytes.
         let surrogate_end = (valid.len() + 3).min(rest.len());
-        normalized.extend_from_slice(&rest[valid.len()..surrogate_end]);
+        mapped.extend_from_slice(&rest[valid.len()..surrogate_end]);
         rest = &rest[surrogate_end..];
     }
-    let decoded = PyBytes::new(x.py(), &normalized).call_method1("decode", ("utf-8", "surrogatepass"))?;
+    let decoded = PyBytes::new(x.py(), &mapped).call_method1("decode", ("utf-8", "surrogatepass"))?;
     Ok(decoded.cast_into::<PyString>()?)
+}
+
+/// Sanitize a name that Python decoded from a filename. Only a name that is not truncated may have
+/// lone surrogates, which a truncation to a number of UTF-8 bytes cannot encode. Illegal characters
+/// and diacritics are replaced within the text between the surrogates, which are neither.
+fn sanitize<'py>(
+    c: &Bound<'py, PyAny>,
+    name: &Bound<'py, PyString>,
+    enforce_maxlen: bool,
+    f: impl Fn(&str, Option<usize>) -> String,
+) -> PyResult<Bound<'py, PyString>> {
+    if enforce_maxlen {
+        let max_bytes: usize = c.getattr("max_filename_bytes")?.extract()?;
+        return Ok(PyString::new(name.py(), &f(name.to_str()?, Some(max_bytes))));
+    }
+    match name.to_str() {
+        Ok(valid) => Ok(PyString::new(name.py(), &f(valid, None))),
+        Err(_) => map_text_between_surrogates(name, |valid| f(valid, None)),
+    }
+}
+
+/// Replace illegal characters and truncate. We have 255 bytes in ext4, and we truncate to 240 in
+/// order to leave room for any collision numbers.
+///
+/// enforce_maxlen is for host filesystems, which are sometimes subject to length constraints (e.g.
+/// ext4).
+#[pyfunction]
+#[pyo3(signature = (c, name, enforce_maxlen, *, sanitize_diacritics=false))]
+pub fn sanitize_dirname<'py>(
+    c: &Bound<'py, PyAny>,
+    name: &Bound<'py, PyString>,
+    enforce_maxlen: bool,
+    sanitize_diacritics: bool,
+) -> PyResult<Bound<'py, PyString>> {
+    sanitize(c, name, enforce_maxlen, |name, max_bytes| {
+        common::sanitize_dirname_within(name, max_bytes, sanitize_diacritics)
+    })
+}
+
+/// Same as sanitize dirname, except we preserve file extension.
+#[pyfunction]
+#[pyo3(signature = (c, name, enforce_maxlen, sanitize_diacritics=false))]
+pub fn sanitize_filename<'py>(
+    c: &Bound<'py, PyAny>,
+    name: &Bound<'py, PyString>,
+    enforce_maxlen: bool,
+    sanitize_diacritics: bool,
+) -> PyResult<Bound<'py, PyString>> {
+    sanitize(c, name, enforce_maxlen, |name, max_bytes| {
+        common::sanitize_filename_within(name, max_bytes, sanitize_diacritics)
+    })
 }

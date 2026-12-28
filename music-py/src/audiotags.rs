@@ -305,7 +305,7 @@ fn audio_tags_from_py(tags: &Bound<'_, PyAny>) -> PyResult<audiotags::AudioTags>
     })
 }
 
-fn audio_tags_to_py<'py>(
+pub fn audio_tags_to_py<'py>(
     cls: &Bound<'py, PyAny>,
     tags: &audiotags::AudioTags,
     path: &Bound<'py, PyAny>,

@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use toml::{Table, Value};
 
 use crate::common::{normalize_unicode, parse_int, repr_float, repr_str};
+use crate::rule_parser::{Matcher, MatcherExpression, Rule};
 use crate::templates::{PathTemplate, PathTemplateConfig, PathTemplateTriad};
 
 #[derive(Debug)]
@@ -36,23 +37,6 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
-
-/// Whether the syntax of the rules in a configuration is valid, as an error message if it is not.
-///
-/// The rule parser is not ported yet, so its caller checks the syntax for us, and the configuration
-/// holds the rules as they are written. This goes away once the rule parser is ported.
-pub trait RuleSyntax {
-    fn check_matcher(&self, matcher: &str) -> Result<(), String>;
-    fn check_rule(&self, rule: &StoredRule) -> Result<(), String>;
-}
-
-/// A rule in the configuration, as it is written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredRule {
-    pub matcher: String,
-    pub actions: Vec<String>,
-    pub ignore: Vec<String>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VirtualViewEntity {
@@ -116,8 +100,7 @@ pub struct VirtualViewConfig {
     /// The name of the directory.
     pub name: String,
     pub entity: VirtualViewEntity,
-    /// The matcher, as it is written. See `RuleSyntax`.
-    pub matcher: Option<String>,
+    pub matcher: Option<MatcherExpression>,
     /// Views without release directories only use the `track` template. See
     /// `VirtualViewEntity::template_keys`.
     pub path_templates: PathTemplateTriad,
@@ -130,7 +113,7 @@ impl VirtualViewConfig {
         let view = |name: &str, entity, matcher: Option<&str>, path_templates: &PathTemplateTriad| VirtualViewConfig {
             name: name.to_owned(),
             entity,
-            matcher: matcher.map(str::to_owned),
+            matcher: matcher.map(|m| Matcher::parse(m, "matcher").expect("the default matchers are valid")),
             path_templates: path_templates.clone(),
         };
         vec![
@@ -182,11 +165,7 @@ impl VirtualViewConfig {
     }
 
     /// Modifies `data` by deleting any keys read. The error is the reason that the view is invalid.
-    fn parse(
-        data: &mut Table,
-        path_templates: &PathTemplateConfig,
-        rule_syntax: &dyn RuleSyntax,
-    ) -> Result<VirtualViewConfig, String> {
+    fn parse(data: &mut Table, path_templates: &PathTemplateConfig) -> Result<VirtualViewConfig, String> {
         for key in ["name", "entity"] {
             if !data.contains_key(key) {
                 return Err(format!("Missing key `{key}`"));
@@ -223,8 +202,7 @@ impl VirtualViewConfig {
                 if matches!(entity, VirtualViewEntity::Collage | VirtualViewEntity::Playlist) {
                     return Err(format!("`matcher` is not supported for {entity} views"));
                 }
-                rule_syntax.check_matcher(&matcher)?;
-                Some(matcher)
+                Some(Matcher::parse(&matcher, "matcher").map_err(|e| e.to_string())?)
             }
             Some(matcher) => return Err(format!("`matcher` must be a str: got {}", type_name(&matcher))),
         };
@@ -305,7 +283,6 @@ impl VirtualFSConfig {
         cfgpath: &Path,
         data: &mut Table,
         path_templates: &PathTemplateConfig,
-        rule_syntax: &dyn RuleSyntax,
     ) -> Result<VirtualFSConfig, ConfigError> {
         let cfgpath = cfgpath.display();
         let invalid = |key: &str, reason: String| {
@@ -344,7 +321,7 @@ impl VirtualFSConfig {
                     type_name(&rawview)
                 )));
             };
-            let view = VirtualViewConfig::parse(&mut rawview, path_templates, rule_syntax).map_err(&invalid_view)?;
+            let view = VirtualViewConfig::parse(&mut rawview, path_templates).map_err(&invalid_view)?;
             if views.iter().any(|v| v.name == view.name) {
                 return Err(invalid_view(format!(
                     "`name` must be unique: got multiple views named {}",
@@ -483,15 +460,14 @@ pub struct Config {
     pub label_aliases_parents_map: IndexMap<String, Vec<String>>,
 
     pub path_templates: PathTemplateConfig,
-    /// The rules, as they are written. See `RuleSyntax`.
-    pub stored_metadata_rules: Vec<StoredRule>,
+    pub stored_metadata_rules: Vec<Rule>,
 
     pub vfs: VirtualFSConfig,
 }
 
 impl Config {
     /// Read the configuration file at `config_path_override`, or at the default path if None.
-    pub fn parse(config_path_override: Option<&Path>, rule_syntax: &dyn RuleSyntax) -> Result<Config, ConfigError> {
+    pub fn parse(config_path_override: Option<&Path>) -> Result<Config, ConfigError> {
         // As we parse, delete consumed values from the data table. If any are left over at the end
         // of the config, warn that unknown config keys were found.
         let cfgpath = config_path_override.map_or_else(config_path, Path::to_path_buf);
@@ -622,7 +598,7 @@ impl Config {
             None => vec![],
             Some(Value::Array(rules)) => rules
                 .iter()
-                .map(|rule| parse_stored_rule(cfgpath, rule, rule_syntax))
+                .map(|rule| parse_stored_rule(cfgpath, rule))
                 .collect::<Result<Vec<_>, _>>()?,
             Some(rules) => {
                 return Err(invalid(
@@ -635,8 +611,8 @@ impl Config {
         let path_templates = parse_path_templates(cfgpath, &mut data)?;
 
         let vfs = match data.get_mut("vfs") {
-            Some(Value::Table(vfs)) => VirtualFSConfig::parse(cfgpath, vfs, &path_templates, rule_syntax)?,
-            None => VirtualFSConfig::parse(cfgpath, &mut Table::new(), &path_templates, rule_syntax)?,
+            Some(Value::Table(vfs)) => VirtualFSConfig::parse(cfgpath, vfs, &path_templates)?,
+            None => VirtualFSConfig::parse(cfgpath, &mut Table::new(), &path_templates)?,
             Some(vfs) => return Err(invalid("vfs", &format!("Must be a table: got {}", type_name(vfs)))),
         };
 
@@ -711,7 +687,7 @@ impl Config {
 }
 
 /// The characters that are replaced in the names of files and directories.
-const ILLEGAL_FS_CHARS: [char; 9] = [':', '?', '<', '>', '\\', '*', '|', '"', '/'];
+pub const ILLEGAL_FS_CHARS: [char; 9] = [':', '?', '<', '>', '\\', '*', '|', '"', '/'];
 
 /// The default path of the configuration file: `config.toml` in the user's `music` config
 /// directory.
@@ -817,7 +793,7 @@ fn parse_aliases(value: Option<Value>, entity: &str) -> Option<(AliasesMap, Alia
     Some((aliases_map, aliases_parents_map))
 }
 
-fn parse_stored_rule(cfgpath: &Path, rule: &Value, rule_syntax: &dyn RuleSyntax) -> Result<StoredRule, ConfigError> {
+fn parse_stored_rule(cfgpath: &Path, rule: &Value) -> Result<Rule, ConfigError> {
     let cfgpath = cfgpath.display();
     let Value::Table(table) = rule else {
         return Err(ConfigError::InvalidValue(format!(
@@ -863,18 +839,12 @@ fn parse_stored_rule(cfgpath: &Path, rule: &Value, rule_syntax: &dyn RuleSyntax)
         None => vec![],
     };
 
-    let stored_rule = StoredRule {
-        matcher,
-        actions,
-        ignore,
-    };
-    rule_syntax.check_rule(&stored_rule).map_err(|e| {
+    Rule::parse(&matcher, &actions, &ignore).map_err(|e| {
         ConfigError::InvalidValue(format!(
             "Failed to parse stored_metadata_rules in configuration file ({cfgpath}): rule {}: {e}",
             repr(rule)
         ))
-    })?;
-    Ok(stored_rule)
+    })
 }
 
 /// Modifies `data` by deleting any keys read.
@@ -1051,27 +1021,6 @@ mod tests {
 
     use super::*;
 
-    /// Accepts every rule except those that contain the word "invalid".
-    struct TestRuleSyntax;
-
-    impl RuleSyntax for TestRuleSyntax {
-        fn check_matcher(&self, matcher: &str) -> Result<(), String> {
-            if matcher.contains("invalid") {
-                Err("bad matcher".to_owned())
-            } else {
-                Ok(())
-            }
-        }
-
-        fn check_rule(&self, rule: &StoredRule) -> Result<(), String> {
-            if rule.actions.iter().any(|action| action.contains("invalid")) {
-                Err("bad action".to_owned())
-            } else {
-                self.check_matcher(&rule.matcher)
-            }
-        }
-    }
-
     /// A directory for one test, which holds its configuration file, source directory, and cache.
     struct TestDir(PathBuf);
 
@@ -1103,7 +1052,7 @@ mod tests {
 
         fn parse_file(&self, text: &str) -> Result<Config, ConfigError> {
             std::fs::write(self.config_path(), text).unwrap();
-            Config::parse(Some(&self.config_path()), &TestRuleSyntax)
+            Config::parse(Some(&self.config_path()))
         }
 
         /// The message of the InvalidValue error that parsing `extra` fails with, without the part
@@ -1242,16 +1191,13 @@ mod tests {
         assert_eq!(
             c.stored_metadata_rules,
             [
-                StoredRule {
-                    matcher: "tracktitle:lala".to_owned(),
-                    actions: strings(&["replace:hihi"]),
-                    ignore: vec![],
-                },
-                StoredRule {
-                    matcher: "trackartist[main]:haha".to_owned(),
-                    actions: strings(&["replace:bibi", "split: "]),
-                    ignore: strings(&["releasetitle:blabla"]),
-                },
+                Rule::parse("tracktitle:lala", &strings(&["replace:hihi"]), &[]).unwrap(),
+                Rule::parse(
+                    "trackartist[main]:haha",
+                    &strings(&["replace:bibi", "split: "]),
+                    &strings(&["releasetitle:blabla"]),
+                )
+                .unwrap(),
             ]
         );
         // The default templates apply to every view, and are overridden per view.
@@ -1276,7 +1222,7 @@ mod tests {
                 VirtualViewConfig {
                     name: "Jazz".to_owned(),
                     entity: VirtualViewEntity::Release,
-                    matcher: Some("genre:Jazz".to_owned()),
+                    matcher: Some(Matcher::parse("genre:Jazz", "matcher").unwrap()),
                     path_templates: PathTemplateTriad {
                         release: PathTemplate::new("{{ releasetitle }} (jazz)"),
                         ..c.path_templates.releases.clone()
@@ -1296,7 +1242,7 @@ mod tests {
     fn test_config_file_errors() {
         let dir = TestDir::new();
         let missing = dir.0.join("nope.toml");
-        match Config::parse(Some(&missing), &TestRuleSyntax) {
+        match Config::parse(Some(&missing)) {
             Err(ConfigError::NotFound(message)) => {
                 assert_eq!(message, format!("Configuration file not found ({})", missing.display()));
             }
@@ -1307,7 +1253,7 @@ mod tests {
         );
         std::fs::write(dir.config_path(), b"music_source_dir = \"\xff\"").unwrap();
         assert!(matches!(
-            Config::parse(Some(&dir.config_path()), &TestRuleSyntax),
+            Config::parse(Some(&dir.config_path())),
             Err(ConfigError::Decode(m)) if m.starts_with("Failed to decode configuration file: invalid UTF-8: ")
         ));
         for text in ["", "cache_dir = '/tmp'"] {
@@ -1392,8 +1338,8 @@ mod tests {
                 "Invalid value in stored_metadata_rules: list values must be a dict: got <class 'str'>",
             ),
             (
-                "stored_metadata_rules = [{ matcher = 'x:y', actions = ['invalid'] }]",
-                "Failed to parse stored_metadata_rules: rule {'matcher': 'x:y', 'actions': ['invalid']}: bad action",
+                "stored_metadata_rules = [{ matcher = 'tracktitle:y', actions = ['invalid'] }]",
+                "Failed to parse stored_metadata_rules: rule {'matcher': 'tracktitle:y', 'actions': ['invalid']}: Failed to parse action 1, invalid syntax:\n\n    invalid\n    ^\n    Invalid action kind: must be one of {replace, sed, split, add, delete, copy}.\n",
             ),
             (
                 "vfs.artists_whitelist = ['a']\nvfs.artists_blacklist = ['b']",
@@ -1466,7 +1412,10 @@ mod tests {
                 "name = 'a'\nentity = 'collage'\nmatcher = 'genre:x'",
                 "`matcher` is not supported for collage views",
             ),
-            ("name = 'a'\nentity = 'release'\nmatcher = 'invalid'", "bad matcher"),
+            (
+                "name = 'a'\nentity = 'release'\nmatcher = 'invalid'",
+                "Failed to parse matcher, invalid syntax:\n\n    invalid\n    ^\n    Invalid tag: must be one of {",
+            ),
             (
                 "name = 'a'\nentity = 'release'\npath_templates.release = 3",
                 "`path_templates.release` must be a str",

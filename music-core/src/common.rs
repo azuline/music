@@ -6,11 +6,14 @@ use std::collections::HashSet;
 use std::fs;
 use std::hash::Hash;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use unicode_normalization::char::canonical_combining_class;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
+
+use crate::config::{Config, ILLEGAL_FS_CHARS};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -350,6 +353,137 @@ fn toml_format_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Find the file whose name equals the passed in path's name after Unicode normalization. If there
+/// are several, prefer the exact name, and then the normalized name. If there is none, return the
+/// path with its name normalized.
+///
+/// Some filesystems (ext4) treat the NFC and NFD forms of a name as two files, and MacOS programs
+/// often create files with NFD names, so a file is not always stored under its normalized name.
+pub fn find_normalized_path(path: &Path) -> PathBuf {
+    if path.exists() {
+        return path.to_path_buf();
+    }
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let name = normalize_unicode(&name.to_string_lossy()).into_owned();
+    let path = path.with_file_name(&name);
+    if !path.exists()
+        && let Some(entries) = path.parent().and_then(|parent| fs::read_dir(parent).ok())
+    {
+        for entry in entries.flatten() {
+            if normalize_unicode(&entry.file_name().to_string_lossy()) == name.as_str() {
+                return entry.path();
+            }
+        }
+    }
+    path
+}
+
+/// Replace each run of characters that are illegal in filenames with an underscore.
+fn replace_illegal_fs_chars(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut in_run = false;
+    for c in name.chars() {
+        let illegal = ILLEGAL_FS_CHARS.contains(&c);
+        if !illegal {
+            out.push(c);
+        } else if !in_run {
+            out.push('_');
+        }
+        in_run = illegal;
+    }
+    out
+}
+
+/// Truncate to a number of bytes, dropping a character that the limit cuts through, and strip the
+/// whitespace that surrounds the result.
+fn truncate_bytes(x: &str, max_bytes: usize) -> &str {
+    let mut end = x.len().min(max_bytes);
+    while !x.is_char_boundary(end) {
+        end -= 1;
+    }
+    strip(&x[..end])
+}
+
+fn finish_sanitizing(name: String, sanitize_diacritics: bool) -> String {
+    let name = if sanitize_diacritics {
+        // Normalize to non-combined characters to strip the combination characters.
+        name.nfd().filter(|c| canonical_combining_class(*c) == 0).collect()
+    } else {
+        name
+    };
+    // Normalize to combined characters for remaining special characters. MacOS programs tend to pass
+    // decomposed names instead, so the virtual filesystem normalizes the names it receives.
+    normalize_unicode(&name).into_owned()
+}
+
+/// Replace illegal characters and truncate. We have 255 bytes in ext4, and we truncate to 240 in
+/// order to leave room for any collision numbers.
+///
+/// enforce_maxlen is for host filesystems, which are sometimes subject to length constraints (e.g.
+/// ext4).
+pub fn sanitize_dirname(c: &Config, name: &str, enforce_maxlen: bool, sanitize_diacritics: bool) -> String {
+    sanitize_dirname_within(
+        name,
+        enforce_maxlen.then_some(c.max_filename_bytes),
+        sanitize_diacritics,
+    )
+}
+
+/// `sanitize_dirname`, with the length to truncate to instead of the configuration that has it.
+pub fn sanitize_dirname_within(name: &str, max_bytes: Option<usize>, sanitize_diacritics: bool) -> String {
+    let mut name = replace_illegal_fs_chars(name);
+    if let Some(max_bytes) = max_bytes {
+        name = truncate_bytes(&name, max_bytes).to_string();
+    }
+    finish_sanitizing(name, sanitize_diacritics)
+}
+
+/// Copy the contents of a file, like Python's `shutil.copyfile`: the copy does not take the
+/// permissions of the original, so a copy of a read-only file can be written to.
+pub fn copyfile(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut reader = std::fs::File::open(from)?;
+    let mut writer = std::fs::File::create(to)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    Ok(())
+}
+
+/// Split a filename into its stem and its extension, which includes the dot. The dots that a name
+/// starts with are not the start of an extension.
+pub fn splitext(name: &str) -> (&str, &str) {
+    let leading_dots = name.len() - name.trim_start_matches('.').len();
+    match name[leading_dots..].rfind('.') {
+        Some(i) => name.split_at(leading_dots + i),
+        None => (name, ""),
+    }
+}
+
+/// Same as sanitize dirname, except we preserve file extension.
+pub fn sanitize_filename(c: &Config, name: &str, enforce_maxlen: bool, sanitize_diacritics: bool) -> String {
+    sanitize_filename_within(
+        name,
+        enforce_maxlen.then_some(c.max_filename_bytes),
+        sanitize_diacritics,
+    )
+}
+
+/// `sanitize_filename`, with the length to truncate to instead of the configuration that has it.
+pub fn sanitize_filename_within(name: &str, max_bytes: Option<usize>, sanitize_diacritics: bool) -> String {
+    let mut name = replace_illegal_fs_chars(name);
+    if let Some(max_bytes) = max_bytes {
+        // Preserve the extension.
+        let (mut stem, mut ext) = splitext(&name);
+        // But ignore if the extension is longer than 6 characters; that means it's probably bullshit.
+        if ext.len() > 6 {
+            stem = &name;
+            ext = "";
+        }
+        name = format!("{}{ext}", truncate_bytes(stem, max_bytes));
+    }
+    finish_sanitizing(name, sanitize_diacritics)
 }
 
 #[cfg(test)]
