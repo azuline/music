@@ -12,4 +12,6 @@ pub mod releases;
 pub mod rule_parser;
 pub mod rules;
 pub mod templates;
+#[cfg(test)]
+mod testing;
 pub mod tracks;

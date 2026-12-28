@@ -330,3 +330,102 @@ pub fn delete_playlist_cover_art(c: &Config, playlist_name: &str) -> Result<()> 
 pub fn playlist_path(c: &Config, name: &str) -> PathBuf {
     find_normalized_path(&c.music_source_dir.join("!playlists").join(format!("{name}.toml")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::{get_playlist, get_playlist_tracks, list_playlists};
+    use crate::testing::TestLibrary;
+
+    fn track_ids(c: &Config, playlist: &str) -> Vec<String> {
+        get_playlist_tracks(c, playlist).unwrap().into_iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn test_playlist_lifecycle() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let tracks = library.track_ids();
+        // "Track 1" of two releases: the two have the same description.
+        let first = tracks[0].1.clone();
+        let second = tracks[2].1.clone();
+
+        create_playlist(c, "Mixed").unwrap();
+        assert!(playlist_path(c, "Mixed").is_file());
+        assert_eq!(list_playlists(c).unwrap(), vec!["Mixed".to_string()]);
+        assert!(matches!(
+            create_playlist(c, "Mixed"),
+            Err(PlaylistsError::PlaylistAlreadyExists(_))
+        ));
+
+        // Adding a track is idempotent, and the tracks keep the order that they were added in.
+        add_track_to_playlist(c, "Mixed", &first).unwrap();
+        add_track_to_playlist(c, "Mixed", &second).unwrap();
+        add_track_to_playlist(c, "Mixed", &first).unwrap();
+        assert_eq!(track_ids(c, "Mixed"), vec![first.clone(), second.clone()]);
+        assert!(matches!(
+            add_track_to_playlist(c, "Mixed", "nope"),
+            Err(PlaylistsError::TrackDoesNotExist(_))
+        ));
+        assert!(matches!(
+            add_track_to_playlist(c, "Nope", &first),
+            Err(PlaylistsError::PlaylistDoesNotExist(_))
+        ));
+
+        // An edit reorders and removes the tracks by their descriptions.
+        let descriptions = serialize_playlist(c, "Mixed").unwrap();
+        let lines: Vec<&str> = descriptions.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_ne!(lines[0], lines[1]);
+        upsert_playlist(c, "Mixed", &format!("{}\n{}", lines[1], lines[0]), Some(&descriptions)).unwrap();
+        assert_eq!(track_ids(c, "Mixed"), vec![second.clone(), first.clone()]);
+        assert!(matches!(
+            upsert_playlist(c, "Mixed", "Not a track", None),
+            Err(PlaylistsError::DescriptionMismatch(_))
+        ));
+        // An edit of a playlist that changed since it was serialized is rejected.
+        assert!(matches!(
+            upsert_playlist(c, "Mixed", lines[0], Some(&descriptions)),
+            Err(PlaylistsError::PlaylistModifiedDuringEdit(_))
+        ));
+
+        remove_track_from_playlist(c, "Mixed", &second).unwrap();
+        assert_eq!(track_ids(c, "Mixed"), vec![first.clone()]);
+
+        // The cover art is a file beside the playlist, which replaces the previous cover art.
+        let source = library.source_dir();
+        std::fs::write(source.join("art.jpg"), b"jpg").unwrap();
+        std::fs::write(source.join("art.png"), b"png").unwrap();
+        std::fs::write(source.join("art.txt"), b"txt").unwrap();
+        set_playlist_cover_art(c, "Mixed", &source.join("art.jpg")).unwrap();
+        set_playlist_cover_art(c, "Mixed", &source.join("art.png")).unwrap();
+        let cover = source.join("!playlists").join("Mixed.png");
+        assert!(cover.is_file());
+        assert!(!source.join("!playlists").join("Mixed.jpg").exists());
+        assert_eq!(get_playlist(c, "Mixed").unwrap().unwrap().cover_path, Some(cover.clone()));
+        assert!(matches!(
+            set_playlist_cover_art(c, "Mixed", &source.join("art.txt")),
+            Err(PlaylistsError::InvalidCoverArtFile(_))
+        ));
+
+        // Renaming moves the file, the cover art, and the cached playlist.
+        rename_playlist(c, "Mixed", "Renamed").unwrap();
+        assert!(!playlist_path(c, "Mixed").exists());
+        assert!(!cover.exists());
+        let cover = source.join("!playlists").join("Renamed.png");
+        assert_eq!(get_playlist(c, "Renamed").unwrap().unwrap().cover_path, Some(cover.clone()));
+        assert_eq!(track_ids(c, "Renamed"), vec![first]);
+
+        delete_playlist_cover_art(c, "Renamed").unwrap();
+        assert!(!cover.exists());
+        assert_eq!(get_playlist(c, "Renamed").unwrap().unwrap().cover_path, None);
+
+        delete_playlist(c, "Renamed").unwrap();
+        assert!(!playlist_path(c, "Renamed").exists());
+        assert!(list_playlists(c).unwrap().is_empty());
+        assert!(matches!(
+            delete_playlist(c, "Renamed"),
+            Err(PlaylistsError::PlaylistDoesNotExist(_))
+        ));
+    }
+}

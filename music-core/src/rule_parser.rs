@@ -1519,3 +1519,236 @@ pub fn stringify_tags(tags_input: &[Tag]) -> String {
     }
     tags.join(",")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MISSING_OPERATOR: &str = "Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.";
+
+    fn syntax_error<T: fmt::Debug>(result: Result<T>) -> (usize, String) {
+        match result {
+            Err(InvalidRuleError::Syntax(e)) => (e.index, e.feedback),
+            other => panic!("expected a syntax error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_matcher_parse_round_trips() {
+        let cases = [
+            ("tracktitle:Track", "tracktitle:Track"),
+            ("'tracktitle:^Track 1$'", "\"tracktitle:^Track 1$\""),
+            ("artist:foo:i", "artist:foo:i"),
+            ("genre:a and genre:b or genre:c", "genre:a and genre:b or genre:c"),
+            ("genre:a and (genre:b or genre:c)", "genre:a and (genre:b or genre:c)"),
+            ("not genre:a", "not genre:a"),
+            ("not (genre:a or not label:b)", "not (genre:a or not label:b)"),
+            ("tracktitle:a::b", "tracktitle:a::b"),
+            ("tracktitle:a//b", "tracktitle:a//b"),
+            ("\"tracktitle:say \"\"hi\"\"\"", "\"tracktitle:say \"\"hi\"\"\""),
+            ("'tracktitle:it''s'", "\"tracktitle:it's\""),
+            ("tracktitle:é and genre:ポップ", "tracktitle:é and genre:ポップ"),
+            ("tracktitle,releasetitle:x", "tracktitle,releasetitle:x"),
+            ("trackartist[main]:x", "trackartist[main]:x"),
+            ("genre:AND", "genre:AND"),
+            ("releasetitle:^$", "releasetitle:^$"),
+        ];
+        for (raw, expected) in cases {
+            let parsed = Matcher::parse(raw, "matcher").unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(parsed.to_string(), expected, "{raw}");
+            // The string of a matcher parses back to the same matcher.
+            assert_eq!(Matcher::parse(expected, "matcher").unwrap(), parsed, "{raw}");
+        }
+    }
+
+    #[test]
+    fn test_matcher_parse_structure() {
+        // `and` binds tighter than `or`, and `not` binds tighter than both.
+        let parsed = Matcher::parse("genre:a or not genre:b and 'label:c d':i", "matcher").unwrap();
+        let matcher = |tag, needle: &str, case_insensitive| {
+            MatcherExpression::Matcher(Matcher::new([tag], Pattern::new(needle, case_insensitive)))
+        };
+        assert_eq!(
+            parsed,
+            MatcherExpression::Or(vec![
+                matcher(Tag::Genre, "a", false),
+                MatcherExpression::And(vec![
+                    MatcherExpression::Not(Box::new(matcher(Tag::Genre, "b", false))),
+                    matcher(Tag::Label, "c d", true),
+                ]),
+            ])
+        );
+        assert_eq!(parsed.list_matchers(false).len(), 2);
+        assert_eq!(parsed.list_matchers(true).len(), 3);
+
+        // The escapes are resolved in the pattern, and the anchors are taken out of it.
+        let parsed = Matcher::parse("tracktitle:^a::b//c$", "matcher").unwrap();
+        let pattern = &parsed.as_matcher().unwrap().pattern;
+        assert_eq!(pattern.needle, "a:b/c");
+        assert!(pattern.strict_start && pattern.strict_end);
+    }
+
+    #[test]
+    fn test_matcher_parse_errors() {
+        // The index of an error counts characters, not bytes.
+        let cases = [
+            ("tracktitle:^Track 1$", 18, MISSING_OPERATOR),
+            ("tracktitle", 10, "Expected to find ',' or ':', found end of string."),
+            (
+                "tracktitle:Track:x",
+                17,
+                "Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).",
+            ),
+            ("genre:a and", 11, "Expected a matcher, found end of string."),
+            (
+                "and genre:a",
+                0,
+                "Expected a matcher, found the `and` operator. To match on this word, wrap the matcher in quotes.",
+            ),
+            ("genre:a genre:b", 8, MISSING_OPERATOR),
+            ("(genre:a", 0, "Unclosed parenthesis: no closing parenthesis found."),
+            ("genre:a)", 7, "Unmatched closing parenthesis: no opening parenthesis found."),
+            ("()", 1, "Expected a matcher, found a closing parenthesis."),
+            (
+                "genre:\"abc",
+                6,
+                "Unterminated quote: no closing \" found. To match a literal \", double it inside of a quoted section, like \"tracktitle:a\"\"b\".",
+            ),
+            ("tracktitle:é and", 16, "Expected a matcher, found end of string."),
+            (
+                "tracktitle:日本語 and (genre:ポップ",
+                19,
+                "Unclosed parenthesis: no closing parenthesis found.",
+            ),
+        ];
+        for (raw, index, feedback) in cases {
+            assert_eq!(
+                syntax_error(Matcher::parse(raw, "matcher")),
+                (index, feedback.to_string()),
+                "{raw}"
+            );
+        }
+        for raw in ["", "nope:Track"] {
+            let (index, feedback) = syntax_error(Matcher::parse(raw, "matcher"));
+            assert_eq!(index, 0, "{raw}");
+            assert!(feedback.starts_with("Invalid tag: must be one of {tracktitle, "), "{raw}");
+        }
+    }
+
+    #[test]
+    fn test_syntax_error_points_at_the_character() {
+        let Err(InvalidRuleError::Syntax(e)) = Matcher::parse("genre:a)", "matcher") else {
+            panic!("expected a syntax error");
+        };
+        assert_eq!(
+            e.to_string(),
+            "Failed to parse matcher, invalid syntax:\n\n    genre:a)\n           ^\n           Unmatched closing parenthesis: no opening parenthesis found.\n"
+        );
+    }
+
+    #[test]
+    fn test_action_parse_round_trips() {
+        let matcher = Matcher::parse("tracktitle:Track", "matcher").unwrap();
+        let cases = [
+            // An action without tags acts on the tags of the matcher.
+            ("replace:x", "tracktitle:Track/replace:x"),
+            ("tracktitle/replace:a;b", "tracktitle:Track/replace:a;b"),
+            ("genre/replace:a;b", "genre/replace:a;b"),
+            ("sed:(\\d+)\\. (.*):\\2 \\1", "tracktitle:Track/sed:(\\d+)\\. (.*):\\2 \\1"),
+            ("tracktitle/sed:a::b:c", "tracktitle:Track/sed:a::b:c"),
+            ("genre/split: / ", "genre/split: / "),
+            ("delete", "tracktitle:Track/delete"),
+            ("genre/delete", "genre/delete"),
+            ("tracktitle:x/replace:y", "tracktitle:x/replace:y"),
+            ("genre:^a$:i/delete", "genre:^a$:i/delete"),
+            ("copy:releasetitle", "tracktitle:Track/copy:releasetitle"),
+            ("genre/copy:label", "genre/copy:label"),
+            ("genre/copy:tracktitle", "genre/copy:tracktitle"),
+            ("media/replace:CD", "media/replace:CD"),
+            ("releasetitle/sed:é:日本", "releasetitle/sed:é:日本"),
+        ];
+        for (raw, expected) in cases {
+            let parsed = Action::parse(raw, Some(1), Some(&matcher)).unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(parsed.to_string(), expected, "{raw}");
+        }
+
+        let rule = Rule::parse(
+            "tracktitle:Track",
+            &["replace:x".to_string(), "genre/delete".to_string()],
+            &["genre:z".to_string()],
+        )
+        .unwrap();
+        assert_eq!(rule.actions.len(), 2);
+        assert_eq!(rule.ignore.len(), 1);
+        assert_eq!(
+            rule.to_string(),
+            "matcher=tracktitle:Track action=tracktitle:Track/replace:x action=genre/delete"
+        );
+    }
+
+    #[test]
+    fn test_action_parse_errors() {
+        let matcher = Matcher::parse("tracktitle:Track", "matcher").unwrap();
+        let cases = [
+            ("", 0, "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}."),
+            ("foo", 0, "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}."),
+            (
+                "tracktitle/hello:x",
+                11,
+                "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}.",
+            ),
+            (
+                "sed:invalid",
+                11,
+                "Sed replacement not found: must specify a sed replacement section. Example: sed:invalid:replacement.",
+            ),
+            (
+                "replace",
+                7,
+                "Replacement not found: must specify a non-empty replacement. Use the delete action to remove a value.",
+            ),
+            (
+                "delete:x",
+                7,
+                "Found another section after the action kind, but the delete action has no parameters. Please remove this section.",
+            ),
+            ("copy", 4, "Source tag not found: must specify a tag to copy from. Example: copy:tracktitle"),
+            (
+                "tracktitle/sed:a:b:c",
+                18,
+                "Found another section after the sed replacement, but the sed replacement must be the last section. Perhaps you meant to escape this colon?",
+            ),
+        ];
+        for (raw, index, feedback) in cases {
+            assert_eq!(
+                syntax_error(Action::parse(raw, Some(1), Some(&matcher))),
+                (index, feedback.to_string()),
+                "{raw}"
+            );
+        }
+        let (index, feedback) = syntax_error(Action::parse("tracktitle/copy:nope", Some(1), Some(&matcher)));
+        assert_eq!(index, 20);
+        assert!(feedback.starts_with("Invalid source tag: must be one of {tracktitle, "));
+
+        // A multi-value action cannot act on a single-valued tag.
+        for raw in ["split:x", "add:x", "tracktitle/add:x"] {
+            match Action::parse(raw, Some(1), Some(&matcher)) {
+                Err(InvalidRuleError::Invalid(message)) => assert_eq!(
+                    message,
+                    format!(
+                        "Single valued tags tracktitle cannot be modified by multi-value action {}",
+                        if raw.contains("split") { "split" } else { "add" }
+                    )
+                ),
+                other => panic!("{raw}: expected an invalid rule, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_translate_python_regex() {
+        assert_eq!(translate_python_regex(r"(?P<x>a)(?P=x)\Z"), r"(?P<x>a)\k<x>\z");
+        assert_eq!(translate_python_regex(r"\\Z é(?P="), r"\\Z é(?P=");
+        assert!(SedPattern::compile("invalid[").is_err());
+    }
+}

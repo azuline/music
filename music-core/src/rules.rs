@@ -1720,3 +1720,166 @@ fn actions_may_change_cached_track(actions: &[Action], t: &Track) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rule_parser::SedPattern;
+
+    use crate::cache::list_tracks;
+    use crate::testing::TestLibrary;
+
+    fn rule(matcher: &str, actions: &[&str]) -> Rule {
+        let actions: Vec<String> = actions.iter().map(|a| a.to_string()).collect();
+        Rule::parse(matcher, &actions, &[]).unwrap()
+    }
+
+    fn titles(library: &TestLibrary, dirname: &str) -> Vec<Option<String>> {
+        library.tags(dirname).into_iter().map(|t| t.tracktitle).collect()
+    }
+
+    #[test]
+    fn test_execute_metadata_rule() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let track = |n: usize| Some(format!("Track {n}"));
+
+        // A dry run shows the plan and writes nothing.
+        let sed = rule(
+            "tracktitle:Track and not releasetitle:Carly",
+            &[r"tracktitle/sed:^Track (?P<n>\d)$:\g<n>. Song \1"],
+        );
+        let mut planned = Vec::new();
+        let mut preview = |_: &Config, plan: &MetadataMutationPlan| {
+            planned.push((plan.releases.len(), plan.num_changes()));
+            Ok(())
+        };
+        let mut options = ExecuteOptions {
+            dry_run: true,
+            preview: Some(&mut preview),
+            ..Default::default()
+        };
+        execute_metadata_rule(c, &sed, &mut options).unwrap();
+        assert_eq!(planned, vec![(2, 4)]);
+        assert_eq!(titles(&library, "Test Release 1"), vec![track(1), track(2)]);
+
+        // Neither does a run that the user declines.
+        let mut confirm = |_: usize| Ok(false);
+        let mut options = ExecuteOptions {
+            confirm_yes: true,
+            confirm: Some(&mut confirm),
+            ..Default::default()
+        };
+        execute_metadata_rule(c, &sed, &mut options).unwrap();
+        assert_eq!(titles(&library, "Test Release 1"), vec![track(1), track(2)]);
+        // A run that asks for a confirmation needs a way to ask for it.
+        let mut options = ExecuteOptions {
+            confirm_yes: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            execute_metadata_rule(c, &sed, &mut options),
+            Err(RulesError::MissingConfirmer(_))
+        ));
+
+        // A run writes the tags of the matched tracks and refreshes the cache.
+        execute_metadata_rule(c, &sed, &mut ExecuteOptions::default()).unwrap();
+        let songs = vec![Some("1. Song 1".to_string()), Some("2. Song 2".to_string())];
+        assert_eq!(titles(&library, "Test Release 1"), songs);
+        assert_eq!(titles(&library, "Test Release 2"), vec![track(1), track(2)]);
+        assert_eq!(titles(&library, "Test Release 3"), songs);
+        let mut cached: Vec<String> = list_tracks(c, None).unwrap().into_iter().map(|t| t.tracktitle).collect();
+        cached.sort();
+        assert_eq!(cached, ["1. Song 1", "1. Song 1", "2. Song 2", "2. Song 2", "Track 1", "Track 2"]);
+
+        // A release tag is written to every track of the matched releases.
+        execute_metadata_rule(
+            c,
+            &rule("genre:^K-Pop$", &["genre/add:Dance", "label/copy:releasetitle", "media/replace:CD"]),
+            &mut ExecuteOptions::default(),
+        )
+        .unwrap();
+        for tags in library.tags("Test Release 1") {
+            assert_eq!(tags.genre, ["K-Pop", "Pop", "Dance"]);
+            assert_eq!(tags.label, ["I Love Blackpink"]);
+            assert_eq!(tags.media.as_deref(), Some("CD"));
+        }
+        for tags in library.tags("Test Release 2") {
+            assert_eq!(tags.genre, ["Pop", "Dream Pop"]);
+            assert_eq!(tags.label, ["A Cool Label"]);
+            assert_eq!(tags.media, None);
+        }
+
+        // A rule that changes nothing does not ask for a confirmation.
+        let mut asked = false;
+        let mut confirm = |_: usize| {
+            asked = true;
+            Ok(true)
+        };
+        let mut options = ExecuteOptions {
+            confirm_yes: true,
+            confirm: Some(&mut confirm),
+            ..Default::default()
+        };
+        execute_metadata_rule(c, &rule("media:^CD$", &["media/replace:CD"]), &mut options).unwrap();
+        assert!(!asked);
+    }
+
+    #[test]
+    fn test_python_sub() {
+        // Each case is the result of Python's `re.sub`.
+        let cases = [
+            (r"(\d+)\. (.*)", r"\2 \1", "1. Song", "Song 1"),
+            (r"(?P<n>\d+)\. (?P<t>.*)", r"\g<t> (\g<n>) \g<1>", "1. Song", "Song (1) 1"),
+            ("a", "b", "banana", "bbnbnb"),
+            // A group that did not take part in the match is empty.
+            ("(a)|(b)", r"[\1\2]", "abc", "[a][b]c"),
+            ("é+", "e", "héél", "hel"),
+            ("(?P<x>a)(?P=x)", "X", "aab", "Xb"),
+            ("x*", "-", "abc", "-a-b-c-"),
+            (r"\bfoo\Z", "bar", "foo foo", "foo bar"),
+            (r"(.)\1", r"\1", "aabbc", "abc"),
+            ("a", r"\n\t\\", "a", "\n\t\\"),
+        ];
+        for (pattern, template, value, expected) in cases {
+            let regex = SedPattern::compile(pattern).unwrap().regex;
+            assert_eq!(python_sub(&regex, template, value).as_deref(), Ok(expected), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn test_python_sub_invalid_template() {
+        let regex = SedPattern::compile("(a)").unwrap().regex;
+        for template in [r"\2", r"\g<2>", r"\g<nope>", r"\g<1", r"\g1", r"\q", "\\"] {
+            assert!(python_sub(&regex, template, "a").is_err(), "{template}");
+        }
+        // The template is only expanded for a match.
+        assert_eq!(python_sub(&regex, r"\2", "b").as_deref(), Ok("b"));
+    }
+
+    #[test]
+    fn test_matches_pattern() {
+        let cases = [
+            ("Track", false, "My Track 1", true),
+            ("track", false, "My Track 1", false),
+            ("track", true, "My Track 1", true),
+            ("^My", false, "My Track 1", true),
+            ("^Track", false, "My Track 1", false),
+            ("1$", false, "My Track 1", true),
+            ("Track$", false, "My Track 1", false),
+            ("^My Track 1$", false, "My Track 1", true),
+            ("^my track 1$", true, "My Track 1", true),
+            ("^Track$", false, "My Track 1", false),
+            ("^$", false, "", true),
+            ("^$", false, "x", false),
+            ("ÉCOLE", true, "école", true),
+        ];
+        for (needle, case_insensitive, value, expected) in cases {
+            assert_eq!(
+                matches_pattern(&Pattern::new(needle, case_insensitive), value),
+                expected,
+                "{needle} on {value}"
+            );
+        }
+    }
+}

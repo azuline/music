@@ -311,3 +311,85 @@ pub fn upsert_collage(
 pub fn collage_path(c: &Config, name: &str) -> PathBuf {
     find_normalized_path(&c.music_source_dir.join("!collages").join(format!("{name}.toml")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::{get_collage, get_collage_releases, list_collages};
+    use crate::testing::TestLibrary;
+
+    fn release_ids(c: &Config, collage: &str) -> Vec<String> {
+        get_collage_releases(c, collage).unwrap().into_iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn test_collage_lifecycle() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let first = library.release_id("Test Release 1");
+        let second = library.release_id("Test Release 2");
+
+        // Creating a collage writes its file and caches it.
+        create_collage(c, "Mixed").unwrap();
+        assert!(collage_path(c, "Mixed").is_file());
+        assert_eq!(list_collages(c).unwrap(), vec!["Mixed".to_string()]);
+        assert!(matches!(
+            create_collage(c, "Mixed"),
+            Err(CollagesError::CollageAlreadyExists(_))
+        ));
+
+        // Adding a release is idempotent, and the releases keep the order that they were added in.
+        add_release_to_collage(c, "Mixed", &first).unwrap();
+        add_release_to_collage(c, "Mixed", &second).unwrap();
+        add_release_to_collage(c, "Mixed", &first).unwrap();
+        assert_eq!(release_ids(c, "Mixed"), vec![first.clone(), second.clone()]);
+        assert!(matches!(
+            add_release_to_collage(c, "Mixed", "nope"),
+            Err(CollagesError::ReleaseDoesNotExist(_))
+        ));
+        assert!(matches!(
+            add_release_to_collage(c, "Nope", &first),
+            Err(CollagesError::CollageDoesNotExist(_))
+        ));
+
+        // An edit reorders and removes the releases by their descriptions.
+        let descriptions = serialize_collage(c, "Mixed").unwrap();
+        let lines: Vec<&str> = descriptions.lines().collect();
+        assert_eq!(lines.len(), 2);
+        upsert_collage(c, "Mixed", &format!("{}\n{}", lines[1], lines[0]), Some(&descriptions)).unwrap();
+        assert_eq!(release_ids(c, "Mixed"), vec![second.clone(), first.clone()]);
+        assert!(matches!(
+            upsert_collage(c, "Mixed", "Not a release", None),
+            Err(CollagesError::DescriptionMismatch(_))
+        ));
+        // An edit of a collage that changed since it was serialized is rejected.
+        assert!(matches!(
+            upsert_collage(c, "Mixed", lines[0], Some(&descriptions)),
+            Err(CollagesError::CollageModifiedDuringEdit(_))
+        ));
+        assert_eq!(release_ids(c, "Mixed"), vec![second.clone(), first.clone()]);
+
+        remove_release_from_collage(c, "Mixed", &second).unwrap();
+        assert_eq!(release_ids(c, "Mixed"), vec![first.clone()]);
+
+        // Renaming moves the file and the cached collage.
+        rename_collage(c, "Mixed", "Renamed").unwrap();
+        assert!(!collage_path(c, "Mixed").exists());
+        assert!(collage_path(c, "Renamed").is_file());
+        assert!(get_collage(c, "Mixed").unwrap().is_none());
+        assert_eq!(release_ids(c, "Renamed"), vec![first]);
+        create_collage(c, "Other").unwrap();
+        assert!(matches!(
+            rename_collage(c, "Renamed", "Other"),
+            Err(CollagesError::CollageAlreadyExists(_))
+        ));
+
+        delete_collage(c, "Renamed").unwrap();
+        assert!(!collage_path(c, "Renamed").exists());
+        assert_eq!(list_collages(c).unwrap(), vec!["Other".to_string()]);
+        assert!(matches!(
+            delete_collage(c, "Renamed"),
+            Err(CollagesError::CollageDoesNotExist(_))
+        ));
+    }
+}

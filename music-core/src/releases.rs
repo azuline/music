@@ -1515,3 +1515,120 @@ fn update_playlist_references(c: &Config, old_track_id: &str, new_track_id: &str
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::*;
+    use crate::testing::TestLibrary;
+
+    /// The modification time of every file of the source directory.
+    fn mtimes(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    found.push((entry.path(), entry.metadata().unwrap().modified().unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn test_release_datafile_edits() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let id = library.release_id("Test Release 1");
+        let release = || get_release(c, &id).unwrap().unwrap();
+
+        assert!(release().new);
+        toggle_release_new(c, &id).unwrap();
+        assert!(!release().new);
+        toggle_release_favorite(c, &id).unwrap();
+        assert!(release().favorite);
+
+        set_release_rating(c, &id, Some(80)).unwrap();
+        assert_eq!(release().rating, Some(80));
+        for rating in [0, 101, -1] {
+            assert!(matches!(
+                set_release_rating(c, &id, Some(rating)),
+                Err(ReleasesError::InvalidRatingValue(_))
+            ));
+        }
+        set_release_rating(c, &id, None).unwrap();
+        assert_eq!(release().rating, None);
+
+        assert!(matches!(
+            toggle_release_new(c, "nope"),
+            Err(ReleasesError::ReleaseDoesNotExist(_))
+        ));
+    }
+
+    #[test]
+    fn test_upsert_release_metadata() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let id = library.release_id("Test Release 1");
+
+        let original = serialize_release_metadata(c, &id, None).unwrap();
+        let edited = original
+            .replace("title = \"I Love Blackpink\"", "title = \"Edited\"")
+            .replace("title = \"Track 1\"", "title = \"Edited Track\"")
+            .replace("releasedate = \"1990-02-05\"", "releasedate = 2001");
+        assert_ne!(edited, original);
+        upsert_release_metadata(c, &id, &edited, None, Some(&original)).unwrap();
+        let tags = library.tags("Test Release 1");
+        assert_eq!(tags[0].releasetitle.as_deref(), Some("Edited"));
+        assert_eq!(tags[1].releasetitle.as_deref(), Some("Edited"));
+        assert_eq!(tags[0].tracktitle.as_deref(), Some("Edited Track"));
+        assert_eq!(tags[1].tracktitle.as_deref(), Some("Track 2"));
+        assert_eq!(tags[0].releasedate.map(|d| d.to_string()).as_deref(), Some("2001"));
+        assert_eq!(get_release(c, &id).unwrap().unwrap().releasetitle, "Edited");
+
+        // An edit of a release that changed since it was serialized is rejected, as is an edit that
+        // is not valid TOML.
+        for (toml, original) in [(edited.as_str(), Some(original.as_str())), ("title = ", None)] {
+            assert!(matches!(
+                upsert_release_metadata(c, &id, toml, None, original),
+                Err(ReleasesError::ReleaseEditFailed(_))
+            ));
+        }
+        assert_eq!(serialize_release_metadata(c, &id, None).unwrap(), edited.replace("2001", "\"2001\""));
+    }
+
+    #[test]
+    fn test_reflush_releases() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let source = library.source_dir();
+
+        // A library whose tags are canonical is left alone: no file is rewritten.
+        reflush_releases(c, None, Some(false), Some(false)).unwrap();
+        let before = mtimes(&source);
+        reflush_releases(c, None, Some(false), Some(false)).unwrap();
+        assert_eq!(mtimes(&source), before);
+
+        // Renaming moves the release directories and the track files to their templated names,
+        // keeps the files that are not tracks, and a second run has nothing left to do.
+        let id = library.release_id("Test Release 1");
+        reflush_releases(c, None, Some(true), Some(false)).unwrap();
+        assert!(!source.join("Test Release 1").exists());
+        let release = get_release(c, &id).unwrap().unwrap();
+        assert_ne!(file_name(&release.source_path), "Test Release 1");
+        assert!(release.source_path.join("ignorethis.file").is_file());
+        assert!(!release.source_path.join("01.m4a").exists());
+        for track in crate::cache::list_tracks(c, None).unwrap() {
+            assert!(track.source_path.is_file());
+        }
+        let before = mtimes(&source);
+        reflush_releases(c, None, Some(true), Some(false)).unwrap();
+        assert_eq!(mtimes(&source), before);
+    }
+}
