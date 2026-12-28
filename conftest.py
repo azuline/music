@@ -423,6 +423,15 @@ def write_reference(name: str, report: Any, home: Path | None = None) -> None:
         fp.write(text)
 
 
+def update_reference(name: str, key: str, value: Any) -> None:
+    """Record one entry of a report that is recorded by more than one test."""
+    with (REFERENCE / f"{name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        report = read_reference(name) if (REFERENCE / f"{name}.json.xz").exists() else {}
+        report[key] = value
+        write_reference(name, report)
+
+
 def extract_reference(name: str, directory: Path) -> None:
     """Extract a recorded library into a directory, with the mtimes that its files had."""
     with tarfile.open(REFERENCE / f"{name}.tar.xz") as tar:
