@@ -1033,7 +1033,7 @@ pub fn find_releases_with_matching_track(
 }
 
 /// The entities that `list_tag_entities_of_releases` lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagEntity {
     Artist,
     Genre,

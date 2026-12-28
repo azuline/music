@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TEST_PLAYLIST_1, TEST_RELEASE_1
-from music.cache import connect, get_playlist, get_playlist_tracks, list_playlists, update_cache
+from conftest import TEST_PLAYLIST_1, TEST_RELEASE_1, connect
+from music.cache import get_playlist, get_playlist_tracks, list_playlists, update_cache
 from music.config import Config
 from music.playlists import (
     PlaylistModifiedDuringEditError,

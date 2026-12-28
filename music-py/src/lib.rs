@@ -19,6 +19,8 @@ mod rule_parser;
 mod rules;
 mod templates;
 mod tracks;
+mod virtualfs;
+mod watcher;
 
 #[pymodule]
 mod _rust {
@@ -92,6 +94,14 @@ mod _rust {
         TrackDoesNotExistError, expand_case_insensitive_matcher, find_tracks_matching_rule, run_actions_on_track,
     };
 
+    #[pymodule_export]
+    use crate::virtualfs::{
+        EntryAttributes, FUSEError, VirtualFS, mount_virtualfs, reload_virtualfs, unmount_virtualfs,
+        validate_virtualfs_config,
+    };
+    #[pymodule_export]
+    use crate::watcher::start_watchdog;
+
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
@@ -106,6 +116,7 @@ mod _rust {
         rules::init(py)?;
         templates::init(py)?;
         tracks::init(py)?;
+        virtualfs::init(py)?;
         m.add("InvalidConfigValueError", config::invalid_config_value_error(py)?)?;
         genre_hierarchy::init(m)?;
         m.add("VERSION", music_core::common::VERSION)

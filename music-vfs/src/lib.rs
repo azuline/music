@@ -1,4 +1,8 @@
 //! The virtual filesystem frontend: a FUSE mount that exposes the library through the read cache.
-//!
-//! The implementation is still the Python package `music_vfs` next to this crate. It is ported once
-//! `music-core` is complete.
+
+pub mod virtualfs;
+
+pub use virtualfs::{
+    RELOAD_SIGNAL, ReloadConfig, VirtualFSError, mount_virtualfs, reload_virtualfs, unmount_virtualfs,
+    validate_virtualfs_config,
+};

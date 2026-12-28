@@ -1,5 +1,6 @@
 import dataclasses
 import hashlib
+import re
 import shutil
 import time
 import tomllib
@@ -7,11 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_1, TEST_RELEASE_2, TEST_RELEASE_3
+from conftest import (
+    CACHE_SCHEMA_PATH,
+    TEST_COLLAGE_1,
+    TEST_PLAYLIST_1,
+    TEST_RELEASE_1,
+    TEST_RELEASE_2,
+    TEST_RELEASE_3,
+    connect,
+)
 from music.audiotags import AudioTags, MusicDate, MusicDateRange
 from music.cache import (
-    CACHE_SCHEMA_PATH,
-    STORED_DATA_FILE_REGEX,
     Collage,
     DescriptorEntry,
     GenreEntry,
@@ -19,9 +26,7 @@ from music.cache import (
     Playlist,
     Release,
     Track,
-    _unpack,
     artist_exists,
-    connect,
     descriptor_exists,
     filter_releases,
     genre_exists,
@@ -55,6 +60,8 @@ from music.cache import (
 )
 from music.common import VERSION, Artist, ArtistMapping
 from music.config import Config
+
+STORED_DATA_FILE_REGEX = re.compile(r"^\.rose\.([^.]+)\.toml$")
 
 
 def test_schema(config: Config) -> None:
@@ -2398,17 +2405,6 @@ def test_filter_releases_applies_label_aliases(config: Config) -> None:
         label_aliases_parents_map={"Silk Music": ["Modern Silk"], "Modern Silk": ["Silk Group"]},
     )
     assert {r.id for r in filter_releases(config, label_filter="Silk Group")} == {"r1"}
-
-
-def test_unpack() -> None:
-    i = _unpack("Rose ¬ Lisa ¬ Jisoo ¬ Jennie", r"vocal ¬ dance ¬ visual ¬ vocal")
-    assert list(i) == [
-        ("Rose", "vocal"),
-        ("Lisa", "dance"),
-        ("Jisoo", "visual"),
-        ("Jennie", "vocal"),
-    ]
-    assert list(_unpack("", "")) == []
 
 
 def test_update_cache_releases_compositiondate_range(config: Config) -> None:

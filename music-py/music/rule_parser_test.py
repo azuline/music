@@ -1,8 +1,9 @@
 import re
+from collections.abc import Callable
 
-import click
 import pytest
 
+from conftest import unstyle
 from music.rule_parser import (
     Action,
     AddAction,
@@ -11,6 +12,7 @@ from music.rule_parser import (
     InvalidRuleError,
     Matcher,
     MatcherAnd,
+    MatcherExpression,
     MatcherNot,
     MatcherOr,
     Pattern,
@@ -19,9 +21,7 @@ from music.rule_parser import (
     RuleSyntaxError,
     SedAction,
     SplitAction,
-    evaluate_matcher,
     list_matchers,
-    take,
 )
 
 
@@ -65,7 +65,7 @@ def test_rule_parse_matcher() -> None:
             Matcher.parse(rule)
         # The plain `str` form has no styling; the `str_click` form styles the same message.
         assert str(exc.value) == err
-        assert click.unstyle(exc.value.str_click) == err
+        assert unstyle(exc.value.str_click) == err
 
     test_err(
         "tracknumber^Track$",
@@ -319,6 +319,15 @@ def test_rule_parse_matcher_expression_negation() -> None:
     assert list_matchers(Matcher.parse("genre:a and not genre:a"), include_negated=False) == [a]
 
     # Expressions that are logically equivalent evaluate the same for every combination of matches.
+    def evaluate(matcher: MatcherExpression, test: Callable[[Matcher], bool]) -> bool:
+        if isinstance(matcher, Matcher):
+            return test(matcher)
+        if isinstance(matcher, MatcherAnd):
+            return all(evaluate(x, test) for x in matcher.operands)
+        if isinstance(matcher, MatcherOr):
+            return any(evaluate(x, test) for x in matcher.operands)
+        return not evaluate(matcher.operand, test)
+
     def truth_table(raw: str) -> list[bool]:
         matcher = Matcher.parse(raw)
         needles = ["a", "b", "c"]
@@ -329,7 +338,7 @@ def test_rule_parse_matcher_expression_negation() -> None:
             def matches(m: Matcher, matching: set[str] = matching) -> bool:
                 return m.pattern.needle in matching
 
-            table.append(evaluate_matcher(matcher, matches))
+            table.append(evaluate(matcher, matches))
         return table
 
     for left, right in [
@@ -598,7 +607,7 @@ def test_rule_parse_action() -> None:
             Action.parse(rule, 1, matcher)
         # The plain `str` form has no styling; the `str_click` form styles the same message.
         assert str(exc.value) == err
-        assert click.unstyle(exc.value.str_click) == err
+        assert unstyle(exc.value.str_click) == err
 
     test_err(
         "tracktitle:hello/:delete",
@@ -979,10 +988,23 @@ def test_rule_parsing_defaults() -> None:
     assert rule.actions[0].pattern.needle == "Lack"
 
 
-def test_parser_take() -> None:
-    assert take("hello", ":") == ("hello", 5)
-    assert take("hello:hi", ":") == ("hello", 6)
-    assert take(r"h::lo:hi", ":") == ("h:lo", 6)
-    assert take(r"h:://lo:hi", ":") == ("h:/lo", 8)
-    assert take(r"h::lo/hi", "/") == ("h:lo", 6)
-    assert take(r"h:://lo/hi", "/") == ("h:/lo", 8)
+def test_parser_escapes() -> None:
+    """A doubled delimiter is an escaped delimiter, which is part of the section that it is in."""
+
+    def needle(raw: str) -> str:
+        matcher = Matcher.parse(raw)
+        assert isinstance(matcher, Matcher)
+        return matcher.pattern.needle
+
+    assert needle("tracktitle:hello") == "hello"
+    assert needle("tracktitle:hello:i") == "hello"
+    assert needle(r"tracktitle:h::lo:i") == "h:lo"
+    assert needle(r"tracktitle:h:://lo:i") == "h:/lo"
+
+    def action_needle(raw: str) -> str:
+        pattern = Action.parse(raw).pattern
+        assert pattern is not None
+        return pattern.needle
+
+    assert action_needle(r"tracktitle:h::lo/replace:hi") == "h:lo"
+    assert action_needle(r"tracktitle:h:://lo/replace:hi") == "h:/lo"

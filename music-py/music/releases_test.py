@@ -8,13 +8,12 @@ from pathlib import Path
 import mutagen
 import pytest
 
-from conftest import TEST_RELEASE_1
+from conftest import TEST_RELEASE_1, connect
 from music.audiotags import AudioTags, MusicDate, MusicDateRange, read_embedded_arts, remove_embedded_arts
 from music.audiotags_test import embed_art
 from music.cache import (
     Release,
     Track,
-    connect,
     get_release,
     get_tracks_of_release,
     list_artists,
