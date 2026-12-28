@@ -241,6 +241,17 @@ pub fn candidates(args: &[String], incomplete: &str) -> Vec<Candidate> {
         }
     }
 
+    // The word is an option with its value attached, as in `--config=path`.
+    if incomplete.starts_with('-')
+        && !only_positionals
+        && let Some((name, value)) = incomplete.split_once('=')
+        && let Some(option) = command
+            .get_arguments()
+            .find(|a| a.get_action().takes_values() && option_names(a).iter().any(|n| n == name))
+    {
+        return value_candidates(option, value);
+    }
+
     if incomplete.starts_with('-') && !only_positionals {
         return command
             .get_arguments()
