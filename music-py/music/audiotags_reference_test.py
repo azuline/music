@@ -1,26 +1,22 @@
 """
-A side-by-side comparison of the two implementations of the audiotags module: the Python one, which
-reads and writes tags with mutagen, and the Rust one, which does so with lofty.
+The audiotags module, run over a corpus of every tag layout that we know to exist in the wild, and
+held to what the Python implementation did with the same corpus.
 
-An implementation is selected when `music` is imported, so the two cannot run in one process. Each
-one runs the same operations over the same corpus of audio files in a process of its own, and
-reports what it observed. The tests compare the reports, and then let the implementation under test
-loose on the files that the other one flushed.
+This project was first written in Python, which read and wrote tags with mutagen. The Rust
+implementation does so with lofty, and must treat the libraries that the Python implementation
+tagged as that one did. `testdata/reference` holds what the Python implementation reported for each
+file of the corpus, and the files that it flushed. The tests compare the reports, and then let the
+implementation loose on the files that the Python implementation flushed.
 
-The corpus is every tag layout that we know to exist in the wild, written with mutagen onto the
-files in `testdata/Tagger`.
+The corpus is written with mutagen onto the files in `testdata/Tagger`.
 """
 
 import base64
 import dataclasses
-import fcntl
 import hashlib
 import json
-import os
 import shutil
 import struct
-import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, no_type_check
@@ -31,7 +27,15 @@ import mutagen.id3
 import mutagen.mp4
 import pytest
 
-from conftest import TEST_TAGGER
+from conftest import (
+    RECORD_REFERENCE,
+    TEST_TAGGER,
+    _make_config,
+    extract_reference,
+    read_reference,
+    shared_report,
+    write_reference,
+)
 from music.audiotags import (
     AudioTags,
     MusicDate,
@@ -40,7 +44,7 @@ from music.audiotags import (
     read_embedded_arts,
     remove_embedded_arts,
 )
-from music.common import IMPLEMENTATION, Artist, ArtistMapping, MusicExpectedError
+from music.common import Artist, ArtistMapping, MusicExpectedError
 from music.config import Config
 
 FLAC = "track1.flac"
@@ -580,133 +584,95 @@ def _observe_all(c: Config, directory: Path) -> dict[str, Any]:
 
 @dataclasses.dataclass
 class Observations:
-    # The directories of files that each implementation worked on. Next to each file are the copies
-    # of it that the implementation flushed (`flushed.{name}`) and edited (`edited.{name}`).
-    directories: dict[str, Path]
-    reports: dict[str, dict[str, Any]]
+    # The files that the Python implementation flushed (`flushed.{name}`) and edited
+    # (`edited.{name}`).
+    python_files: Path
+    reports: dict[str, Any]
+    # What the Python implementation reported.
+    reference: dict[str, Any]
 
 
 @pytest.fixture(scope="session")
 def observations(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Observations:
-    # The test processes of a parallel run share one set of observations, which the first of them
-    # to get here makes.
-    root = tmp_path_factory.getbasetemp()
-    if worker_id != "master":
-        root = root.parent
-    root /= "audiotags-differential"
-    root.mkdir(exist_ok=True)
-    with (root / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not (root / "reports.json").exists():
-            _make_observations(root)
-    with (root / "reports.json").open() as fp:
-        reports = json.load(fp)
-    return Observations(
-        directories={implementation: root / implementation for implementation in reports}, reports=reports
-    )
+    workdir, reports = shared_report(tmp_path_factory, worker_id, "audiotags-reference", _make_observations)
+    return Observations(python_files=workdir / "python", reports=reports, reference=read_reference("audiotags"))
 
 
-def _make_observations(root: Path) -> None:
-    # Another test process may have failed partway through.
-    for directory in ["corpus", "python", "rust"]:
-        shutil.rmtree(root / directory, ignore_errors=True)
-    corpus = root / "corpus"
+def _make_observations(workdir: Path) -> dict[str, Any]:
+    corpus = workdir / "corpus"
     corpus.mkdir()
     for filename, case in ALL_CASES:
         p = _case_path(corpus, filename, case)
         shutil.copyfile(TEST_TAGGER / filename, p)
         if case != "as is":
             CASES[filename][case](p)
-
-    reports = {}
-    for implementation in ["python", "rust"]:
-        shutil.copytree(corpus, root / implementation)
-        result = subprocess.run(
-            [sys.executable, __file__, str(root / implementation)],
-            env={**os.environ, "MUSIC_IMPL": implementation},
-            cwd=Path(__file__).parents[2],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        output = json.loads(result.stdout)
-        assert output["implementation"] == implementation
-        reports[implementation] = output["reports"]
-    with (root / "reports.json.tmp").open("w") as fp:
-        json.dump(reports, fp)
-    (root / "reports.json.tmp").rename(root / "reports.json")
+    (workdir / "config").mkdir()
+    reports = _observe_all(_make_config(workdir / "config"), corpus)
+    if RECORD_REFERENCE:
+        write_reference("audiotags", reports)
+    extract_reference("audiotags-files", workdir / "python")
+    return reports
 
 
-# The cases in which the two implementations are known to behave differently.
+# The cases in which the Python implementation is known to have behaved differently.
 KNOWN_DIFFERENCES = {
-    # Mutagen reads the text of a date frame as it is. Lofty only reads ISO 8601 dates, and drops
+    # Mutagen read the text of a date frame as it is. Lofty only reads ISO 8601 dates, and drops
     # the frame otherwise.
     (MP3, "non-ISO date"),
 }
 
 
 @pytest.mark.parametrize(("filename", "case"), ALL_CASES)
-def test_implementations_agree(observations: Observations, filename: str, case: str) -> None:
-    python = observations.reports["python"][f"{filename}: {case}"]
-    rust = observations.reports["rust"][f"{filename}: {case}"]
-    if (filename, case) in KNOWN_DIFFERENCES:
-        assert rust != python
+def test_reference(observations: Observations, filename: str, case: str) -> None:
+    report = observations.reports[f"{filename}: {case}"]
+    reference = observations.reference[f"{filename}: {case}"]
+    if (filename, case) in KNOWN_DIFFERENCES and not RECORD_REFERENCE:
+        assert report != reference
         return
-    assert rust == python
+    assert report == reference
 
 
 @pytest.mark.parametrize(("filename", "case"), ALL_CASES)
 def test_invariants(observations: Observations, filename: str, case: str) -> None:
-    """What must hold for any file, whichever implementation handles it."""
-    for implementation in ["python", "rust"]:
-        report = observations.reports[implementation][f"{filename}: {case}"]
-        assert "error" not in report
-        assert not report["reading_modifies_file"]
-        # A file is only written if its tags are not yet in the canonical format, and then they are.
-        assert report["flush_modifies_file"] == report["needs_tag_flush"]
-        assert not report["flushed_needs_tag_flush"]
-        assert report["second_flush_is_noop"]
-        assert not report["edited_needs_tag_flush"]
-        assert report["edited_second_flush_is_noop"]
-        # Writing tags touches neither the images nor the audio.
-        assert report["flushed_embedded_arts"] == report["embedded_arts"]
-        assert report["edited_embedded_arts"] == report["embedded_arts"]
-        assert report["has_embedded_art"] == bool(report["embedded_arts"])
-        assert report["flush_keeps_audio"]
-        assert report["edit_keeps_audio"]
-        assert report["removal_keeps_audio"]
-        # Each image is removed on its own, and the tags stay.
-        arts = report["embedded_arts"]
-        assert report["removals"] == [[False, arts], *([True, arts[i + 1 :]] for i in range(len(arts)))]
-        assert report["removed_tags"] == report["edited_tags"]
+    """What must hold for any file."""
+    report = observations.reports[f"{filename}: {case}"]
+    assert "error" not in report
+    assert not report["reading_modifies_file"]
+    # A file is only written if its tags are not yet in the canonical format, and then they are.
+    assert report["flush_modifies_file"] == report["needs_tag_flush"]
+    assert not report["flushed_needs_tag_flush"]
+    assert report["second_flush_is_noop"]
+    assert not report["edited_needs_tag_flush"]
+    assert report["edited_second_flush_is_noop"]
+    # Writing tags touches neither the images nor the audio.
+    assert report["flushed_embedded_arts"] == report["embedded_arts"]
+    assert report["edited_embedded_arts"] == report["embedded_arts"]
+    assert report["has_embedded_art"] == bool(report["embedded_arts"])
+    assert report["flush_keeps_audio"]
+    assert report["edit_keeps_audio"]
+    assert report["removal_keeps_audio"]
+    # Each image is removed on its own, and the tags stay.
+    arts = report["embedded_arts"]
+    assert report["removals"] == [[False, arts], *([True, arts[i + 1 :]] for i in range(len(arts)))]
+    assert report["removed_tags"] == report["edited_tags"]
 
 
 @pytest.mark.parametrize(("filename", "case"), ALL_CASES)
-def test_files_of_other_implementation(config: Config, observations: Observations, filename: str, case: str) -> None:
+def test_files_of_python_implementation(
+    config: Config, observations: Observations, filename: str, case: str
+) -> None:
     """
-    The files that one implementation flushed are flushed to the other one. A reflush of a library
-    that the other implementation wrote must not rewrite it.
+    The files that the Python implementation flushed are flushed to this one. A reflush of a
+    library that the Python implementation wrote must not rewrite it.
     """
-    for implementation in ["python", "rust"]:
-        report = observations.reports[implementation][f"{filename}: {case}"]
-        original = _case_path(observations.directories[implementation], filename, case)
-        for stage in ["flushed", "edited"]:
-            theirs = original.with_name(f"{stage}.{original.name}")
-            p = config.music_source_dir / theirs.name
-            shutil.copyfile(theirs, p)
-            state = read_audio_file_state(config, p)
-            assert _tags_report(state.tags) == report[f"{stage}_tags"]
-            assert not state.needs_tag_flush
-            assert _flush_is_noop(config, p)
-            assert _digest(read_embedded_arts(p)) == report["embedded_arts"]
-
-
-if __name__ == "__main__":
-    from conftest import _make_config
-
-    directory = Path(sys.argv[1])
-    workdir = directory / "config"
-    workdir.mkdir()
-    reports = _observe_all(_make_config(workdir), directory)
-    print(json.dumps({"implementation": IMPLEMENTATION, "reports": reports}))
+    reference = observations.reference[f"{filename}: {case}"]
+    original = _case_path(observations.python_files, filename, case)
+    for stage in ["flushed", "edited"]:
+        theirs = original.with_name(f"{stage}.{original.name}")
+        p = config.music_source_dir / theirs.name
+        shutil.copyfile(theirs, p)
+        state = read_audio_file_state(config, p)
+        assert _tags_report(state.tags) == reference[f"{stage}_tags"]
+        assert not state.needs_tag_flush
+        assert _flush_is_noop(config, p)
+        assert _digest(read_embedded_arts(p)) == reference["embedded_arts"]

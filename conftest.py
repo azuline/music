@@ -1,15 +1,20 @@
 import contextlib
 import dataclasses
+import fcntl
 import hashlib
+import json
 import logging
+import lzma
 import multiprocessing
 import os
 import shutil
 import sqlite3
 import sys
+import tarfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -28,6 +33,13 @@ TEST_COLLAGE_1 = TESTDATA / "Collage 1"
 TEST_PLAYLIST_1 = TESTDATA / "Playlist 1"
 TEST_TAGGER = TESTDATA / "Tagger"
 
+REFERENCE = TESTDATA / "reference"
+"""
+What the Python implementation, which this project was first written in, did with the scenarios of
+the `*reference_test.py` files: the reports of what it observed, and the libraries that it wrote.
+The Rust implementation is held to them. See `testdata/reference/README.md`.
+"""
+RECORD_REFERENCE = os.environ.get("MUSIC_RECORD_REFERENCE") == "1"
 
 MUSIC_BIN = Path(os.environ.get("MUSIC_BIN", TESTDATA.parent / "target" / "debug" / "music"))
 """The Rust `music` binary: the one that `make build` builds, unless `MUSIC_BIN` is another one."""
@@ -388,3 +400,57 @@ def retry_for_sec(timeout_sec: float) -> Iterator[None]:
         time.sleep(0.01)
         if time.time() - start >= timeout_sec:
             break
+
+
+def read_reference(name: str, home: Path | None = None) -> Any:
+    """
+    Read a recorded report. The paths of the directory that the scenario ran in are recorded as
+    `<home>`, and are replaced with `home`.
+    """
+    with lzma.open(REFERENCE / f"{name}.json.xz", "rt", encoding="utf-8") as fp:
+        text = fp.read()
+    if home is not None:
+        text = text.replace("<home>", str(home))
+    return json.loads(text)
+
+
+def write_reference(name: str, report: Any, home: Path | None = None) -> None:
+    text = json.dumps(report, sort_keys=True)
+    if home is not None:
+        assert "<home>" not in text
+        text = text.replace(str(home), "<home>")
+    with lzma.open(REFERENCE / f"{name}.json.xz", "wt", encoding="utf-8") as fp:
+        fp.write(text)
+
+
+def extract_reference(name: str, directory: Path) -> None:
+    """Extract a recorded library into a directory, with the mtimes that its files had."""
+    with tarfile.open(REFERENCE / f"{name}.tar.xz") as tar:
+        tar.extractall(directory, filter="data")
+
+
+def shared_report(
+    tmp_path_factory: pytest.TempPathFactory, worker_id: str, name: str, make: Callable[[Path], Any]
+) -> tuple[Path, Any]:
+    """
+    Make a report that is expensive to make once per test run: the test processes of a parallel run
+    share the one that the first of them to get here makes. Returns the directory that `make` worked
+    in, and the report that it returned.
+    """
+    root = tmp_path_factory.getbasetemp()
+    if worker_id != "master":
+        root = root.parent
+    root /= name
+    root.mkdir(exist_ok=True)
+    with (root / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (root / "report.json").exists():
+            # Another test process may have failed partway through.
+            shutil.rmtree(root / "work", ignore_errors=True)
+            (root / "work").mkdir()
+            report = make(root / "work")
+            with (root / "report.json.tmp").open("w") as fp:
+                json.dump(report, fp)
+            (root / "report.json.tmp").rename(root / "report.json")
+    with (root / "report.json").open() as fp:
+        return root / "work", json.load(fp)
