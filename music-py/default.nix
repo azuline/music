@@ -34,16 +34,11 @@ python-pin.pkgs.buildPythonPackage {
   ];
   propagatedBuildInputs = [
     py-deps.appdirs
-    py-deps.click
-    py-deps.jinja2
-    py-deps.mutagen
-    py-deps.llfuse
-    py-deps.send2trash
     py-deps.tomli-w
-    py-deps.uuid6
   ];
+  # The tests run in the development shell.
   doCheck = false;
-  # Importing music creates its config directory.
+  # Importing music opens its log file, in the state directory of the user.
   postFixup = "export HOME=$TMPDIR";
   pythonImportsCheck = [ "music" "music._rust" ];
 }

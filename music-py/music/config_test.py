@@ -6,9 +6,9 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-import click
 import pytest
 
+from conftest import unstyle
 from music.config import (
     Config,
     ConfigNotFoundError,
@@ -419,7 +419,7 @@ actions = ["genre/add:Pop"]
     with pytest.raises(InvalidConfigValueError) as excinfo:
         Config.parse(config_path_override=path)
     assert (
-        click.unstyle(str(excinfo.value)).split(": ", 1)[1].split("Failed to parse matcher", 1)[1]
+        unstyle(str(excinfo.value)).split(": ", 1)[1].split("Failed to parse matcher", 1)[1]
         == """\
 , invalid syntax:
 
@@ -444,7 +444,7 @@ not
     with pytest.raises(InvalidConfigValueError) as excinfo:
         Config.parse(config_path_override=path)
     assert (
-        click.unstyle(str(excinfo.value)).split("Failed to parse ignore", 1)[1]
+        unstyle(str(excinfo.value)).split("Failed to parse ignore", 1)[1]
         == """\
 , invalid syntax:
 
@@ -832,7 +832,7 @@ def test_config_value_validation() -> None:
         with pytest.raises(InvalidConfigValueError) as excinfo:
             Config.parse(config_path_override=path)
         assert (
-            click.unstyle(str(excinfo.value))
+            unstyle(str(excinfo.value))
             == f"""\
 Failed to parse stored_metadata_rules in configuration file ({path}): rule {{'matcher': 'tracktitle:hi', 'actions': ['delete:hi']}}: Failed to parse action 1, invalid syntax:
 
@@ -848,7 +848,7 @@ Failed to parse stored_metadata_rules in configuration file ({path}): rule {{'ma
         with pytest.raises(InvalidConfigValueError) as excinfo:
             Config.parse(config_path_override=path)
         assert (
-            click.unstyle(str(excinfo.value))
+            unstyle(str(excinfo.value))
             == f"""\
 Failed to parse stored_metadata_rules in configuration file ({path}): rule {{'matcher': 'tracktitle:hi', 'actions': ['delete'], 'ignore': ['tracktitle:bye:']}}: Failed to parse ignore, invalid syntax:
 
