@@ -1,6 +1,4 @@
 //! The `music` command line interface.
-//!
-//! The command line interface of Music.
 
 mod cli;
 mod completion;
