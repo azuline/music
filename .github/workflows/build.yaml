@@ -44,5 +44,5 @@ jobs:
       - name: Smoke test
         if: success() || failure()
         run: |
-          ./result/bin/music version
+          ./result/bin/music --help
           ./result/bin/python -c 'import music; print(music.VERSION)'

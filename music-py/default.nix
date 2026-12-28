@@ -38,5 +38,7 @@ python-pin.pkgs.buildPythonPackage {
   ];
   # The tests run in the development shell.
   doCheck = false;
+  # Importing music opens its log file, in the state directory of the user.
+  postFixup = "export HOME=$TMPDIR";
   pythonImportsCheck = [ "music" "music._rust" ];
 }
