@@ -442,6 +442,15 @@ pub fn sanitize_dirname_within(name: &str, max_bytes: Option<usize>, sanitize_di
     finish_sanitizing(name, sanitize_diacritics)
 }
 
+/// Copy the contents of a file, like Python's `shutil.copyfile`: the copy does not take the
+/// permissions of the original, so a copy of a read-only file can be written to.
+pub fn copyfile(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut reader = std::fs::File::open(from)?;
+    let mut writer = std::fs::File::create(to)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    Ok(())
+}
+
 /// Split a filename into its stem and its extension, which includes the dot. The dots that a name
 /// starts with are not the start of an extension.
 pub fn splitext(name: &str) -> (&str, &str) {

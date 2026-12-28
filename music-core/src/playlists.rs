@@ -309,7 +309,7 @@ pub fn set_playlist_cover_art(c: &Config, playlist_name: &str, new_cover_art_pat
 
     let path = existing_playlist_path(c, playlist_name)?;
     delete_cover_arts(c, &path)?;
-    fs::copy(new_cover_art_path, path.with_extension(&ext))?;
+    crate::common::copyfile(new_cover_art_path, &path.with_extension(&ext))?;
     info!("Set the cover of playlist {playlist_name} to {name}");
     update_cache_for_playlists(c, Some(&names(&[playlist_name])), false)?;
     Ok(())

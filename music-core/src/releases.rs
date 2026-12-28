@@ -22,7 +22,9 @@ use crate::cache::{
     update_cache_evict_nonexistent_releases, update_cache_for_collages, update_cache_for_playlists,
     update_cache_for_releases,
 };
-use crate::common::{Artist, ArtistMapping, sanitize_dirname, sanitize_filename, splitext, strip, toml_dumps, uniq};
+use crate::common::{
+    Artist, ArtistMapping, copyfile, sanitize_dirname, sanitize_filename, splitext, strip, toml_dumps, uniq,
+};
 use crate::config::Config;
 use crate::rule_parser::{Action, MatcherExpression, Tag, shell_quote};
 use crate::rules::{
@@ -232,7 +234,7 @@ pub fn set_release_cover_art(c: &Config, release_id: &str, new_cover_art_path: &
     let release = require_release(c, release_id)?;
     let logtext = release_logtext(&release);
     trash_cover_arts(c, &release, &logtext)?;
-    fs::copy(new_cover_art_path, release.source_path.join(format!("cover.{ext}")))?;
+    copyfile(new_cover_art_path, &release.source_path.join(format!("cover.{ext}")))?;
     info!("Set the cover of release {logtext} to {name}");
     update_cache_for_releases(c, Some(&[release.source_path]), false, false)?;
     Ok(())
@@ -1424,13 +1426,13 @@ pub fn create_single_release(
     let track_filename = file_name(track_path);
     let (_, suffix) = splitext(&track_filename);
     let new_track_path = source_path.join(format!("01. {title}{suffix}"));
-    fs::copy(track_path, &new_track_path)?;
+    copyfile(track_path, &new_track_path)?;
     let valid_cover_arts = c.valid_cover_arts();
     if let Some(parent) = track_path.parent() {
         for entry in fs::read_dir(parent)? {
             let f = entry?.path();
             if valid_cover_arts.contains(&file_name(&f).to_lowercase()) {
-                fs::copy(&f, source_path.join(file_name(&f)))?;
+                copyfile(&f, &source_path.join(file_name(&f)))?;
                 break;
             }
         }

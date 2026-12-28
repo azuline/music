@@ -1066,6 +1066,8 @@ def test_extract_single_release(config: Config) -> None:
     cover_art_path = config.music_source_dir / TEST_RELEASE_1.name / "cover.jpg"
     cover_art_path.touch()
     update_cache(config)
+    # The single of a read-only track is writable: its tags are rewritten.
+    (config.music_source_dir / TEST_RELEASE_1.name / "02.m4a").chmod(0o444)
     create_single_release(config, config.music_source_dir / TEST_RELEASE_1.name / "02.m4a")
     # Assert nothing happened to the files we "extracted."
     assert (config.music_source_dir / TEST_RELEASE_1.name / "02.m4a").is_file()
