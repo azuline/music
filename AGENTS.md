@@ -14,7 +14,8 @@ nix develop --command make build      # build the Rust extension module into mus
 nix develop --command make snapshot   # regenerate syrupy snapshots after an intended output change
 ```
 
-The virtual filesystem tests mount a real FUSE filesystem and need `/dev/fuse`.
+The virtual filesystem tests mount a real FUSE filesystem and need `/dev/fuse`. On macOS, they need
+macFUSE with its file system extension enabled, and are skipped when a mount fails.
 
 `make test` runs the Rust tests and then the Python suite. `make typecheck` and `make test` run
 `make build` first, which builds the `music` binary (`target/debug/music`) and the extension module.
