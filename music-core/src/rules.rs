@@ -2042,6 +2042,22 @@ mod tests {
     }
 
     #[test]
+    fn test_filter_track_noops_keeps_tags_deduplicated_by_cache() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let filter = |actions: &[&str]| noop_filter(&library, c, actions);
+        let none: Vec<String> = vec![];
+        // The cache drops duplicate values, so it cannot prove that an action which rewrites one of
+        // these tags leaves the on-disk values unchanged.
+        assert_eq!(filter(&["genre/add:K-Pop"]), all_tracks());
+        assert_eq!(filter(&["genre:^Dream Pop$/replace:Dream Pop"]), release_tracks(2));
+        assert_eq!(filter(&["label/copy:label"]), all_tracks());
+        // An action whose pattern matches none of the values returns them untouched, duplicates
+        // included.
+        assert_eq!(filter(&["genre:^Shoegaze$/replace:K-Pop"]), none);
+    }
+
+    #[test]
     fn test_filter_track_noops_with_read_cache_keeps_undeterminable() {
         let library = TestLibrary::new();
         let c = &library.config;
