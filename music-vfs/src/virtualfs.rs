@@ -46,7 +46,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -708,7 +708,8 @@ impl TempDir {
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         let path = std::env::temp_dir().join(name);
-        fs::DirBuilder::new().create(&path)?;
+        // Only the owner may read the files staged here, as with the mount itself.
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(TempDir(path))
     }
 }
