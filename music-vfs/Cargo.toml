@@ -9,6 +9,12 @@ publish.workspace = true
 
 [dependencies]
 music-core.workspace = true
+fuser.workspace = true
+libc = "0.2"
+log.workspace = true
+nix.workspace = true
+signal-hook.workspace = true
+unicode-normalization.workspace = true
 
 [lints]
 workspace = true

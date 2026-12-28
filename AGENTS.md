@@ -16,28 +16,25 @@ nix develop --command make snapshot   # regenerate syrupy snapshots after an int
 
 The virtual filesystem tests mount a real FUSE filesystem and need `/dev/fuse`.
 
-`make test` runs the Rust tests and then the Python suite twice: once on the Rust implementation of
-the ported functions and once with `MUSIC_IMPL=python`. `make typecheck` and `make test` run
-`make build` first.
+`make test` runs the Rust tests and then the Python suite. `make typecheck` and `make test` run
+`make build` first, which builds the `music` binary (`target/debug/music`) and the extension module.
 
-## Rust port
+## Layout
 
-The library is being ported to Rust one function at a time; see "Language Choice" in
-`docs/ARCHITECTURE.md`.
+Rust is the only implementation; see "Language Choice" in `docs/ARCHITECTURE.md`.
 
-- `music-core/src/<module>.rs` is the port of `music-py/music/<module>.py`. Keep the Python module
-  layout, names, and docstrings, and diverge only where Rust idiom calls for it.
-- `music-py/src/<module>.rs` binds it into the `music._rust` extension module. Declare each binding
-  in `music-py/music/_rust.pyi`; `make typecheck` fails if the stub and the module disagree.
-- To switch a function over, decorate its Python implementation with `@ported`. The Python
-  implementation stays until the whole library is ported.
-- The exhaustive tests stay in the Python `*_test.py` files, since they run against both
-  implementations. Rust unit tests cover what Python cannot observe.
-- `music-cli/src/<module>.rs` is the port of `music-cli/music_cli/<module>.py`, and builds the
-  `music` binary. `music-cli/music_cli/e2e_test.py` runs the binary (`target/debug/music`, built by
-  `make build`) when the implementation is Rust and `python -m music_cli` when it is Python, and
-  `differential_test.py` compares the two command line by command line. A change to a command goes
-  into both CLIs and both test files until the Python CLI is removed.
+- `music-core/src/<module>.rs` is the library. `music-cli`, `music-vfs`, and `music-watch` are the
+  frontends, which build into the `music` binary.
+- `music-py/src/<module>.rs` binds the crates into the `music._rust` extension module. Declare each
+  binding in `music-py/music/_rust.pyi`; `make typecheck` fails if the stub and the module disagree.
+- `music-py/music/<module>.py` holds the dataclasses that the bindings exchange and re-exports the
+  functions of `music._rust`. It has no logic of its own; do not add any.
+- The exhaustive tests are the Python `*_test.py` files, which drive the library through the `music`
+  package and the frontends through the `music` binary. Rust unit tests cover what Python cannot
+  observe.
+- `testdata/reference` holds what the Python implementation, which this project was first written
+  in, reported for the scenarios of the `*_reference_test.py` files. Do not re-record it: a
+  difference is a regression unless the change in behavior is intended and documented.
 
 ## Architecture rules
 
@@ -49,9 +46,9 @@ The library is being ported to Rust one function at a time; see "Language Choice
   migrations. Never store state that exists only in the cache.
 - **`music.cache` owns SQLite.** Other modules use its read functions; the one exception is the
   rules engine's full-text search query.
-- **`music` is a library; `music_cli`, `music_vfs`, and `music_watch` are frontends.** Frontends import
-  from `music`'s `__init__.py` exports. Export a new public function there instead of reaching into a
-  submodule.
+- **`music-core` is a library; `music-cli`, `music-vfs`, and `music-watch` are frontends.** A
+  function that a script could use belongs to the library, and is bound in `music-py` and exported
+  from `music`'s `__init__.py`.
 - **Take the lock around writes.** Writes to a release, collage, or playlist happen inside
   `with lock(c, release_lock_name(...))` (or the collage/playlist equivalent).
 
@@ -83,11 +80,9 @@ files, and the cache, which a stub cannot reproduce.
 2. **Never patch Music's own code.** No `monkeypatch`, `mock.patch`, spies, or fakes on Music
    functions, methods, or constants. If a behavior can only be observed by patching an internal, it
    is an implementation detail; do not test it.
-3. **Stub only what a test cannot drive: the human and the process.** The sole stand-ins in the
-   suite are for `click.edit`, `click.confirm`, `click.prompt`, and `os._exit`. The end-to-end
-   tests of the CLI need none: they type into the prompts and set `$EDITOR` to a script. For new code, pass
-   the interaction in as a parameter (for example `editor_fn`) or keep the prompt in `music_cli`,
-   rather than adding a new `monkeypatch`.
+3. **Stub only what a test cannot drive: the human.** The tests of the CLI type into the prompts and
+   set `$EDITOR` to a script. For a library function, pass the interaction in as a parameter (for
+   example `editor_fn`), rather than adding a `monkeypatch`.
 4. **Do not test wiring.** A test must be able to fail because the user-visible behavior broke.
    Whether a code path takes a lock, calls a helper, or skips a read is covered by testing the
    primitive once (`test_locks`) and the end result everywhere else. If the only way to write the
@@ -104,13 +99,14 @@ files, and the cache, which a stub cannot reproduce.
    `virtualfs_test.py` and `watcher_test.py` do. Do not add a test per branch for coverage; coverage
    is not measured.
 8. **Compare whole values.** Assert equality against the full expected dataclass or list, written
-   out literally. Use syrupy snapshots only for large JSON output (`dump_test.py`).
+   out literally. Use syrupy snapshots only for large JSON output (`cli_dump_test.py`).
 9. **Poll, do not sleep.** For asynchronous behavior, loop with `retry_for_sec` until the expected
    state appears. Give timing assertions slack for slow CI runners.
 
 ### Mechanics
 
-- Tests are colocated as `*_test.py` beside the module they test. Shared fixtures live in the root
+- The tests of the library are colocated as `*_test.py` beside the modules of `music-py/music`. The
+  tests of a frontend are in the `tests` directory of its crate. Shared fixtures live in the root
   `conftest.py`.
 - Tests are plain functions named `test_<function>_<scenario>` and typed `-> None`. There are no
   test classes.

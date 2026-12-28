@@ -54,7 +54,7 @@ use crate::genre_hierarchy::{TRANSITIVE_CHILD_GENRES, transitive_child_genres, t
 use crate::templates::artistsfmt;
 
 /// The schema of the read cache. The Python package reads the same file.
-pub const CACHE_SCHEMA: &str = include_str!("../../music-py/music/cache.sql");
+pub const CACHE_SCHEMA: &str = include_str!("cache.sql");
 
 #[derive(Debug)]
 pub enum CacheError {
@@ -3753,6 +3753,23 @@ mod tests {
     /// The largest number of parameters that a SQLite statement takes. A statement with one
     /// parameter per ID fails with "too many SQL variables" on a list that is longer than this.
     const SQLITE_MAX_VARIABLE_NUMBER: usize = 32766;
+
+    #[test]
+    fn test_unpack_artists() {
+        let dir = TestDir::new();
+        let c = dir.config();
+        let names = |artists: &[Artist]| artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        let m = unpack_artists(
+            &c,
+            "Rose ¬ Lisa ¬ Jisoo ¬ Jennie",
+            "main ¬ guest ¬ producer ¬ main",
+            false,
+        );
+        assert_eq!(names(&m.main), ["Rose", "Jennie"]);
+        assert_eq!(names(&m.guest), ["Lisa"]);
+        assert_eq!(names(&m.producer), ["Jisoo"]);
+        assert_eq!(unpack_artists(&c, "", "", false), ArtistMapping::default());
+    }
 
     #[test]
     fn test_update_cache_of_ten_thousand_releases() {

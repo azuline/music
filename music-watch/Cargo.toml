@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 music-core.workspace = true
+log.workspace = true
+notify.workspace = true
 
 [lints]
 workspace = true

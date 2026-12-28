@@ -1,163 +1,22 @@
 """
 The templates module provides the ability to customize paths in the source directory and virtual
-filesystem as Jinja templates. Users can specify different templates for different views in the
+filesystem as MiniJinja templates. Users can specify different templates for different views in the
 virtual filesystem.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import re
-import typing
-from collections.abc import Iterable
 from copy import deepcopy
-from functools import cached_property
-from typing import Any
 
-from music.audiotags import MusicDate
-from music.common import Artist, ArtistMapping, MusicExpectedError, ported, ported_as
-
-if typing.TYPE_CHECKING:
-    import jinja2
-
-    from music.cache import Release, Track
-    from music.config import Config
-
-RELEASE_TYPE_FORMATTER = {
-    "album": "Album",
-    "single": "Single",
-    "ep": "EP",
-    "compilation": "Compilation",
-    "anthology": "Anthology",
-    "soundtrack": "Soundtrack",
-    "live": "Live",
-    "remix": "Remix",
-    "djmix": "DJ-Mix",
-    "mixtape": "Mixtape",
-    "other": "Other",
-    "demo": "Demo",
-    "unknown": "Unknown",
-}
-
-
-def releasetypefmt(x: str) -> str:
-    return RELEASE_TYPE_FORMATTER.get(x, x.title())
-
-
-def arrayfmt(xs: Iterable[str]) -> str:
-    """Format an array as x, y & z."""
-    xs = list(xs)
-    if len(xs) == 0:
-        return ""
-    if len(xs) == 1:
-        return xs[0]
-    return ", ".join(xs[:-1]) + " & " + xs[-1]
-
-
-def artistsarrayfmt(xs: Iterable[Artist]) -> str:
-    """Format an array of Artists."""
-    strs = [x.name for x in xs if not x.alias]
-    return arrayfmt(strs) if len(strs) <= 3 else f"{strs[0]} et al."
-
-
-def artistsfmt(a: ArtistMapping, *, omit: list[str] | None = None) -> str:
-    """Format a mapping of artists."""
-    omit = omit or []
-
-    r = artistsarrayfmt(a.main)
-    if a.djmixer and "djmixer" not in omit:
-        r = artistsarrayfmt(a.djmixer) + " pres. " + r
-    elif a.composer and "composer" not in omit:
-        r = artistsarrayfmt(a.composer) + " performed by " + r
-    if a.conductor and "conductor" not in omit:
-        r += " under " + artistsarrayfmt(a.conductor)
-    if a.guest and "guest" not in omit:
-        r += " (feat. " + artistsarrayfmt(a.guest) + ")"
-    if a.producer and "producer" not in omit:
-        r += " (prod. " + artistsarrayfmt(a.producer) + ")"
-    if r == "":
-        return "Unknown Artists"
-    return r
-
-
-def sortorder(x: str) -> str:
-    try:
-        first, last = x.rsplit(" ", 1)
-        return f"{last}, {first}"
-    except ValueError:
-        return x
-
-
-def lastname(x: str) -> str:
-    try:
-        _, last = x.rsplit(" ", 1)
-        return last
-    except ValueError:
-        return x
-
-
-def rjust(x: object, width: int, fillchar: str = " ") -> str:
-    """Right-justify a value by padding it on the left up to width."""
-    return str(x).rjust(width, fillchar)
-
-
-# Global variable cache for a lazy initialization. We lazily initialize the Jinja environment to
-# improve the CLI startup time.
-__environment: jinja2.Environment | None = None
-
-
-def get_environment() -> jinja2.Environment:
-    global __environment
-    if __environment:
-        return __environment
-
-    import jinja2
-
-    __environment = jinja2.Environment()
-    __environment.filters["arrayfmt"] = arrayfmt
-    __environment.filters["artistsarrayfmt"] = artistsarrayfmt
-    __environment.filters["artistsfmt"] = artistsfmt
-    __environment.filters["releasetypefmt"] = releasetypefmt
-    __environment.filters["sortorder"] = sortorder
-    __environment.filters["lastname"] = lastname
-    __environment.filters["rjust"] = rjust
-    return __environment
-
-
-@ported
-class InvalidPathTemplateError(MusicExpectedError):
-    def __init__(self, message: str, key: str):
-        super().__init__(message)
-        self.key = key
-
-    def __reduce__(self) -> tuple[type[InvalidPathTemplateError], tuple[str, str]]:
-        return type(self), (str(self), self.key)
-
-
-@ported
-@dataclasses.dataclass
-class PathTemplate:
-    """
-    A wrapper for a template that stores the template as a string and compiles on-demand as a
-    derived propery. This grants us serialization of the config.
-    """
-
-    text: str
-
-    @cached_property
-    def compiled(self) -> jinja2.Template:
-        return get_environment().from_string(self.text)
-
-    def __hash__(self) -> int:
-        return hash(self.text)
-
-    def __getstate__(self) -> dict[str, Any]:
-        # We cannot pickle a compiled path template, so remove it from the state before we pickle
-        # it. We can cheaply recompute it in the subprocess anyways.
-        state = self.__dict__.copy()
-        if "compiled" in state:
-            del state["compiled"]
-        return state
+from music import _rust
+from music._rust import (
+    InvalidPathTemplateError as InvalidPathTemplateError,
+    PathTemplate as PathTemplate,
+    evaluate_release_template as evaluate_release_template,
+    evaluate_track_template as evaluate_track_template,
+    get_sample_music as get_sample_music,
+)
 
 
 @dataclasses.dataclass
@@ -166,19 +25,12 @@ class PathTemplateTriad:
     track: PathTemplate
     all_tracks: PathTemplate
 
-    @ported_as("path_template_triad_parse")
     def parse(self) -> None:
         """
-        Attempt to parse the templates into Jinja templates (which will be cached on the cached
-        properties). This will raise an InvalidPathTemplateError if a template is invalid.
+        Attempt to compile the templates. This will raise an InvalidPathTemplateError if a template is
+        invalid.
         """
-        import jinja2
-
-        for key in ["release", "track", "all_tracks"]:
-            try:
-                _ = getattr(self, key).compiled
-            except jinja2.exceptions.TemplateSyntaxError as e:
-                raise InvalidPathTemplateError(f"Failed to compile template: {e}", key=key) from e
+        _rust.path_template_triad_parse(self)
 
 
 DEFAULT_RELEASE_TEMPLATE = PathTemplate(
@@ -272,25 +124,12 @@ class PathTemplateConfig:
             ),
         )
 
-    @ported_as("path_template_config_parse")
     def parse(self) -> None:
         """
-        Attempt to parse all the templates into Jinja templates (which will be cached on the
-        cached properties). This will raise an InvalidPathTemplateError if a template is invalid.
+        Attempt to compile all the templates. This will raise an InvalidPathTemplateError if a template
+        is invalid.
         """
-        import jinja2
-
-        for field in dataclasses.fields(self):
-            value = getattr(self, field.name)
-            if isinstance(value, PathTemplateTriad):
-                templates = [(f"{field.name}.{k}", getattr(value, k)) for k in ["release", "track", "all_tracks"]]
-            else:
-                templates = [(field.name, value)]
-            for key, template in templates:
-                try:
-                    _ = template.compiled
-                except jinja2.exceptions.TemplateSyntaxError as e:
-                    raise InvalidPathTemplateError(f"Failed to compile template: {e}", key=key) from e
+        _rust.path_template_config_parse(self)
 
 
 @dataclasses.dataclass
@@ -301,272 +140,3 @@ class PathContext:
     descriptor: str | None
     collage: str | None
     playlist: str | None
-
-
-@ported
-def evaluate_release_template(
-    template: PathTemplate,
-    release: Release,
-    context: PathContext | None = None,
-    position: str | None = None,
-) -> str:
-    return _collapse_spacing(_render(template, context=context, **_calc_release_variables(release, position)))
-
-
-@ported
-def evaluate_track_template(
-    template: PathTemplate,
-    track: Track,
-    context: PathContext | None = None,
-    position: str | None = None,
-) -> str:
-    return (
-        _collapse_spacing(_render(template, context=context, **_calc_track_variables(track, position)))
-        + track.source_path.suffix
-    )
-
-
-def _render(template: PathTemplate, **variables: Any) -> str:
-    import jinja2
-
-    try:
-        return template.compiled.render(**variables)
-    except (jinja2.TemplateError, ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as e:
-        raise InvalidPathTemplateError(f"Failed to render template: {e}", key="") from e
-
-
-def _calc_release_variables(release: Release, position: str | None) -> dict[str, Any]:
-    return {
-        "added_at": release.added_at,
-        "releasetitle": release.releasetitle,
-        "releasetype": release.releasetype,
-        "releasedate": release.releasedate,
-        "originaldate": release.originaldate,
-        "compositiondate": release.compositiondate,
-        "edition": release.edition,
-        "catalognumber": release.catalognumber,
-        "media": release.media,
-        "new": release.new,
-        "favorite": release.favorite,
-        "rating": release.rating,
-        "disctotal": release.disctotal,
-        "genres": release.genres,
-        "parentgenres": release.parent_genres,
-        "secondarygenres": release.secondary_genres,
-        "parentsecondarygenres": release.parent_secondary_genres,
-        "descriptors": release.descriptors,
-        "labels": release.labels,
-        "releaseartists": release.releaseartists,
-        "position": position,
-    }
-
-
-def _calc_track_variables(track: Track, position: str | None) -> dict[str, Any]:
-    return {
-        "added_at": track.release.added_at,
-        "tracktitle": track.tracktitle,
-        "tracknumber": track.tracknumber,
-        "tracktotal": track.tracktotal,
-        "discnumber": track.discnumber,
-        "disctotal": track.release.disctotal,
-        "duration_seconds": track.duration_seconds,
-        "trackartists": track.trackartists,
-        "releasetitle": track.release.releasetitle,
-        "releasetype": track.release.releasetype,
-        "releasedate": track.release.releasedate,
-        "originaldate": track.release.originaldate,
-        "compositiondate": track.release.compositiondate,
-        "edition": track.release.edition,
-        "catalognumber": track.release.catalognumber,
-        "media": track.release.media,
-        "new": track.release.new,
-        "favorite": track.release.favorite,
-        "rating": track.release.rating,
-        "genres": track.release.genres,
-        "parentgenres": track.release.parent_genres,
-        "secondarygenres": track.release.secondary_genres,
-        "parentsecondarygenres": track.release.parent_secondary_genres,
-        "descriptors": track.release.descriptors,
-        "labels": track.release.labels,
-        "releaseartists": track.release.releaseartists,
-        "position": position,
-    }
-
-
-COLLAPSE_SPACING_REGEX = re.compile(r"\s+", flags=re.MULTILINE)
-
-
-def _collapse_spacing(x: str) -> str:
-    # All newlines and multi-spaces are replaced with a single space in the final output.
-    return COLLAPSE_SPACING_REGEX.sub(" ", x).strip()
-
-
-@ported
-def get_sample_music(
-    c: Config,
-) -> tuple[tuple[Release, Track], tuple[Release, Track], tuple[Release, Track]]:
-    from music.cache import Release, Track
-
-    kimlip_rls = Release(
-        id="018b268e-ff1e-7a0c-9ac8-7bbb282761f2",
-        source_path=c.music_source_dir / "LOONA - 2017. Kim Lip",
-        cover_image_path=None,
-        added_at="2023-04-20:23:45Z",
-        datafile_mtime="999",
-        releasetitle="Kim Lip",
-        releasetype="single",
-        releasedate=MusicDate(2017, 5, 23),
-        originaldate=MusicDate(2017, 5, 23),
-        compositiondate=None,
-        edition=None,
-        catalognumber="CMCC11088",
-        media=None,
-        new=True,
-        favorite=False,
-        rating=None,
-        disctotal=1,
-        genres=["K-Pop", "Dance-Pop", "Contemporary R&B"],
-        parent_genres=["Pop", "R&B / Soul / Funk"],
-        secondary_genres=["Synth Funk", "Synthpop", "Future Bass"],
-        parent_secondary_genres=["Funk", "Pop"],
-        descriptors=[
-            "Female Vocalist",
-            "Mellow",
-            "Sensual",
-            "Ethereal",
-            "Love",
-            "Lush",
-            "Romantic",
-            "Warm",
-            "Melodic",
-            "Passionate",
-            "Nocturnal",
-            "Summer",
-        ],
-        labels=["BlockBerryCreative"],
-        releaseartists=ArtistMapping(main=[Artist("Kim Lip")]),
-        metahash="0",
-    )
-    bts_rls = Release(
-        id="018b6021-f1e5-7d4b-b796-440fbbea3b13",
-        source_path=c.music_source_dir / "BTS - 2016. Young Forever (花樣年華)",
-        cover_image_path=None,
-        added_at="2023-06-09:23:45Z",
-        datafile_mtime="999",
-        releasetitle="Young Forever (花樣年華)",
-        releasetype="album",
-        releasedate=MusicDate(2016),
-        originaldate=MusicDate(2016),
-        compositiondate=None,
-        edition="Deluxe",
-        catalognumber="L200001238",
-        media=None,
-        new=False,
-        favorite=False,
-        rating=None,
-        disctotal=2,
-        genres=["K-Pop"],
-        parent_genres=["Pop"],
-        secondary_genres=["Pop Rap", "Electropop"],
-        parent_secondary_genres=["Hip Hop", "Electronic"],
-        descriptors=[
-            "Autumn",
-            "Passionate",
-            "Melodic",
-            "Romantic",
-            "Eclectic",
-            "Melancholic",
-            "Male Vocalist",
-            "Sentimental",
-            "Uplifting",
-            "Breakup",
-            "Love",
-            "Anthemic",
-            "Lush",
-            "Bittersweet",
-            "Spring",
-        ],
-        labels=["BIGHIT"],
-        releaseartists=ArtistMapping(main=[Artist("BTS")]),
-        metahash="0",
-    )
-    debussy_rls = Release(
-        id="018b268e-de0c-7cb2-8ffa-bcc2083c94e6",
-        source_path=c.music_source_dir
-        / "Debussy - 1907. Images performed by Cleveland Orchestra under Pierre Boulez (1992)",
-        cover_image_path=None,
-        added_at="2023-09-06:23:45Z",
-        datafile_mtime="999",
-        releasetitle="Images",
-        releasetype="album",
-        releasedate=MusicDate(1992),
-        originaldate=MusicDate(1991),
-        compositiondate=MusicDate(1907),
-        edition=None,
-        catalognumber="435-766 2",
-        media=None,
-        new=False,
-        favorite=False,
-        rating=None,
-        disctotal=2,
-        genres=["Impressionism, Orchestral"],
-        parent_genres=["Modern Classical"],
-        secondary_genres=["Tone Poem"],
-        parent_secondary_genres=["Orchestral Music"],
-        descriptors=["Orchestral Music"],
-        labels=["Deustche Grammophon"],
-        releaseartists=ArtistMapping(
-            main=[Artist("Cleveland Orchestra")],
-            composer=[Artist("Claude Debussy")],
-            conductor=[Artist("Pierre Boulez")],
-        ),
-        metahash="0",
-    )
-
-    kimlip_trk = Track(
-        id="018b268e-ff1e-7a0c-9ac8-7bbb282761f1",
-        source_path=c.music_source_dir / "LOONA - 2017. Kim Lip" / "01. Eclipse.opus",
-        source_mtime="999",
-        tracktitle="Eclipse",
-        tracknumber="1",
-        tracktotal=2,
-        discnumber="1",
-        duration_seconds=230,
-        trackartists=ArtistMapping(main=[Artist("Kim Lip")]),
-        metahash="0",
-        release=kimlip_rls,
-    )
-    bts_trk = Track(
-        id="018b6021-f1e5-7d4b-b796-440fbbea3b15",
-        source_path=c.music_source_dir / "BTS - 2016. Young Forever (花樣年華)" / "02-05. House of Cards.opus",
-        source_mtime="999",
-        tracktitle="House of Cards",
-        tracknumber="5",
-        tracktotal=8,
-        discnumber="2",
-        duration_seconds=226,
-        trackartists=ArtistMapping(main=[Artist("BTS")]),
-        metahash="0",
-        release=bts_rls,
-    )
-    debussy_trk = Track(
-        id="018b6514-6e65-78cc-94a5-fdb17418f090",
-        source_path=c.music_source_dir
-        / "Debussy - 1907. Images performed by Cleveland Orchestra under Pierre Boulez (1992)"
-        / "01. Gigues: Modéré.opus",
-        source_mtime="999",
-        tracktitle="Gigues: Modéré",
-        tracknumber="1",
-        tracktotal=6,
-        discnumber="1",
-        duration_seconds=444,
-        trackartists=ArtistMapping(
-            main=[Artist("Cleveland Orchestra")],
-            composer=[Artist("Claude Debussy")],
-            conductor=[Artist("Pierre Boulez")],
-        ),
-        metahash="0",
-        release=debussy_rls,
-    )
-
-    return (kimlip_rls, kimlip_trk), (bts_rls, bts_trk), (debussy_rls, debussy_trk)

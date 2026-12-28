@@ -44,11 +44,12 @@ This has some nice consequences:
 At its core, this project is a library that manages the state of a music library and exposes
 functions for working with it. Three frontends sit on top of the library: a command line interface,
 a virtual filesystem, and a watcher that updates the cache when the source directory changes. The
-frontends consume the library but are not part of it. This is visible in the package structure:
-`music` is the library, and `music_cli`, `music_vfs`, and `music_watch` are the frontends.
+frontends consume the library but are not part of it. This is visible in the crate structure:
+`music-core` is the library, and `music-cli`, `music-vfs`, and `music-watch` are the frontends. The
+three frontends are built into one program, `music`.
 
-Other frontends can be built on top of the `music` library, such as an `mpd` daemon or a `subsonic`
-API.
+Other frontends can be built on top of the library, such as an `mpd` daemon or a `subsonic` API,
+either in Rust on `music-core` or in Python on the `music` package.
 
 # Release & Track Identifiers
 
@@ -72,7 +73,7 @@ be freely modified. The only constraint is that each release must be a directory
 
 # Virtual Filesystem
 
-The virtual filesystem is built on the `llfuse` library. `llfuse` is a fairly low-level FUSE
+The virtual filesystem is built on the `fuser` library. `fuser` is a fairly low-level FUSE
 library, which leaves us to work with system-level concepts such as inodes.
 
 Though these concepts have much to do with filesystems, they have little to do with music. The
@@ -84,9 +85,8 @@ virtual filesystem code is therefore split into two main layers:
    the logical core, manages inodes, caches for performance, and "lies" a little so that user tools
    work transparently.
 
-The module contains a few other supporting classes as well. Because the `llfuse` interface is object
-oriented, the entire virtual filesystem module is organized as objects, and favors composition over
-inheritance.
+The module contains a few other supporting types as well. The virtual filesystem module is organized
+as objects that own one another, and favors composition over inheritance.
 
 ## Reloading the Configuration
 
@@ -98,8 +98,7 @@ reload` sends `SIGUSR2` to every live record.
 The mounted process blocks `SIGUSR2` in all threads and consumes it in a dedicated thread. That
 thread parses and validates the configuration file, and on failure keeps the current configuration.
 It then invalidates the read cache if needed and swaps the configuration in `VirtualFS`, both while
-holding the `llfuse` global lock. Every FUSE
-request handler runs under that lock, so the swap happens between two requests. The swap rebuilds
+holding the lock of the filesystem. Every FUSE request handler runs under that lock, so the swap happens between two requests. The swap rebuilds
 everything derived from the configuration (virtual names, whitelists and blacklists, attribute
 caches) and keeps inodes, open file handles, and ghost files, so operations that span several
 requests continue. Afterwards the thread invalidates the directory entries that the kernel has
@@ -152,7 +151,7 @@ individual characters.
 
 However, FTS does not care about ordering, so a search query like `Rose` would also match the
 substring `esoR`. This leads to false positives, so the results of the FTS query go through an
-additional, fully accurate filtering step in Python. The Python filter is not performant enough to
+additional, fully accurate filtering step in memory. That filter is not performant enough to
 run on the whole library, but it is efficient enough to run on the subset returned by the FTS query.
 
 In a brief test, the FTS implementation was around a hundred times faster than the naive `LIKE`
@@ -176,63 +175,59 @@ or more releases need to be updated.
 
 # Logging
 
-Logs are written to stderr. Logs are also written to disk: to
-`${XDG_STATE_HOME:-$HOME/.local/state}/music/music.log` on Linux and `~/Library/Logs/music/music.log` on
-MacOS. The log file rotates once it reaches 20MB. The previous 10 rotations are kept; all older
-rotations are deleted.
+The `music` program writes its logs to stderr. A daemonized virtual filesystem or watcher has no
+terminal, so run it in the foreground (`--foreground`) to see its logs.
 
 Debug logging can be turned on with the `--verbose/-v` option. The code is heavily instrumented with
 debug logging. If you stumble upon a bug that you can reproduce, reproduce it with debug logging
 enabled.
 
-The virtual filesystem tests run across multiple processes, so pytest does not display some of
-their logs. By default, no logging handler is registered in tests, since pytest registers its own.
-Run the tests with `LOG_TEST=1` to attach this project's logging handler, which prints the debug
-logs from the other processes on failure.
+A Python script that calls `initialize_logging` receives the logs of the library through the
+`logging` module. With `output="file"`, they are written to
+`${XDG_STATE_HOME:-$HOME/.local/state}/music/music.log` on Linux and `~/Library/Logs/music/music.log` on
+MacOS. The log file rotates once it reaches 20MB, and the previous 10 rotations are kept.
 
 # Language Choice
 
-Python was chosen to make this a quick project, but it is ultimately too slow for a virtual
-filesystem. The library is therefore being ported to Rust incrementally, while its Python API stays
-as it is.
+This project was first written in Python, to make it a quick project, but Python is ultimately too
+slow for a virtual filesystem. It has since been rewritten in Rust. Rust is the only implementation:
+there is no Python runtime behind the `music` program.
 
-The repository is a Cargo workspace whose crates sit next to the Python packages of the same name:
+The repository is a Cargo workspace:
 
-- `music-core` is the library. Each of its modules is the port of the Python module of the same name
-  in `music-py/music`.
-- `music-py` binds `music-core` into the Python extension module `music._rust` with PyO3. Maturin
-  builds it into the `music` wheel.
-- `music-cli` is the command line interface: the `music` binary. Its modules are the ports of the
-  modules of the Python package `music_cli` next to it.
-- `music-vfs` and `music-watch` are the other two frontends. They are placeholders until they are
-  ported; the Python frontends remain the ones in use.
+- `music-core` is the library. It reads and writes the tags with `lofty`, keeps the read cache with
+  `rusqlite` and a bundled SQLite, and renders the path templates with MiniJinja.
+- `music-cli` is the command line interface, and builds the `music` binary. It parses its command
+  line with clap.
+- `music-vfs` is the virtual filesystem, which serves the mount with `fuser`.
+- `music-watch` is the watcher, which watches the source directory with `notify`.
+- `music-py` binds the other crates into the Python extension module `music._rust` with PyO3.
+  Maturin builds it, with the Python package around it, into the `music` wheel.
 
-A function is switched to its port by decorating its Python implementation with `@ported`, which
-replaces it with the function of the same name in `music._rust`. Callers and the public exports of
-`music` do not change. The Python implementation stays in place: setting the environment variable
-`MUSIC_IMPL=python` selects it instead, and the test suite runs once on each implementation so that
-the two cannot diverge. Functions that are not ported yet always run in Python.
+The batches of a parallel cache update are threads of a Rayon pool. A list of IDs is bound to a query
+as one `rarray` parameter, so a query has the same number of parameters however large the library
+is. The virtual filesystem holds no tree of the library in memory: every operation reads the cache,
+behind short-lived caches. A daemonized `fs mount` or `cache watch` starts the same command line as
+a new background process, as a process with threads cannot safely fork.
 
-The error classes, `MusicDate` and `MusicDateRange`, the genre hierarchy, the parsing of the
-configuration file, and path templates are ported. Ported classes are Rust types: the errors are
-real Python exception classes that keep the module and base classes of their Python definitions.
-The path templates are rendered by MiniJinja in Rust and by Jinja2 in Python; the default templates
-only use what the two have in common.
+## Python Package
 
-The read cache is ported: the cache update, the locks, and the read queries of `music.cache` run on
-rusqlite, with a bundled SQLite. The cache database is the same in the two implementations, row for
-row, and so are the hashes that invalidate it, so switching between them does not rebuild the cache.
-`Release`, `Track`, and the other dataclasses of the cache remain Python classes, which the port
-constructs. In Rust, the batches of a parallel cache update are threads of a Rayon pool rather than
-processes, and a list of IDs is bound to a query as one `rarray` parameter, so a query has the same
-number of parameters however large the library is.
+The `music` Python package exists for scripting. It is a thin layer over `music._rust`:
 
-The command line interface is ported: `music` is a Rust binary that parses its command line with
-clap. Its commands, options, exit codes, and output are those of the Python CLI, down to the bytes
-of the JSON that it prints, and the test suite runs the same command lines in the two to keep it
-so. Errors that the user can cause are still printed under the names that they have in the Python
-library, such as `music.releases.ReleaseDoesNotExistError`. Only the messages for a command line
-that does not parse are clap's own. The commands of the virtual filesystem and of the watcher
-(`fs mount`, `fs reload`, `fs unmount`, `cache watch`, and `cache unwatch`) are not ported yet: the
-binary passes them to the Python CLI, which it runs with the interpreter in the `MUSIC_PYTHON`
-environment variable (`python3` by default; the Nix package sets it).
+- The functions and the errors are those of the Rust library. `music/__init__.py` exports them, and
+  `music/_rust.pyi` declares their types; `mypy.stubtest` checks the stubs against the module.
+- The values that the functions exchange, such as `Config`, `Release`, `Track`, `AudioTags`, and
+  `Rule`, are Python dataclasses, which the bindings construct and read. `MusicDate` and
+  `MusicDateRange` are Rust types.
+- `VirtualFS`, `mount_virtualfs`, `reload_virtualfs`, `unmount_virtualfs`,
+  `validate_virtualfs_config`, and `start_watchdog` are bound like the library functions, so a
+  script can mount the virtual filesystem and watch the source directory too.
+
+Errors keep the names that they had when the library was written in Python, such as
+`music.releases.ReleaseDoesNotExistError`, in both the Python package and the output of the `music`
+program, so scripts that match on them continue to work.
+
+The behavior of the Python implementation is kept as test data. `testdata/reference` holds what the
+Python implementation reported for a set of scenarios: its tags, its cache, its mutations, its
+command line output, and its public API. The test suite compares the Rust implementation to those
+reports, so that libraries and scripts that were managed by the Python implementation remain valid.

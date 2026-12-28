@@ -1,19 +1,14 @@
 import dataclasses
 import errno
-import glob
 import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from multiprocessing import Process
+from collections.abc import Callable
 from pathlib import Path
 
-import llfuse
 import pytest
 from music import (
     Artist,
@@ -29,42 +24,18 @@ from music import (
     list_playlists,
     update_cache,
 )
+from music._rust import FUSEError, VirtualFS
 
-from conftest import retry_for_sec
-from music_vfs.virtualfs import ALL_TRACKS, VirtualFS, mount_virtualfs, unmount_virtualfs
+from conftest import retry_for_sec, start_virtual_fs
+
+# The directory of every track of a view, and the inode of the root of the virtual filesystem.
+ALL_TRACKS = "!All Tracks"
+ROOT_INODE = 1
 
 R1_VNAME = "Techno Man & Bass Man - 2023. Release 1 [FAVORITE]"
 R2_VNAME = "Violin Woman (feat. Conductor Woman) - 2021. Release 2 [NEW]"
 R3_VNAME = "Unknown Artists - 2021. Release 3"
 R4_VNAME = "Unknown Artists - 2021. Release 4"
-
-
-def _macfuse_available() -> bool:
-    # macFUSE exposes /dev/macfuse* (older osxfuse: /dev/osxfuse*) devices once its kernel extension
-    # is loaded. Loading a kext on Apple Silicon requires interactive approval and a reboot, which
-    # is impossible on hosted CI runners, so the mount can never succeed there.
-    return bool(glob.glob("/dev/macfuse*") or glob.glob("/dev/osxfuse*"))
-
-
-@contextmanager
-def start_virtual_fs(c: Config) -> Iterator[None]:
-    if sys.platform == "darwin" and not _macfuse_available():
-        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
-    p = Process(target=mount_virtualfs, args=[c, True])
-    try:
-        p.start()
-        # Takes >2 seconds to mount with MacFUSE, ~100ms on Linux.
-        start = time.time()
-        while not list(c.vfs.mount_dir.iterdir()):
-            diff = time.time() - start
-            assert diff < 10, "timed out waiting for vfs to mount"
-            time.sleep(0.05)
-        yield
-        unmount_virtualfs(c)
-        p.join(timeout=1)
-    finally:
-        if p.exitcode is None:  # pragma: no cover
-            p.terminate()
 
 
 def wait_for_release(applied: Callable[[], bool]) -> None:
@@ -630,7 +601,7 @@ def test_virtual_filesystem_nfd_operations(config: Config) -> None:
     fs = VirtualFS(config)
 
     def walk(path: str) -> int:
-        inode: int = llfuse.ROOT_INODE
+        inode: int = ROOT_INODE
         for name in path.split("/"):
             inode = fs.lookup(inode, name.encode(), None).st_ino
         return inode
@@ -891,7 +862,7 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     fs = VirtualFS(config)
 
     def walk(path: str) -> int:
-        inode: int = llfuse.ROOT_INODE
+        inode: int = ROOT_INODE
         for name in path.split("/"):
             inode = fs.lookup(inode, name.encode(), None).st_ino
         return inode
@@ -908,7 +879,7 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     track_fh = fs.open(track_inode, os.O_RDONLY, None)
     head = fs.read(track_fh, 0, 256)
     dir_fh = fs.opendir(walk(f"1. Releases/{release}"), None)
-    root_fh = fs.opendir(llfuse.ROOT_INODE, None)
+    root_fh = fs.opendir(ROOT_INODE, None)
     # And start writing a cover art.
     release_inode = walk(f"1. Releases/{release}")
     cover_fh = fs.create(release_inode, b"cover.png", 0o644, os.O_CREAT | os.O_WRONLY, None)[0]
@@ -937,19 +908,19 @@ def test_virtual_filesystem_reload(config: Config) -> None:
     # those entries do not resolve anymore.
     assert b"1. Releases" in [name for name, _, _ in fs.readdir(root_fh)]
     fs.releasedir(root_fh)
-    with pytest.raises(llfuse.FUSEError) as exc:
+    with pytest.raises(FUSEError) as exc:
         walk("1. Releases")
     assert exc.value.errno == errno.ENOENT
     # The new views, names, and blacklist are served, to old and new inodes alike.
-    assert ls(llfuse.ROOT_INODE) == ["2. Artists", "Albums"]
+    assert ls(ROOT_INODE) == ["2. Artists", "Albums"]
     assert ls(artists_inode) == ["Carly Rae Jepsen", "NewJeans"]
     assert "I Love Blackpink" in ls(walk("Albums"))
     # The paths that the new configuration does not serve are gone.
     for inode in [track_inode, release_inode]:
-        with pytest.raises(llfuse.FUSEError) as exc:
+        with pytest.raises(FUSEError) as exc:
             fs.getattr(inode, None)
         assert exc.value.errno == errno.ENOENT
-    with pytest.raises(llfuse.FUSEError):
+    with pytest.raises(FUSEError):
         walk("2. Artists/BLACKPINK")
     # The handles opened before the reload keep working until they are released.
     assert fs.read(track_fh, 0, 256) == head

@@ -5,12 +5,11 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use log::{debug, info};
+use log::{debug, error, info};
 use music_core::audiotags::{AudioTags, AudioTagsError};
 use music_core::cache::{CacheError, get_release, maybe_invalidate_cache_database, update_cache};
 use music_core::collages::{
@@ -35,6 +34,11 @@ use music_core::rules::{
 };
 use music_core::templates::InvalidPathTemplateError;
 use music_core::tracks::{TracksError, run_actions_on_track};
+
+use music_vfs::{VirtualFSError, mount_virtualfs, reload_virtualfs, unmount_virtualfs, validate_virtualfs_config};
+use music_watch::start_watchdog;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::{Pid, setsid};
 
 use crate::completion::{self, Shell};
 use crate::dump::{
@@ -380,6 +384,9 @@ fn edit_text(text: &str, options: &EditOptions, extension: &str) -> Result<Optio
 
 struct Context {
     config: Config,
+    config_path: Option<PathBuf>,
+    /// The command line of the process.
+    args: Vec<OsString>,
 }
 
 #[derive(Debug, Parser)]
@@ -488,6 +495,9 @@ enum CacheCommand {
         /// Run the filesystem watcher in the foreground (default: daemon).
         #[arg(long, short)]
         foreground: bool,
+        /// Set on the daemon process that this command starts.
+        #[arg(long, hide = true)]
+        daemonized: bool,
     },
     /// Stop the running watchdog.
     Unwatch,
@@ -500,6 +510,9 @@ enum FsCommand {
         /// Run the FUSE controller in the foreground (default: daemon).
         #[arg(long, short)]
         foreground: bool,
+        /// Set on the daemon process that this command starts.
+        #[arg(long, hide = true)]
+        daemonized: bool,
     },
     /// Reload the configuration of the mounted virtual filesystem, without remounting it.
     Reload,
@@ -746,15 +759,6 @@ enum RulesCommand {
 /// Run the command line that was passed to the process.
 pub fn run(args: Vec<OsString>) -> Result<()> {
     let cli = Cli::parse_from(&args);
-    // The virtual filesystem and the watcher are not ported yet, so their commands run in the
-    // Python CLI. It parses the same command line.
-    if matches!(
-        cli.command,
-        Command::Fs(_) | Command::Cache(CacheCommand::Watch { .. } | CacheCommand::Unwatch)
-    ) {
-        return Err(run_python_cli(&args[1..]));
-    }
-
     let config = Config::parse(cli.config.as_deref())?;
     log::set_max_level(if cli.verbose {
         log::LevelFilter::Debug
@@ -762,7 +766,11 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
         log::LevelFilter::Info
     });
     maybe_invalidate_cache_database(&config)?;
-    let ctx = Context { config };
+    let ctx = Context {
+        config,
+        config_path: cli.config,
+        args,
+    };
 
     match cli.command {
         Command::Version => {
@@ -771,7 +779,7 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
         }
         Command::Config(command) => config_command(&ctx, command),
         Command::Cache(command) => cache_command(&ctx, command),
-        Command::Fs(_) => unreachable!("the virtual filesystem commands run in the Python CLI"),
+        Command::Fs(command) => fs_command(ctx, command),
         Command::Reflush {
             release,
             rename,
@@ -840,21 +848,6 @@ fn flag_pair(yes: bool, no: bool) -> Option<bool> {
     }
 }
 
-/// Replace this process with the Python CLI, which has the commands that are not ported yet. Only
-/// returns if the Python CLI could not be started.
-fn run_python_cli(args: &[OsString]) -> CliError {
-    let python = std::env::var_os("MUSIC_PYTHON").unwrap_or_else(|| "python3".into());
-    let e = std::process::Command::new(&python)
-        .args(["-m", "music_cli"])
-        .args(args)
-        .exec();
-    CliError::Failure(format!(
-        "This command runs in the Python CLI, which failed to start: {}: {e}. Set the MUSIC_PYTHON \
-         environment variable to a Python interpreter that has the music_cli package.",
-        python.to_string_lossy()
-    ))
-}
-
 fn config_command(ctx: &Context, command: ConfigCommand) -> Result<()> {
     match command {
         ConfigCommand::GenerateCompletion { shell } => {
@@ -868,10 +861,122 @@ fn config_command(ctx: &Context, command: ConfigCommand) -> Result<()> {
 fn cache_command(ctx: &Context, command: CacheCommand) -> Result<()> {
     match command {
         CacheCommand::Update { force } => Ok(update_cache(&ctx.config, force, false)?),
-        CacheCommand::Watch { .. } | CacheCommand::Unwatch => {
-            unreachable!("the watcher commands run in the Python CLI")
+        CacheCommand::Watch { foreground, daemonized } => {
+            if !foreground && !daemonize(ctx, daemonized, Some(&ctx.config.watchdog_pid_path()))? {
+                return Ok(());
+            }
+            start_watchdog(&ctx.config, None)
+                .map_err(|e| CliError::Failure(format!("Failed to watch the source directory: {e}")))
+        }
+        CacheCommand::Unwatch => {
+            let pid_path = ctx.config.watchdog_pid_path();
+            let Ok(pid) = fs::read_to_string(&pid_path) else {
+                info!("No-Op: No known watchdog running");
+                std::process::exit(1);
+            };
+            match pid
+                .trim()
+                .parse::<i32>()
+                .map(|pid| (pid, kill(Pid::from_raw(pid), Signal::SIGTERM)))
+            {
+                Ok((pid, Ok(()))) => info!("Killed watchdog at process {pid}"),
+                Ok((pid, Err(_))) => info!("No-Op: Process {pid} not found"),
+                Err(_) => info!(
+                    "No-Op: Ignoring improperly formatted pid file at {}",
+                    pid_path.display()
+                ),
+            }
+            Ok(fs::remove_file(&pid_path)?)
         }
     }
+}
+
+fn fs_command(ctx: Context, command: FsCommand) -> Result<()> {
+    match command {
+        FsCommand::Mount { foreground, daemonized } => {
+            ctx.config.validate_path_templates_expensive()?;
+            if !foreground && !daemonize(&ctx, daemonized, None)? {
+                return Ok(());
+            }
+
+            // Trigger a cache refresh in the background when we first mount the filesystem.
+            let config = ctx.config.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = update_cache(&config, false, false) {
+                    error!("Failed to update the read cache after mounting the virtual filesystem: {e}");
+                }
+            });
+            let config_path = ctx.config_path;
+            let reload_config = move || Config::parse(config_path.as_deref()).map_err(|e| e.to_string());
+            match mount_virtualfs(ctx.config, Some(Box::new(reload_config))) {
+                Ok(()) => Ok(()),
+                Err(VirtualFSError::Config(e)) => Err(e.into()),
+                Err(VirtualFSError::Cache(e)) => Err(e.into()),
+                Err(e @ VirtualFSError::Io(_)) => Err(CliError::Failure(e.to_string())),
+            }
+        }
+        FsCommand::Reload => {
+            // Fail here, in front of the user, instead of in the logs of the mounted process.
+            // Starting this command with the changed configuration may have invalidated the cache.
+            // Signal the mounted processes anyways: they reject the configuration as we did, keep
+            // their current one, and restore the cache.
+            let valid = validate_virtualfs_config(&ctx.config);
+            let pids = reload_virtualfs(&ctx.config);
+            valid?;
+            if pids.is_empty() {
+                info!("No-Op: No known virtual filesystem mounted");
+                std::process::exit(1);
+            }
+            for pid in pids {
+                info!("Signalled the virtual filesystem at process {pid} to reload its configuration");
+            }
+            Ok(())
+        }
+        FsCommand::Unmount => {
+            unmount_virtualfs(&ctx.config);
+            Ok(())
+        }
+    }
+}
+
+/// Continue this command in a background daemon. Returns whether this process is the daemon: the
+/// foreground process starts the daemon and is to exit.
+///
+/// The daemon is a new process that runs the same command line, as a process with threads cannot
+/// safely fork. `daemonized` is the flag that tells the new process that it is the daemon.
+fn daemonize(ctx: &Context, daemonized: bool, pid_path: Option<&Path>) -> Result<bool> {
+    if daemonized {
+        // Detach from the terminal of the foreground process.
+        let _ = setsid();
+        return Ok(true);
+    }
+
+    // Check whether the daemon in the PID file is running. A file that is not a PID is ignored.
+    if let Some(pid_path) = pid_path
+        && let Ok(existing_pid) = fs::read_to_string(pid_path)
+    {
+        match existing_pid.trim().parse::<i32>() {
+            // Signal 0 does nothing, but errors if the process doesn't exist.
+            Ok(existing_pid) if kill(Pid::from_raw(existing_pid), None).is_ok() => {
+                return Err(CliError::expected(
+                    "music_cli.cli.DaemonAlreadyRunningError",
+                    format!("Daemon is already running in process {existing_pid}"),
+                ));
+            }
+            Ok(existing_pid) => debug!("Ignoring pid file with a pid that isn't running: {existing_pid}"),
+            Err(_) => debug!("Ignoring improperly formatted pid file at {}", pid_path.display()),
+        }
+    }
+
+    let daemon = std::process::Command::new(std::env::current_exe()?)
+        .args(&ctx.args[1..])
+        .arg("--daemonized")
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    if let Some(pid_path) = pid_path {
+        fs::write(pid_path, daemon.id().to_string())?;
+    }
+    Ok(false)
 }
 
 fn parse_matcher(matcher: Option<&str>) -> Result<Option<MatcherExpression>> {

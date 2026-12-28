@@ -5,10 +5,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from music import Config
-from music.cache import connect
+from music._rust import start_watchdog
 
-from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_2, TEST_RELEASE_3, retry_for_sec
-from music_watch.watcher import start_watchdog
+from conftest import TEST_COLLAGE_1, TEST_PLAYLIST_1, TEST_RELEASE_2, TEST_RELEASE_3, connect, retry_for_sec
 
 
 @contextmanager
@@ -115,6 +114,16 @@ def test_watchdog_events(config: Config) -> None:
                 break
         else:
             raise AssertionError("Failed to see release deletion in cache.")
+
+        # Delete a track from the release.
+        (src / "lalala" / "02.m4a").unlink()
+        for _ in retry_for_sec(30):
+            with connect(config) as conn:
+                cursor = conn.execute("SELECT source_path FROM tracks")
+                if {r["source_path"] for r in cursor.fetchall()} == {str(src / "lalala" / "01.m4a")}:
+                    break
+        else:
+            raise AssertionError("Failed to see track deletion in cache.")
 
         # Rename collage.
         (src / "!collages" / "Rose Gold.toml").rename(src / "!collages" / "Black Pink.toml")
