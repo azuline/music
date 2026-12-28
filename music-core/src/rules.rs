@@ -1985,7 +1985,11 @@ mod tests {
         // Single-value tags.
         assert_eq!(
             filter(&["tracktitle/replace:Track 1"]),
-            ["Test Release 1/02.m4a", "Test Release 2/02.m4a", "Test Release 3/02.m4a"]
+            [
+                "Test Release 1/02.m4a",
+                "Test Release 2/02.m4a",
+                "Test Release 3/02.m4a"
+            ]
         );
         assert_eq!(filter(&["releasetitle:Carly/sed:Carly:Carly"]), none);
         assert_eq!(filter(&["releasetitle:Carly/sed:Carly:Rae"]), r2);
@@ -1999,7 +2003,10 @@ mod tests {
         assert_eq!(filter(&["genre:^Dream Pop$/delete"]), r2);
         assert_eq!(filter(&["genre:^R&B$/replace:Rhythm;Blues"]), r3);
         assert_eq!(filter(&["genre:^Shoegaze$/replace:Dream Pop"]), none);
-        assert_eq!(filter(&["trackartist[main]/add:BLACKPINK"]), [r2.clone(), r3.clone()].concat());
+        assert_eq!(
+            filter(&["trackartist[main]/add:BLACKPINK"]),
+            [r2.clone(), r3.clone()].concat()
+        );
         assert_eq!(filter(&["trackartist/split: & "]), none);
         assert_eq!(filter(&["trackartist:^BLACKPINK$/replace:BP"]), r1);
         // Datafile tags.
@@ -2107,7 +2114,11 @@ mod tests {
         let ids: Vec<String> = found.into_iter().map(|r| r.id).collect();
         let releases = list_releases(c, Some(&ids), true).unwrap();
         assert_eq!(releases.len(), 3);
-        assert!(filter_release_false_positives_using_read_cache(c, &m, releases, true).unwrap().is_empty());
+        assert!(
+            filter_release_false_positives_using_read_cache(c, &m, releases, true)
+                .unwrap()
+                .is_empty()
+        );
 
         let m = matcher("tracktitle:^rack");
         let found = fast_search_for_matching_tracks(c, &m, None).unwrap();
@@ -2115,6 +2126,10 @@ mod tests {
         let ids: Vec<String> = found.into_iter().map(|r| r.id).collect();
         let tracks = list_tracks(c, Some(&ids)).unwrap();
         assert_eq!(tracks.len(), 6);
-        assert!(filter_track_false_positives_using_read_cache(c, &m, tracks).unwrap().is_empty());
+        assert!(
+            filter_track_false_positives_using_read_cache(c, &m, tracks)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
