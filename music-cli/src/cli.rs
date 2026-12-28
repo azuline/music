@@ -341,14 +341,16 @@ impl ApplyFrom {
     }
 
     fn read(&self) -> Result<String> {
-        match self {
+        let text = match self {
             ApplyFrom::Stdin => {
                 let mut text = String::new();
                 io::stdin().lock().read_to_string(&mut text)?;
-                Ok(text)
+                text
             }
-            ApplyFrom::File(path) => Ok(fs::read_to_string(path)?),
-        }
+            ApplyFrom::File(path) => fs::read_to_string(path)?,
+        };
+        // Python reads text with universal newlines.
+        Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
     }
 }
 
