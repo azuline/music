@@ -1930,20 +1930,36 @@ impl VirtualFS {
     /// The entries of an open directory from an offset on: their names, attributes, and the offset
     /// of the entry after them.
     pub fn readdir(&mut self, fh: u64, offset: usize) -> Vec<(String, EntryAttributes, usize)> {
+        let mut rval = vec![];
+        self.readdir_each(fh, offset, |name, entry, next_offset| {
+            rval.push((name.to_owned(), *entry, next_offset));
+            true
+        });
+        rval
+    }
+
+    /// Pass the entries from `offset` on to `emit`, until it returns false. The kernel reads a
+    /// directory a page at a time, so this visits only the entries that fit in the page.
+    pub fn readdir_each(
+        &mut self,
+        fh: u64,
+        offset: usize,
+        mut emit: impl FnMut(&str, &EntryAttributes, usize) -> bool,
+    ) {
         debug!("FUSE: Received readdir for {fh} {offset}");
         let Some(entries) = self.readdir_cache.get(&fh) else {
-            return vec![];
+            return;
         };
         let seed_caches = !self.outdated_dirhandles.contains(&fh);
-        let mut rval = vec![];
         for (i, (parent_inode, name, entry)) in entries.iter().enumerate().skip(offset) {
             if seed_caches {
                 self.getattr_cache.insert(entry.ino, *entry);
                 self.lookup_cache.insert((*parent_inode, name.clone()), *entry);
             }
-            rval.push((name.clone(), *entry, i + 1));
+            if !emit(name, entry, i + 1) {
+                break;
+            }
         }
-        rval
     }
 
     pub fn open(&mut self, inode: u64, flags: i32) -> Result<u64> {
@@ -2406,13 +2422,10 @@ impl Filesystem for MountedVirtualFS {
     }
 
     fn readdir(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
-        let entries = self.fs().readdir(fh.0, offset as usize);
-        for (name, attrs, next_offset) in entries {
+        self.fs().readdir_each(fh.0, offset as usize, |name, attrs, next_offset| {
             // The reply is full: the kernel asks for the rest with another request.
-            if reply.add(INodeNo(attrs.ino), next_offset as u64, file_type(&attrs.stat), &name) {
-                break;
-            }
-        }
+            !reply.add(INodeNo(attrs.ino), next_offset as u64, file_type(&attrs.stat), name)
+        });
         reply.ok();
     }
 
