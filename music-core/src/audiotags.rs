@@ -6,12 +6,36 @@
 //!
 //! Only the date types are ported so far.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::fmt;
+use std::io::Seek;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
+use lofty::TextEncoding;
+use lofty::config::{GlobalOptions, ParseOptions, ParsingMode, WriteOptions, apply_global_options};
+use lofty::file::{AudioFile as _, FileType};
+use lofty::flac::FlacFile;
+use lofty::id3::v1::GENRES as ID3V1_GENRES;
+use lofty::id3::v2::{
+    CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, KeyValueFrame, TextInformationFrame,
+    TimestampFrame,
+};
+use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst, Mp4File};
+use lofty::mpeg::MpegFile;
+use lofty::ogg::tag::VorbisComments;
+use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
+use lofty::picture::{Picture, PictureType};
+use lofty::probe::Probe;
+use lofty::tag::items::Timestamp;
+use log::debug;
 use regex::Regex;
 
-use crate::common::{parse_int, strip};
+use crate::common::{Artist, ArtistMapping, normalize_unicode, parse_int, repr_str, strip, uniq};
+use crate::genre_hierarchy::transitive_parent_genres;
 
 static DATE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})").unwrap());
 // The dash may also be an en dash, which is how a range of years is typeset.
@@ -149,6 +173,1476 @@ impl From<MusicDateRange> for MusicDateOrRange {
     }
 }
 
+pub const SUPPORTED_AUDIO_EXTENSIONS: [&str; 5] = [".mp3", ".m4a", ".ogg", ".opus", ".flac"];
+
+pub const SUPPORTED_RELEASE_TYPES: [&str; 15] = [
+    "album",
+    "single",
+    "ep",
+    "compilation",
+    "anthology",
+    "soundtrack",
+    "live",
+    "remix",
+    "djmix",
+    "mixtape",
+    "other",
+    "bootleg",
+    "loosetrack",
+    "demo",
+    "unknown",
+];
+
+/// Determine the release type of a release.
+fn normalize_rtype(x: Option<&str>) -> String {
+    let x = x.unwrap_or_default().to_lowercase();
+    if SUPPORTED_RELEASE_TYPES.contains(&x.as_str()) {
+        x
+    } else {
+        "unknown".to_owned()
+    }
+}
+
+#[derive(Debug)]
+pub enum AudioTagsError {
+    UnsupportedFiletype(String),
+    UnsupportedTagValueType(String),
+    /// The file could not be written.
+    Io(String),
+}
+
+impl fmt::Display for AudioTagsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedFiletype(m) | Self::UnsupportedTagValueType(m) | Self::Io(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for AudioTagsError {}
+
+type Result<T> = std::result::Result<T, AudioTagsError>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioTags {
+    pub id: Option<String>,
+    pub release_id: Option<String>,
+
+    pub tracktitle: Option<String>,
+    pub tracknumber: Option<String>,
+    pub tracktotal: Option<i64>,
+    pub discnumber: Option<String>,
+    pub disctotal: Option<i64>,
+    pub trackartists: ArtistMapping,
+
+    pub releasetitle: Option<String>,
+    pub releasetype: String,
+    pub releasedate: Option<MusicDate>,
+    pub originaldate: Option<MusicDate>,
+    pub compositiondate: Option<MusicDateOrRange>,
+    pub genre: Vec<String>,
+    pub secondarygenre: Vec<String>,
+    pub descriptor: Vec<String>,
+    pub edition: Option<String>,
+    pub label: Vec<String>,
+    pub catalognumber: Option<String>,
+    pub media: Option<String>,
+    pub releaseartists: ArtistMapping,
+
+    pub duration_sec: u64,
+    pub path: PathBuf,
+}
+
+/// What the read cache remembers about an audio file so that a reflush can skip it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioFileState {
+    pub tags: AudioTags,
+    /// Whether flushing the tags back unmodified would change the file, meaning that the file does
+    /// not yet store its tags in the canonical format.
+    pub needs_tag_flush: bool,
+    pub has_embedded_art: bool,
+}
+
+impl AudioTags {
+    /// Read the tags of an audio file on disk.
+    pub fn from_file(p: &Path) -> Result<AudioTags> {
+        open_audio_file(p, true)?.read_tags(p)
+    }
+
+    /// Flush the current tags to the file on disk. The file is left untouched, and keeps its mtime,
+    /// if it already stores exactly these tags in the canonical format.
+    ///
+    /// `validate` can only be turned off by tests.
+    pub fn flush(&mut self, write_parent_genres: bool, validate: bool) -> Result<()> {
+        let mut m = open_audio_file(&self.path, false)?;
+        let before = m.snapshot_tags();
+        m.write_tags(self, write_parent_genres, validate)?;
+        if m.snapshot_tags() == before {
+            debug!("No-Op: The tags of {} are already flushed", self.path.display());
+            return Ok(());
+        }
+        m.save(&self.path)
+    }
+}
+
+/// Read an audio file's tags and whether a reflush has anything to do on the file.
+pub fn read_audio_file_state(write_parent_genres: bool, p: &Path) -> Result<AudioFileState> {
+    let mut m = open_audio_file(p, true)?;
+    let tags = m.read_tags(p)?;
+    let has_embedded_art = !m.embedded_arts().is_empty();
+    // Replay the flush on the in-memory file and see if it changes anything.
+    let before = m.snapshot_tags();
+    // Replay on a copy, as writing may normalize the fields of the tags.
+    let needs_tag_flush = match m.write_tags(&mut tags.clone(), write_parent_genres, true) {
+        Ok(()) => m.snapshot_tags() != before,
+        // The flush would fail. Leave the track reflushable so that the reflush reports the error.
+        Err(AudioTagsError::UnsupportedTagValueType(_)) => true,
+        Err(e) => return Err(e),
+    };
+    Ok(AudioFileState {
+        tags,
+        needs_tag_flush,
+        has_embedded_art,
+    })
+}
+
+/// Read the images embedded in an audio file. The front cover is returned first if the file marks
+/// one; the other images follow in their on-disk order.
+pub fn read_embedded_arts(p: &Path) -> Result<Vec<Vec<u8>>> {
+    Ok(open_audio_file(p, false)?.embedded_arts())
+}
+
+/// Remove the embedded images whose bytes equal one of `arts` from an audio file. Other embedded
+/// images are kept. Returns whether the file was modified.
+pub fn remove_embedded_arts(p: &Path, arts: &[Vec<u8>]) -> Result<bool> {
+    let mut m = open_audio_file(p, false)?;
+    if !m.remove_embedded_arts(arts) {
+        return Ok(false);
+    }
+    m.save(p)?;
+    Ok(true)
+}
+
+static TAG_SPLITTER_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \\\\ | / |; ?| vs\. ").unwrap());
+
+fn split_tag(t: Option<&str>) -> Vec<String> {
+    match t {
+        Some(t) if !t.is_empty() => TAG_SPLITTER_REGEX.split(t).map(str::to_owned).collect(),
+        _ => vec![],
+    }
+}
+
+const PARENT_GENRES_SEPARATOR: &str = r"\\PARENTS:\\";
+
+fn split_genre_tag(t: Option<&str>) -> Vec<String> {
+    split_tag(t.map(|t| t.split_once(PARENT_GENRES_SEPARATOR).map_or(t, |(genres, _)| genres)))
+}
+
+fn format_genre_tag(write_parent_genres: bool, t: &[String]) -> String {
+    let genres = t.join(";");
+    if !write_parent_genres {
+        return genres;
+    }
+    let parent_genres: BTreeSet<&str> = t
+        .iter()
+        .flat_map(|g| transitive_parent_genres(g).unwrap_or_default())
+        .copied()
+        .filter(|parent| !t.iter().any(|g| g == parent))
+        .collect();
+    if parent_genres.is_empty() {
+        return genres;
+    }
+    let parent_genres: Vec<&str> = parent_genres.into_iter().collect();
+    format!("{genres}{PARENT_GENRES_SEPARATOR}{}", parent_genres.join(";"))
+}
+
+fn format_date_tag<D: fmt::Display>(d: Option<&D>) -> Option<String> {
+    d.map(ToString::to_string)
+}
+
+/// Carry the `/total` suffix of an ID3 track or disc number frame over to a new number.
+fn with_previous_total(number: Option<&str>, previous: Option<&str>) -> Option<String> {
+    let number = number?;
+    match previous.and_then(|p| p.split_once('/')) {
+        Some((_, total)) if !number.is_empty() && !number.contains('/') => Some(format!("{number}/{total}")),
+        _ => Some(number.to_owned()),
+    }
+}
+
+/// The values of a tag, as the taggers before us wrote them.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ArtistTags<'a> {
+    pub main: Option<&'a str>,
+    pub remixer: Option<&'a str>,
+    pub composer: Option<&'a str>,
+    pub conductor: Option<&'a str>,
+    pub producer: Option<&'a str>,
+    pub dj: Option<&'a str>,
+}
+
+static PRODUCED_BY_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?produced by ").unwrap());
+static REMIXED_BY_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?remixed by ").unwrap());
+static FEAT_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s) ?feat. ").unwrap());
+static PRES_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s) ?pres. ").unwrap());
+static PERFORMED_BY_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?performed by ").unwrap());
+static UNDER_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s) ?under. ").unwrap());
+
+/// Parse the artists of every role out of the tags. The main tag may carry the other roles in the
+/// format that `format_artist_string` writes.
+pub fn parse_artist_string(tags: ArtistTags<'_>) -> ArtistMapping {
+    fn split_once<'a>(regex: &Regex, marker: &str, x: &'a str) -> Option<(&'a str, &'a str)> {
+        if !x.contains(marker) {
+            return None;
+        }
+        let mut parts = regex.splitn(x, 2);
+        Some((parts.next()?, parts.next()?))
+    }
+
+    let mut li_main = vec![];
+    let mut li_conductor = split_tag(tags.conductor);
+    let mut li_guests = vec![];
+    let mut li_remixer = split_tag(tags.remixer);
+    let mut li_composer = split_tag(tags.composer);
+    let mut li_producer = split_tag(tags.producer);
+    let mut li_dj = split_tag(tags.dj);
+    let mut main = tags.main.unwrap_or_default();
+    if let Some((rest, producer)) = split_once(&PRODUCED_BY_REGEX, "produced by ", main) {
+        main = rest;
+        li_producer.extend(split_tag(Some(producer)));
+    }
+    if let Some((rest, remixer)) = split_once(&REMIXED_BY_REGEX, "remixed by ", main) {
+        main = rest;
+        li_remixer.extend(split_tag(Some(remixer)));
+    }
+    if let Some((rest, guests)) = split_once(&FEAT_REGEX, "feat. ", main) {
+        main = rest;
+        li_guests.extend(split_tag(Some(guests)));
+    }
+    if let Some((dj, rest)) = split_once(&PRES_REGEX, "pres. ", main) {
+        main = rest;
+        li_dj.extend(split_tag(Some(dj)));
+    }
+    if let Some((composer, rest)) = split_once(&PERFORMED_BY_REGEX, "performed by ", main) {
+        main = rest;
+        li_composer.extend(split_tag(Some(composer)));
+    }
+    if let Some((rest, conductor)) = split_once(&UNDER_REGEX, "under. ", main) {
+        main = rest;
+        li_conductor.extend(split_tag(Some(conductor)));
+    }
+    li_main.extend(split_tag(Some(main)));
+
+    let to_artists = |xs: Vec<String>| uniq(xs).into_iter().map(Artist::new).collect();
+    ArtistMapping {
+        main: to_artists(li_main),
+        guest: to_artists(li_guests),
+        remixer: to_artists(li_remixer),
+        composer: to_artists(li_composer),
+        conductor: to_artists(li_conductor),
+        producer: to_artists(li_producer),
+        djmixer: to_artists(li_dj),
+    }
+}
+
+pub fn format_artist_string(mapping: &ArtistMapping) -> String {
+    fn format_role(xs: &[Artist]) -> String {
+        let names: Vec<&str> = xs.iter().filter(|x| !x.alias).map(|x| x.name.as_str()).collect();
+        names.join(";")
+    }
+
+    let mut r = format_role(&mapping.main);
+    if !mapping.composer.is_empty() {
+        r = format!("{} performed by {r}", format_role(&mapping.composer));
+    }
+    if !mapping.djmixer.is_empty() {
+        r = format!("{} pres. {r}", format_role(&mapping.djmixer));
+    }
+    if !mapping.conductor.is_empty() {
+        r = format!("{r} under. {}", format_role(&mapping.conductor));
+    }
+    if !mapping.guest.is_empty() {
+        r = format!("{r} feat. {}", format_role(&mapping.guest));
+    }
+    if !mapping.remixer.is_empty() {
+        r = format!("{r} remixed by {}", format_role(&mapping.remixer));
+    }
+    if !mapping.producer.is_empty() {
+        r = format!("{r} produced by {}", format_role(&mapping.producer));
+    }
+    r
+}
+
+/// Join the values of a tag the way that we read multi-valued tags: every value is one more
+/// separated item. None if the tag stores nothing.
+fn join_values(values: &[String], split: bool, first: bool) -> Option<String> {
+    let values: Vec<String> = if split {
+        values.iter().flat_map(|v| split_tag(Some(v))).collect()
+    } else {
+        values.to_vec()
+    };
+    let joined = if first {
+        values.first()?.clone()
+    } else {
+        values.join(r" \\ ")
+    };
+    let normalized = normalize_unicode(&joined);
+    (!normalized.is_empty()).then(|| normalized.into_owned())
+}
+
+/// Whether a tag value stores nothing, and so is equivalent to the tag being absent. Older versions
+/// wrote the dates that were not set as the string `None`.
+fn is_unset_tag_value(value: &[u8], is_date_tag: bool) -> bool {
+    value.is_empty() || (is_date_tag && value == b"None")
+}
+
+/// Round to the nearest second, and a half to the even second, like Python does.
+fn round_duration(d: Duration) -> u64 {
+    let secs = d.as_secs();
+    match d.subsec_nanos().cmp(&500_000_000) {
+        Ordering::Less => secs,
+        Ordering::Greater => secs + 1,
+        Ordering::Equal => secs + secs % 2,
+    }
+}
+
+// Lofty refuses to allocate more than 16 MiB for one item by default, which an embedded cover can
+// exceed.
+const ALLOCATION_LIMIT: usize = 1024 * 1024 * 1024;
+
+enum AudioFile {
+    Mp3(Box<MpegFile>),
+    Mp4(Box<Mp4File>),
+    Flac(Box<FlacFile>),
+    Vorbis(Box<VorbisFile>),
+    Opus(Box<OpusFile>),
+}
+
+fn open_audio_file(p: &Path, check_extension: bool) -> Result<AudioFile> {
+    if check_extension {
+        let suffix = p
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
+            .unwrap_or_default();
+        if !SUPPORTED_AUDIO_EXTENSIONS.contains(&suffix.as_str()) {
+            return Err(AudioTagsError::UnsupportedFiletype(format!(
+                "{suffix} not a supported filetype"
+            )));
+        }
+    }
+    // The options are per thread.
+    apply_global_options(GlobalOptions::new().allocation_limit(ALLOCATION_LIMIT));
+    fn open_error(e: impl fmt::Display) -> AudioTagsError {
+        AudioTagsError::UnsupportedFiletype(format!("Failed to open file: {e}"))
+    }
+    let probe = Probe::open(p)
+        .map_err(open_error)?
+        .guess_file_type()
+        .map_err(open_error)?;
+    let file_type = probe.file_type();
+    let mut reader = probe.into_inner();
+    reader.rewind().map_err(open_error)?;
+    // A malformed frame that we do not manage must not fail the whole file.
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Relaxed);
+    // Lofty otherwise splits a Vorbis `TRACKNUMBER=3/12` into a number and a total, and keeps the
+    // last of several values of a key rather than all of them.
+    let vorbis_options = ParseOptions::new()
+        .parsing_mode(ParsingMode::Relaxed)
+        .implicit_conversions(false);
+    Ok(match file_type {
+        Some(FileType::Mpeg) => {
+            let mut m = MpegFile::read_from(&mut reader, options).map_err(open_error)?;
+            id3_translate(&mut m);
+            AudioFile::Mp3(Box::new(m))
+        }
+        Some(FileType::Mp4) => AudioFile::Mp4(Box::new(Mp4File::read_from(&mut reader, options).map_err(open_error)?)),
+        Some(FileType::Flac) => AudioFile::Flac(Box::new(
+            FlacFile::read_from(&mut reader, vorbis_options).map_err(open_error)?,
+        )),
+        Some(FileType::Vorbis) => AudioFile::Vorbis(Box::new(
+            VorbisFile::read_from(&mut reader, vorbis_options).map_err(open_error)?,
+        )),
+        Some(FileType::Opus) => AudioFile::Opus(Box::new(
+            OpusFile::read_from(&mut reader, vorbis_options).map_err(open_error)?,
+        )),
+        _ => {
+            return Err(AudioTagsError::UnsupportedFiletype(format!(
+                "{} is not a supported audio file",
+                p.display()
+            )));
+        }
+    })
+}
+
+/// The tags of an in-memory audio file as a value that compares equal to another snapshot only if
+/// the two would be saved as the same tags. Embedded images are left out: we never modify them when
+/// writing tags, and they are large.
+///
+/// Tags that only have empty values are left out too. We do not write them, but files that older
+/// versions flushed have them, and stripping them is not worth rewriting those files for. They are
+/// stripped whenever the file is rewritten for another change. The same goes for the date tags that
+/// older versions wrote as the string `None` when the date was not set.
+///
+/// Vorbis comment keys are case-insensitive, so they are compared in lowercase. We write lowercase
+/// keys, but changing the case of a key is not worth rewriting a file for either.
+#[derive(Debug, PartialEq, Eq)]
+enum TagSnapshot {
+    Id3(Vec<(String, String)>),
+    Mp4(Vec<(String, Vec<Mp4SnapshotValue>)>),
+    Vorbis(Vec<(String, String)>),
+}
+
+impl AudioFile {
+    fn vorbis_comments(&self) -> Option<&VorbisComments> {
+        match self {
+            AudioFile::Flac(m) => m.vorbis_comments(),
+            AudioFile::Vorbis(m) => Some(m.vorbis_comments()),
+            AudioFile::Opus(m) => Some(m.vorbis_comments()),
+            AudioFile::Mp3(_) | AudioFile::Mp4(_) => None,
+        }
+    }
+
+    fn duration(&self) -> Duration {
+        match self {
+            AudioFile::Mp3(m) => m.properties().duration(),
+            AudioFile::Mp4(m) => m.properties().duration(),
+            AudioFile::Flac(m) => m.properties().duration(),
+            AudioFile::Vorbis(m) => m.properties().duration(),
+            AudioFile::Opus(m) => m.properties().duration(),
+        }
+    }
+
+    fn read_tags(&self, p: &Path) -> Result<AudioTags> {
+        let duration_sec = round_duration(self.duration());
+        let path = p.to_owned();
+        Ok(match self {
+            AudioFile::Mp3(m) => {
+                let t = m.id3v2();
+                let get = |keys: &[&str]| id3_get_tag(t, keys, false, false);
+                let get_split = |keys: &[&str]| id3_get_tag(t, keys, true, false);
+                let get_first = |keys: &[&str]| id3_get_tag(t, keys, false, true);
+                // ID3 returns trackno/discno tags as no/total. We have to parse.
+                let split_total = |x: Option<String>| match x {
+                    Some(x) => match x.split_once('/') {
+                        Some((number, total)) => (Some(number.to_owned()), parse_int(total)),
+                        None => (Some(x), None),
+                    },
+                    None => (None, None),
+                };
+                let (tracknumber, tracktotal) = split_total(get(&["TRCK"]));
+                let (discnumber, disctotal) = split_total(get(&["TPOS"]));
+                AudioTags {
+                    id: get_first(&["TXXX:ROSEID"]),
+                    release_id: get_first(&["TXXX:ROSERELEASEID"]),
+                    tracktitle: get(&["TIT2"]),
+                    releasedate: get(&["TDRC"]).and_then(|x| MusicDate::parse(&x)),
+                    originaldate: get(&["TDOR"]).and_then(|x| MusicDate::parse(&x)),
+                    compositiondate: get_first(&["TXXX:COMPOSITIONDATE"]).and_then(|x| MusicDateRange::parse(&x)),
+                    tracknumber,
+                    tracktotal,
+                    discnumber,
+                    disctotal,
+                    releasetitle: get(&["TALB"]),
+                    genre: split_genre_tag(get_split(&["TCON"]).as_deref()),
+                    secondarygenre: split_genre_tag(get_split(&["TXXX:SECONDARYGENRE"]).as_deref()),
+                    descriptor: split_tag(get_split(&["TXXX:DESCRIPTOR"]).as_deref()),
+                    label: split_tag(get_split(&["TPUB"]).as_deref()),
+                    catalognumber: get_first(&["TXXX:CATALOGNUMBER"]),
+                    media: get(&["TMED"]),
+                    edition: get_first(&["TXXX:EDITION"]),
+                    releasetype: normalize_rtype(
+                        get_first(&["TXXX:RELEASETYPE", "TXXX:MusicBrainz Album Type"]).as_deref(),
+                    ),
+                    releaseartists: parse_artist_string(ArtistTags {
+                        main: get_split(&["TPE2"]).as_deref(),
+                        ..Default::default()
+                    }),
+                    trackartists: parse_artist_string(ArtistTags {
+                        main: get_split(&["TPE1"]).as_deref(),
+                        remixer: get_split(&["TPE4"]).as_deref(),
+                        composer: get_split(&["TCOM"]).as_deref(),
+                        conductor: get_split(&["TPE3"]).as_deref(),
+                        producer: id3_get_paired_frame(t, "producer").as_deref(),
+                        dj: id3_get_paired_frame(t, "DJ-mix").as_deref(),
+                    }),
+                    duration_sec,
+                    path,
+                }
+            }
+            AudioFile::Mp4(m) => {
+                let t = m.ilst();
+                let get = |keys: &[&AtomIdent<'_>]| mp4_get_tag(t, keys, false, false);
+                let get_split = |keys: &[&AtomIdent<'_>]| mp4_get_tag(t, keys, true, false);
+                let get_first = |keys: &[&AtomIdent<'_>]| mp4_get_tag(t, keys, false, true);
+                // A missing number reads as the string `None`, as it always has.
+                let number = |pair: Option<(u16, u16)>| Some(pair.map_or("None".to_owned(), |(n, _)| n.to_string()));
+                let track = mp4_get_pair(t, &mp4::TRKN);
+                let disc = mp4_get_pair(t, &mp4::DISK);
+                AudioTags {
+                    id: get(&[&mp4::ID]),
+                    release_id: get(&[&mp4::RELEASEID]),
+                    tracktitle: get(&[&mp4::TITLE]),
+                    releasedate: get(&[&mp4::DATE]).and_then(|x| MusicDate::parse(&x)),
+                    originaldate: get(&[&mp4::ORIGINALDATE, &mp4::ITUNES_ORIGINALDATE, &mp4::ITUNES_ORIGINALYEAR])
+                        .and_then(|x| MusicDate::parse(&x)),
+                    compositiondate: get(&[&mp4::COMPOSITIONDATE]).and_then(|x| MusicDateRange::parse(&x)),
+                    tracknumber: number(track),
+                    tracktotal: track.map(|(_, total)| i64::from(total)),
+                    discnumber: number(disc),
+                    disctotal: disc.map(|(_, total)| i64::from(total)),
+                    releasetitle: get(&[&mp4::ALBUM]),
+                    genre: split_genre_tag(get_split(&[&mp4::GENRE]).as_deref()),
+                    secondarygenre: split_genre_tag(get_split(&[&mp4::SECONDARYGENRE]).as_deref()),
+                    descriptor: split_tag(get_split(&[&mp4::DESCRIPTOR]).as_deref()),
+                    label: split_tag(get_split(&[&mp4::LABEL]).as_deref()),
+                    catalognumber: get(&[&mp4::CATALOGNUMBER]),
+                    media: get(&[&mp4::MEDIA]),
+                    edition: get(&[&mp4::EDITION]),
+                    releasetype: normalize_rtype(
+                        get_first(&[&mp4::RELEASETYPE, &mp4::MUSICBRAINZ_ALBUM_TYPE]).as_deref(),
+                    ),
+                    releaseartists: parse_artist_string(ArtistTags {
+                        main: get_split(&[&mp4::ALBUMARTIST]).as_deref(),
+                        ..Default::default()
+                    }),
+                    trackartists: parse_artist_string(ArtistTags {
+                        main: get_split(&[&mp4::ARTIST]).as_deref(),
+                        remixer: get_split(&[&mp4::REMIXER]).as_deref(),
+                        producer: get_split(&[&mp4::PRODUCER]).as_deref(),
+                        composer: get_split(&[&mp4::COMPOSER]).as_deref(),
+                        conductor: get_split(&[&mp4::CONDUCTOR]).as_deref(),
+                        dj: get_split(&[&mp4::DJMIXER]).as_deref(),
+                    }),
+                    duration_sec,
+                    path,
+                }
+            }
+            AudioFile::Flac(_) | AudioFile::Vorbis(_) | AudioFile::Opus(_) => {
+                let t = self.vorbis_comments();
+                let get = |keys: &[&str]| vorbis_get_tag(t, keys, false, false);
+                let get_split = |keys: &[&str]| vorbis_get_tag(t, keys, true, false);
+                let get_first = |keys: &[&str]| vorbis_get_tag(t, keys, false, true);
+                AudioTags {
+                    id: get(&["roseid"]),
+                    release_id: get(&["rosereleaseid"]),
+                    tracktitle: get(&["title"]),
+                    releasedate: get(&["date", "year"]).and_then(|x| MusicDate::parse(&x)),
+                    originaldate: get(&["originaldate", "originalyear"]).and_then(|x| MusicDate::parse(&x)),
+                    compositiondate: get(&["compositiondate"]).and_then(|x| MusicDateRange::parse(&x)),
+                    tracknumber: get_first(&["tracknumber"]),
+                    tracktotal: get_first(&["tracktotal"]).and_then(|x| parse_int(&x)),
+                    discnumber: get_first(&["discnumber"]),
+                    disctotal: get_first(&["disctotal"]).and_then(|x| parse_int(&x)),
+                    releasetitle: get(&["album"]),
+                    genre: split_genre_tag(get_split(&["genre"]).as_deref()),
+                    secondarygenre: split_genre_tag(get_split(&["secondarygenre"]).as_deref()),
+                    descriptor: split_tag(get_split(&["descriptor"]).as_deref()),
+                    label: split_tag(get_split(&["label", "organization", "recordlabel"]).as_deref()),
+                    catalognumber: get(&["catalognumber"]),
+                    media: get(&["media"]),
+                    edition: get(&["edition"]),
+                    releasetype: normalize_rtype(get_first(&["releasetype"]).as_deref()),
+                    releaseartists: parse_artist_string(ArtistTags {
+                        main: get_split(&["albumartist"]).as_deref(),
+                        ..Default::default()
+                    }),
+                    trackartists: parse_artist_string(ArtistTags {
+                        main: get_split(&["artist"]).as_deref(),
+                        remixer: get_split(&["remixer"]).as_deref(),
+                        producer: get_split(&["producer"]).as_deref(),
+                        composer: get_split(&["composer"]).as_deref(),
+                        conductor: get_split(&["conductor"]).as_deref(),
+                        dj: get_split(&["djmixer"]).as_deref(),
+                    }),
+                    duration_sec,
+                    path,
+                }
+            }
+        })
+    }
+
+    fn snapshot_tags(&self) -> Option<TagSnapshot> {
+        match self {
+            AudioFile::Mp3(m) => m.id3v2().map(id3_snapshot),
+            AudioFile::Mp4(m) => m.ilst().map(mp4_snapshot),
+            AudioFile::Flac(_) | AudioFile::Vorbis(_) | AudioFile::Opus(_) => {
+                self.vorbis_comments().map(vorbis_snapshot)
+            }
+        }
+    }
+
+    /// Set the tags on the in-memory file, without saving it.
+    fn write_tags(&mut self, tags: &mut AudioTags, write_parent_genres: bool, validate: bool) -> Result<()> {
+        tags.releasetype = tags.releasetype.to_lowercase();
+        if tags.releasetype.is_empty() {
+            tags.releasetype = "unknown".to_owned();
+        }
+        if validate && !SUPPORTED_RELEASE_TYPES.contains(&tags.releasetype.as_str()) {
+            return Err(AudioTagsError::UnsupportedTagValueType(format!(
+                "Release type {} is not a supported release type.\nSupported release types: {}",
+                tags.releasetype,
+                SUPPORTED_RELEASE_TYPES.join(", ")
+            )));
+        }
+
+        let releasedate = format_date_tag(tags.releasedate.as_ref());
+        let originaldate = format_date_tag(tags.originaldate.as_ref());
+        let compositiondate = format_date_tag(tags.compositiondate.as_ref());
+        let genre = format_genre_tag(write_parent_genres, &tags.genre);
+        let secondarygenre = format_genre_tag(write_parent_genres, &tags.secondarygenre);
+        let descriptor = tags.descriptor.join(";");
+        let label = tags.label.join(";");
+        let releaseartists = format_artist_string(&tags.releaseartists);
+        let trackartists = format_artist_string(&tags.trackartists);
+
+        match self {
+            AudioFile::Mp3(m) => {
+                if m.id3v2().is_none() {
+                    m.set_id3v2(Id3v2Tag::new());
+                }
+                let t = m.id3v2_mut().expect("the tag was just created");
+                // ID3 stores the totals in the same frames as the numbers. Like for MP4, we preserve
+                // the previous tracktotal/disctotal, as Music does not care about those values.
+                let previous = |t: &Id3v2Tag, key: &str| id3_get_tag(Some(t), &[key], false, false);
+                let tracknumber = with_previous_total(tags.tracknumber.as_deref(), previous(t, "TRCK").as_deref());
+                let discnumber = with_previous_total(tags.discnumber.as_deref(), previous(t, "TPOS").as_deref());
+
+                id3_write_tag_with_description(t, "ROSEID", tags.id.as_deref());
+                id3_write_tag_with_description(t, "ROSERELEASEID", tags.release_id.as_deref());
+                id3_write_standard_tag(t, "TIT2", tags.tracktitle.as_deref());
+                id3_write_date_tag(t, "TDRC", tags.releasedate.as_ref());
+                id3_write_date_tag(t, "TDOR", tags.originaldate.as_ref());
+                id3_write_tag_with_description(t, "COMPOSITIONDATE", compositiondate.as_deref());
+                // The other tags that the dates are read from were already folded into these two
+                // when the file was opened, so they cannot bring a cleared date back.
+                id3_write_standard_tag(t, "TRCK", tracknumber.as_deref());
+                id3_write_standard_tag(t, "TPOS", discnumber.as_deref());
+                id3_write_standard_tag(t, "TALB", tags.releasetitle.as_deref());
+                id3_write_standard_tag(t, "TCON", Some(&genre));
+                id3_write_tag_with_description(t, "SECONDARYGENRE", Some(&secondarygenre));
+                id3_write_tag_with_description(t, "DESCRIPTOR", Some(&descriptor));
+                id3_write_standard_tag(t, "TPUB", Some(&label));
+                id3_write_tag_with_description(t, "CATALOGNUMBER", tags.catalognumber.as_deref());
+                id3_write_standard_tag(t, "TMED", tags.media.as_deref());
+                id3_write_tag_with_description(t, "EDITION", tags.edition.as_deref());
+                id3_write_tag_with_description(t, "RELEASETYPE", Some(&tags.releasetype));
+                id3_write_standard_tag(t, "TPE2", Some(&releaseartists));
+                id3_write_standard_tag(t, "TPE1", Some(&trackartists));
+                // Wipe the alt. role artist tags, since we encode the full artist into the main tag.
+                // The paired text frames represent additional artist roles too.
+                for key in ["TPE4", "TCOM", "TPE3", "TIPL", "IPLS"] {
+                    id3_write_standard_tag(t, key, None);
+                }
+            }
+            AudioFile::Mp4(m) => {
+                if m.ilst().is_none() {
+                    m.set_ilst(Ilst::new());
+                }
+                let t = m.ilst_mut().expect("the tag was just created");
+                mp4_write_tag(t, &mp4::ID, tags.id.as_deref());
+                mp4_write_tag(t, &mp4::RELEASEID, tags.release_id.as_deref());
+                mp4_write_tag(t, &mp4::TITLE, tags.tracktitle.as_deref());
+                mp4_write_tag(t, &mp4::DATE, releasedate.as_deref());
+                mp4_write_tag(t, &mp4::ORIGINALDATE, originaldate.as_deref());
+                mp4_write_tag(t, &mp4::COMPOSITIONDATE, compositiondate.as_deref());
+                if tags.originaldate.is_none() {
+                    // We also read the original date from these tags. Without a date tag to shadow
+                    // them, they would bring a cleared date back.
+                    mp4_write_tag(t, &mp4::ITUNES_ORIGINALDATE, None);
+                    mp4_write_tag(t, &mp4::ITUNES_ORIGINALYEAR, None);
+                }
+                mp4_write_tag(t, &mp4::ALBUM, tags.releasetitle.as_deref());
+                mp4_write_tag(t, &mp4::GENRE, Some(&genre));
+                mp4_write_tag(t, &mp4::SECONDARYGENRE, Some(&secondarygenre));
+                mp4_write_tag(t, &mp4::DESCRIPTOR, Some(&descriptor));
+                mp4_write_tag(t, &mp4::LABEL, Some(&label));
+                mp4_write_tag(t, &mp4::CATALOGNUMBER, tags.catalognumber.as_deref());
+                mp4_write_tag(t, &mp4::MEDIA, tags.media.as_deref());
+                mp4_write_tag(t, &mp4::EDITION, tags.edition.as_deref());
+                mp4_write_tag(t, &mp4::RELEASETYPE, Some(&tags.releasetype));
+                mp4_write_tag(t, &mp4::ALBUMARTIST, Some(&releaseartists));
+                mp4_write_tag(t, &mp4::ARTIST, Some(&trackartists));
+                // Wipe the alt. role artist tags, since we encode the full artist into the main tag.
+                for key in [
+                    &mp4::REMIXER,
+                    &mp4::PRODUCER,
+                    &mp4::COMPOSER,
+                    &mp4::CONDUCTOR,
+                    &mp4::DJMIXER,
+                ] {
+                    mp4_write_tag(t, key, None);
+                }
+
+                // The track and disc numbers in MP4 are pairs of a number and a total. We preserve
+                // the previous tracktotal/disctotal (as Music does not care about those values), and
+                // then attempt to write our own tracknumber and discnumber.
+                let prev_tracktotal = mp4_get_pair(Some(t), &mp4::TRKN).map_or(1, |(_, total)| total);
+                let prev_disctotal = mp4_get_pair(Some(t), &mp4::DISK).map_or(1, |(_, total)| total);
+                // Not sure why they can be a None string, but whatever...
+                if tags.tracknumber.as_deref() == Some("None") {
+                    tags.tracknumber = None;
+                }
+                if tags.discnumber.as_deref() == Some("None") {
+                    tags.discnumber = None;
+                }
+                let number = |x: &Option<String>| match x.as_deref() {
+                    None | Some("") => Some(0),
+                    Some(x) => parse_int(x).and_then(|x| u16::try_from(x).ok()),
+                };
+                let (Some(tracknumber), Some(discnumber)) = (number(&tags.tracknumber), number(&tags.discnumber))
+                else {
+                    let repr = |x: &Option<String>| x.as_deref().map_or("None".to_owned(), repr_str);
+                    return Err(AudioTagsError::UnsupportedTagValueType(format!(
+                        "Could not write m4a trackno/discno tags: must be integers. \
+                         Got: self.tracknumber={} / self.discnumber={}",
+                        repr(&tags.tracknumber),
+                        repr(&tags.discnumber)
+                    )));
+                };
+                mp4_write_pair(t, &mp4::TRKN, tracknumber, prev_tracktotal);
+                mp4_write_pair(t, &mp4::DISK, discnumber, prev_disctotal);
+            }
+            AudioFile::Flac(_) | AudioFile::Vorbis(_) | AudioFile::Opus(_) => {
+                let t = match self {
+                    AudioFile::Flac(m) => {
+                        if m.vorbis_comments().is_none() {
+                            m.set_vorbis_comments(VorbisComments::new());
+                        }
+                        m.vorbis_comments_mut().expect("the tag was just created")
+                    }
+                    AudioFile::Vorbis(m) => m.vorbis_comments_mut(),
+                    AudioFile::Opus(m) => m.vorbis_comments_mut(),
+                    AudioFile::Mp3(_) | AudioFile::Mp4(_) => unreachable!(),
+                };
+                vorbis_write_tag(t, "roseid", tags.id.as_deref());
+                vorbis_write_tag(t, "rosereleaseid", tags.release_id.as_deref());
+                vorbis_write_tag(t, "title", tags.tracktitle.as_deref());
+                vorbis_write_tag(t, "date", releasedate.as_deref());
+                vorbis_write_tag(t, "originaldate", originaldate.as_deref());
+                vorbis_write_tag(t, "compositiondate", compositiondate.as_deref());
+                // We also read the dates from these tags. Without a date tag to shadow them, they
+                // would bring a cleared date back.
+                if tags.releasedate.is_none() {
+                    vorbis_write_tag(t, "year", None);
+                }
+                if tags.originaldate.is_none() {
+                    vorbis_write_tag(t, "originalyear", None);
+                }
+                vorbis_write_tag(t, "tracknumber", tags.tracknumber.as_deref());
+                vorbis_write_tag(t, "discnumber", tags.discnumber.as_deref());
+                vorbis_write_tag(t, "album", tags.releasetitle.as_deref());
+                vorbis_write_tag(t, "genre", Some(&genre));
+                vorbis_write_tag(t, "secondarygenre", Some(&secondarygenre));
+                vorbis_write_tag(t, "descriptor", Some(&descriptor));
+                vorbis_write_tag(t, "label", Some(&label));
+                if tags.label.is_empty() {
+                    // We also read the label from these tags. Without a label tag to shadow them,
+                    // they would bring a cleared label back.
+                    vorbis_write_tag(t, "organization", None);
+                    vorbis_write_tag(t, "recordlabel", None);
+                }
+                vorbis_write_tag(t, "catalognumber", tags.catalognumber.as_deref());
+                vorbis_write_tag(t, "media", tags.media.as_deref());
+                vorbis_write_tag(t, "edition", tags.edition.as_deref());
+                vorbis_write_tag(t, "releasetype", Some(&tags.releasetype));
+                vorbis_write_tag(t, "albumartist", Some(&releaseartists));
+                vorbis_write_tag(t, "artist", Some(&trackartists));
+                // Wipe the alt. role artist tags, since we encode the full artist into the main tag.
+                for key in ["remixer", "producer", "composer", "conductor", "djmixer"] {
+                    vorbis_write_tag(t, key, None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, p: &Path) -> Result<()> {
+        let options = WriteOptions::default();
+        match self {
+            AudioFile::Mp3(m) => {
+                id3_sync_v1(m);
+                m.save_to_path(p, options)
+            }
+            AudioFile::Mp4(m) => m.save_to_path(p, options),
+            AudioFile::Flac(m) => {
+                // Lofty fails to save a FLAC file that has an ID3v2 tag in front of it. Without the
+                // tag in memory, it saves the file and leaves the tag in front of it.
+                m.remove_id3v2();
+                m.save_to_path(p, options)
+            }
+            AudioFile::Vorbis(m) => m.save_to_path(p, options),
+            AudioFile::Opus(m) => m.save_to_path(p, options),
+        }
+        .map_err(|e| AudioTagsError::Io(format!("Failed to write file: {e}")))
+    }
+
+    fn pictures(&self) -> Vec<&Picture> {
+        match self {
+            AudioFile::Mp3(m) => m
+                .id3v2()
+                .into_iter()
+                .flatten()
+                .filter_map(|frame| match frame {
+                    Frame::Picture(frame) => Some(&*frame.picture),
+                    _ => None,
+                })
+                .collect(),
+            AudioFile::Mp4(m) => m.ilst().and_then(Ilst::pictures).into_iter().flatten().collect(),
+            AudioFile::Flac(m) => m.pictures().iter().map(|(picture, _)| picture).collect(),
+            AudioFile::Vorbis(m) => m
+                .vorbis_comments()
+                .pictures()
+                .iter()
+                .map(|(picture, _)| picture)
+                .collect(),
+            AudioFile::Opus(m) => m
+                .vorbis_comments()
+                .pictures()
+                .iter()
+                .map(|(picture, _)| picture)
+                .collect(),
+        }
+    }
+
+    fn embedded_arts(&self) -> Vec<Vec<u8>> {
+        let mut pictures = self.pictures();
+        // MP4 has no picture types: its images keep their order. The sort is stable, so the other
+        // images keep their on-disk order.
+        if !matches!(self, AudioFile::Mp4(_)) {
+            pictures.sort_by_key(|picture| picture.pic_type() != PictureType::CoverFront);
+        }
+        pictures.into_iter().map(|picture| picture.data().to_vec()).collect()
+    }
+
+    /// Remove the images whose bytes equal one of `arts` from the in-memory file. Returns whether
+    /// there were any.
+    fn remove_embedded_arts(&mut self, arts: &[Vec<u8>]) -> bool {
+        let keep = |picture: &Picture| !arts.iter().any(|art| art == picture.data());
+        let previous = self.pictures().len();
+        match self {
+            AudioFile::Mp3(m) => {
+                if let Some(t) = m.id3v2_mut() {
+                    t.retain(|frame| match frame {
+                        Frame::Picture(frame) => keep(&frame.picture),
+                        _ => true,
+                    });
+                }
+            }
+            AudioFile::Mp4(m) => {
+                if let Some(t) = m.ilst_mut()
+                    && let Some(atom) = t.remove(&mp4::COVR).last()
+                {
+                    let data = atom
+                        .into_data()
+                        .filter(|data| match data {
+                            AtomData::Picture(picture) => keep(picture),
+                            _ => true,
+                        })
+                        .collect();
+                    if let Some(atom) = Atom::from_collection(mp4::COVR, data) {
+                        t.insert(atom);
+                    }
+                }
+            }
+            AudioFile::Flac(m) => retain_pictures(&mut **m, keep),
+            AudioFile::Vorbis(m) => retain_pictures(m.vorbis_comments_mut(), keep),
+            AudioFile::Opus(m) => retain_pictures(m.vorbis_comments_mut(), keep),
+        }
+        self.pictures().len() != previous
+    }
+}
+
+fn retain_pictures(storage: &mut impl OggPictureStorage, keep: impl Fn(&Picture) -> bool) {
+    let pictures = storage.remove_pictures();
+    for (picture, information) in pictures {
+        if keep(&picture) {
+            // Only a picture that is too large fails to insert, and these were all read from the file.
+            let _ = storage.insert_picture(picture, Some(information));
+        }
+    }
+}
+
+// ID3.
+
+fn frame_id(key: &str) -> FrameId<'static> {
+    FrameId::Valid(Cow::Owned(key.to_owned()))
+}
+
+/// The text of a timestamp frame, in the format that mutagen gives it.
+fn id3_timestamp_text(t: &Timestamp) -> String {
+    let mut text = format!("{:04}", t.year);
+    let parts = [
+        (t.month, '-'),
+        (t.day, '-'),
+        (t.hour, ' '),
+        (t.minute, ':'),
+        (t.second, ':'),
+    ];
+    for (part, separator) in parts {
+        let Some(part) = part else { break };
+        text.push_str(&format!("{separator}{part:02}"));
+    }
+    text
+}
+
+fn id3_text_values(value: &str) -> Vec<String> {
+    value.split('\0').map(str::to_owned).collect()
+}
+
+/// The values of the frame with a key, which for a `TXXX` frame is `TXXX:{description}`.
+fn id3_frame_values(t: &Id3v2Tag, key: &str) -> Option<Vec<String>> {
+    t.into_iter()
+        .rev()
+        .find_map(|frame| match (frame, key.strip_prefix("TXXX:")) {
+            (Frame::UserText(f), Some(description)) if f.description == description => {
+                Some(id3_text_values(&f.content))
+            }
+            (Frame::Text(f), None) if f.id().as_str() == key => Some(id3_text_values(&f.value)),
+            (Frame::Timestamp(f), None) if f.id().as_str() == key => Some(vec![id3_timestamp_text(&f.timestamp)]),
+            _ => None,
+        })
+}
+
+fn id3_get_tag(t: Option<&Id3v2Tag>, keys: &[&str], split: bool, first: bool) -> Option<String> {
+    let t = t?;
+    // The first tag that exists is the one that is read, even if it stores nothing.
+    let values = keys.iter().find_map(|key| id3_frame_values(t, key))?;
+    join_values(&values, split, first)
+}
+
+fn id3_get_paired_frame(t: Option<&Id3v2Tag>, role: &str) -> Option<String> {
+    let people: Vec<&str> = t?.into_iter().find_map(|frame| match frame {
+        Frame::KeyValue(f) if f.id().as_str() == "TIPL" => Some(
+            f.key_value_pairs
+                .iter()
+                .filter(|(k, _)| k.to_lowercase() == role.to_lowercase())
+                .map(|(_, v)| &**v)
+                .collect(),
+        ),
+        _ => None,
+    })?;
+    Some(normalize_unicode(&people.join(r" \\ ")).into_owned())
+}
+
+/// Bring the tags of a freshly read MP3 file into the form that we read and write: one ID3v2.4 tag.
+/// The fields of an ID3v1 tag that the ID3v2 tag lacks are merged into it, and the frames of older
+/// versions are converted. This is what mutagen does when it loads a file, and we flush the result.
+fn id3_translate(m: &mut MpegFile) {
+    if m.id3v2().is_none() && m.id3v1().is_none() {
+        return;
+    }
+    let v1 = m.id3v1().cloned();
+    if m.id3v2().is_none() {
+        m.set_id3v2(Id3v2Tag::new());
+    }
+    let original_version = m.id3v2().map(Id3v2Tag::original_version);
+    let t = m.id3v2_mut().expect("the tag was just created");
+    let text =
+        |key: &str, value: String| Frame::Text(TextInformationFrame::new(frame_id(key), TextEncoding::Latin1, value));
+    let timestamp = |key: &str, year: u16, month: Option<u8>, day: Option<u8>| {
+        let timestamp = Timestamp {
+            year,
+            month,
+            day,
+            ..Default::default()
+        };
+        Frame::Timestamp(TimestampFrame::new(frame_id(key), TextEncoding::Latin1, timestamp))
+    };
+
+    if let Some(v1) = v1 {
+        let mut merge = |key: &str, frame: Option<Frame<'static>>| {
+            if let Some(frame) = frame
+                && t.get(&frame_id(key)).is_none()
+            {
+                t.insert(frame);
+            }
+        };
+        let nonempty = |x: Option<String>| x.filter(|x| !x.is_empty());
+        merge("TIT2", nonempty(v1.title).map(|x| text("TIT2", x)));
+        merge("TPE1", nonempty(v1.artist).map(|x| text("TPE1", x)));
+        merge("TALB", nonempty(v1.album).map(|x| text("TALB", x)));
+        merge("TDRC", v1.year.map(|year| timestamp("TDRC", year, None, None)));
+        merge(
+            "TRCK",
+            v1.track_number.filter(|n| *n != 0).map(|n| text("TRCK", n.to_string())),
+        );
+        merge(
+            "TCON",
+            v1.genre.filter(|g| *g != 255).map(|g| text("TCON", g.to_string())),
+        );
+        // We do not read the comment, but writing a track number to the ID3v1 tag leaves less room
+        // for it there.
+        const DESCRIPTION: &str = "ID3v1 Comment";
+        let has_comment = (&*t)
+            .into_iter()
+            .any(|frame| matches!(frame, Frame::Comment(f) if f.description == DESCRIPTION));
+        if let Some(comment) = nonempty(v1.comment)
+            && !has_comment
+        {
+            let frame = CommentFrame::new(TextEncoding::Latin1, *b"eng", DESCRIPTION, comment);
+            t.insert(Frame::Comment(frame));
+        }
+    }
+
+    // The involved people frame of ID3v2.3, in a tag whose version should not have it. Lofty only
+    // understands the one of an ID3v2.3 tag, which it converts itself.
+    let involved_people = frame_id("IPLS");
+    if let Some(Frame::Binary(f)) = t.get(&involved_people)
+        && t.get(&frame_id("TIPL")).is_none()
+        && let Some(people) = id3_decode_text(&f.data)
+    {
+        let people: Vec<&str> = people.split('\0').collect();
+        let pairs: Vec<(Cow<'static, str>, Cow<'static, str>)> = people
+            .chunks_exact(2)
+            .map(|pair| (Cow::Owned(pair[0].to_owned()), Cow::Owned(pair[1].to_owned())))
+            .collect();
+        t.insert(Frame::KeyValue(KeyValueFrame::new(
+            frame_id("TIPL"),
+            TextEncoding::UTF8,
+            pairs,
+        )));
+    }
+    t.remove(&involved_people).for_each(drop);
+
+    // Get rid of the "(xx)Foobar" format of genres.
+    let genre = frame_id("TCON");
+    if let Some(Frame::Text(f)) = t.get(&genre) {
+        let genres = id3_genres(&f.value).join("\0");
+        if genres != f.value {
+            let encoding = f.encoding;
+            t.insert(Frame::Text(TextInformationFrame::new(genre, encoding, genres)));
+        }
+    }
+
+    // The older date frames, in a tag whose version should not have them. Lofty converts the ones of
+    // an ID3v2.3 tag itself.
+    let pop_text = |t: &mut Id3v2Tag, key: &str| {
+        t.remove(&frame_id(key)).fold(None, |_, frame| match frame {
+            Frame::Text(f) => Some(f.value.into_owned()),
+            _ => None,
+        })
+    };
+    let year = pop_text(t, "TYER");
+    let day_month = pop_text(t, "TDAT");
+    pop_text(t, "TIME");
+    if t.get(&frame_id("TDRC")).is_none()
+        && let Some(year) = year
+        && let Some(date) = MusicDate::parse(year.split('\0').next().unwrap_or_default())
+        && let Ok(year) = u16::try_from(date.year)
+    {
+        let (month, day) = match (date.month, date.day, day_month.as_deref()) {
+            (Some(month), Some(day), _) => (Some(month), Some(day)),
+            (_, _, Some(x)) if x.len() == 4 && x.bytes().all(|b| b.is_ascii_digit()) => {
+                (x[2..].parse().ok(), x[..2].parse().ok())
+            }
+            _ => (None, None),
+        };
+        t.insert(timestamp("TDRC", year, month, day));
+    }
+    if let Some(original) = pop_text(t, "TORY")
+        && t.get(&frame_id("TDOR")).is_none()
+        && let Some(date) = MusicDate::parse(original.split('\0').next().unwrap_or_default())
+        && let Ok(year) = u16::try_from(date.year)
+    {
+        t.insert(timestamp("TDOR", year, date.month, date.day));
+    }
+    // The dates that were converted from an older version are not in the encoding that we write.
+    if original_version != Some(Id3v2Version::V4) {
+        t.retain_mut(|frame| {
+            if let Frame::Timestamp(f) = frame
+                && matches!(f.id().as_str(), "TDRC" | "TDOR")
+            {
+                f.encoding = TextEncoding::Latin1;
+            }
+            true
+        });
+    }
+}
+
+/// Decode the content of a text frame: the byte that says which encoding the text is in, and then
+/// the text. A terminator at the end of the text is left out.
+fn id3_decode_text(data: &[u8]) -> Option<String> {
+    let (encoding, text) = data.split_first()?;
+    let utf16 = |text: &[u8], big_endian: bool| {
+        let units: Vec<u16> = text
+            .chunks_exact(2)
+            .map(|unit| {
+                let unit = [unit[0], unit[1]];
+                if big_endian {
+                    u16::from_be_bytes(unit)
+                } else {
+                    u16::from_le_bytes(unit)
+                }
+            })
+            .collect();
+        String::from_utf16(&units).ok()
+    };
+    let text = match encoding {
+        0 => text.iter().map(|byte| char::from(*byte)).collect(),
+        1 => match text {
+            [0xff, 0xfe, text @ ..] => utf16(text, false)?,
+            [0xfe, 0xff, text @ ..] => utf16(text, true)?,
+            text => utf16(text, false)?,
+        },
+        2 => utf16(text, true)?,
+        3 => String::from_utf8(text.to_vec()).ok()?,
+        _ => return None,
+    };
+    Some(text.strip_suffix('\0').map(str::to_owned).unwrap_or(text))
+}
+
+static ID3_GENRE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)^((?:\((?:[0-9]+|RX|CR)\))*)(.+)?").unwrap());
+
+/// The genres of a `TCON` frame, which may refer to the genres of ID3v1 by their number.
+fn id3_genres(value: &str) -> Vec<String> {
+    let by_number = |x: &str| match x {
+        "CR" => "Cover".to_owned(),
+        "RX" => "Remix".to_owned(),
+        _ => x
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| ID3V1_GENRES.get(i))
+            .map_or("Unknown".to_owned(), |g| (*g).to_owned()),
+    };
+    let mut genres = vec![];
+    for value in value.split('\0') {
+        if value == "CR" || value == "RX" || (value.parse::<u16>().is_ok_and(|i| i < 256)) {
+            genres.push(by_number(value));
+        } else if let Some(m) = ID3_GENRE_REGEX.captures(value) {
+            let mut new_genres = vec![];
+            let ids = m.get(1).map_or("", |x| x.as_str());
+            if !ids.is_empty() {
+                new_genres.extend(ids[1..ids.len() - 1].split(")(").map(by_number));
+            }
+            if let Some(name) = m.get(2) {
+                // "Unescaping" the first parenthesis.
+                let name = name.as_str();
+                let name = if name.starts_with("((") { &name[1..] } else { name };
+                if !new_genres.iter().any(|g| g == name) {
+                    new_genres.push(name.to_owned());
+                }
+            }
+            genres.extend(new_genres);
+        }
+    }
+    genres
+}
+
+fn id3_snapshot(t: &Id3v2Tag) -> TagSnapshot {
+    let is_unset = |values: &[String]| values.iter().all(|v| is_unset_tag_value(v.as_bytes(), true));
+    let mut snapshot: Vec<(String, String)> = t
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Picture(_) => None,
+            Frame::Text(f) => Some((
+                f.id().to_string(),
+                format!("{:?} {:?}", f.encoding, id3_text_values(&f.value)),
+            )),
+            Frame::Timestamp(f) => Some((
+                f.id().to_string(),
+                format!("{:?} {:?}", f.encoding, [id3_timestamp_text(&f.timestamp)]),
+            )),
+            Frame::UserText(f) => {
+                let values = id3_text_values(&f.content);
+                if f.description == "COMPOSITIONDATE" && is_unset(&values) {
+                    return None;
+                }
+                Some((
+                    format!("TXXX:{}", f.description),
+                    format!("{:?} {values:?}", f.encoding),
+                ))
+            }
+            frame => Some((frame.id_str().to_owned(), format!("{frame:?}"))),
+        })
+        .collect();
+    snapshot.sort();
+    TagSnapshot::Id3(snapshot)
+}
+
+fn id3_write_standard_tag(t: &mut Id3v2Tag, key: &str, value: Option<&str>) {
+    t.remove(&frame_id(key)).for_each(drop);
+    if let Some(value) = value.filter(|v| !v.is_empty()) {
+        // UTF-16 is the encoding that mutagen writes text in.
+        t.insert(Frame::Text(TextInformationFrame::new(
+            frame_id(key),
+            TextEncoding::UTF16,
+            value.to_owned(),
+        )));
+    }
+}
+
+fn id3_write_date_tag(t: &mut Id3v2Tag, key: &str, value: Option<&MusicDate>) {
+    t.remove(&frame_id(key)).for_each(drop);
+    if let Some(date) = value
+        && let Ok(year) = u16::try_from(date.year)
+    {
+        let dated = date.month.is_some() || date.day.is_some();
+        let timestamp = Timestamp {
+            year,
+            month: dated.then(|| date.month.unwrap_or(1)),
+            day: dated.then(|| date.day.unwrap_or(1)),
+            ..Default::default()
+        };
+        t.insert(Frame::Timestamp(TimestampFrame::new(
+            frame_id(key),
+            TextEncoding::UTF16,
+            timestamp,
+        )));
+    }
+}
+
+fn id3_write_tag_with_description(t: &mut Id3v2Tag, description: &str, value: Option<&str>) {
+    while t.remove_user_text(description).is_some() {}
+    if let Some(value) = value.filter(|v| !v.is_empty()) {
+        let frame = ExtendedTextFrame::new(TextEncoding::UTF16, description.to_owned(), value.to_owned());
+        t.insert(Frame::UserText(frame));
+    }
+}
+
+/// Update the ID3v1 tag of a file that has one to the ID3v2 tag, so that the fields that we merged
+/// from it when the file was opened do not bring a changed tag back.
+fn id3_sync_v1(m: &mut MpegFile) {
+    let Some(t) = m.id3v2() else { return };
+    let get = |key: &str| id3_frame_values(t, key).map(|values| values.join("\0"));
+    let title = get("TIT2");
+    let artist = get("TPE1");
+    let album = get("TALB");
+    let year = get("TDRC").and_then(|x| x.get(..4).and_then(|x| x.parse().ok()));
+    let track_number = get("TRCK").and_then(|x| x.split('/').next().and_then(|x| x.parse().ok()));
+    let genre = get("TCON")
+        .and_then(|x| ID3V1_GENRES.iter().position(|g| Some(*g) == x.split('\0').next()))
+        .and_then(|i| u8::try_from(i).ok());
+    let Some(v1) = m.id3v1_mut() else { return };
+    v1.title = title;
+    v1.artist = artist;
+    v1.album = album;
+    v1.year = year;
+    v1.track_number = track_number;
+    v1.genre = genre;
+}
+
+// MP4.
+
+mod mp4 {
+    use std::borrow::Cow;
+
+    use lofty::mp4::AtomIdent;
+
+    const fn rose(name: &'static str) -> AtomIdent<'static> {
+        AtomIdent::Freeform {
+            mean: Cow::Borrowed("net.sunsetglow.rose"),
+            name: Cow::Borrowed(name),
+        }
+    }
+
+    const fn itunes(name: &'static str) -> AtomIdent<'static> {
+        AtomIdent::Freeform {
+            mean: Cow::Borrowed("com.apple.iTunes"),
+            name: Cow::Borrowed(name),
+        }
+    }
+
+    pub const ID: AtomIdent<'static> = rose("ID");
+    pub const RELEASEID: AtomIdent<'static> = rose("RELEASEID");
+    pub const ORIGINALDATE: AtomIdent<'static> = rose("ORIGINALDATE");
+    pub const COMPOSITIONDATE: AtomIdent<'static> = rose("COMPOSITIONDATE");
+    pub const SECONDARYGENRE: AtomIdent<'static> = rose("SECONDARYGENRE");
+    pub const DESCRIPTOR: AtomIdent<'static> = rose("DESCRIPTOR");
+    pub const EDITION: AtomIdent<'static> = rose("EDITION");
+    pub const ITUNES_ORIGINALDATE: AtomIdent<'static> = itunes("ORIGINALDATE");
+    pub const ITUNES_ORIGINALYEAR: AtomIdent<'static> = itunes("ORIGINALYEAR");
+    pub const LABEL: AtomIdent<'static> = itunes("LABEL");
+    pub const CATALOGNUMBER: AtomIdent<'static> = itunes("CATALOGNUMBER");
+    pub const MEDIA: AtomIdent<'static> = itunes("MEDIA");
+    pub const RELEASETYPE: AtomIdent<'static> = itunes("RELEASETYPE");
+    pub const MUSICBRAINZ_ALBUM_TYPE: AtomIdent<'static> = itunes("MusicBrainz Album Type");
+    pub const REMIXER: AtomIdent<'static> = itunes("REMIXER");
+    pub const PRODUCER: AtomIdent<'static> = itunes("PRODUCER");
+    pub const CONDUCTOR: AtomIdent<'static> = itunes("CONDUCTOR");
+    pub const DJMIXER: AtomIdent<'static> = itunes("DJMIXER");
+    pub const TITLE: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9nam");
+    pub const DATE: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9day");
+    pub const ALBUM: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9alb");
+    pub const GENRE: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9gen");
+    pub const ALBUMARTIST: AtomIdent<'static> = AtomIdent::Fourcc(*b"aART");
+    pub const ARTIST: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9ART");
+    pub const COMPOSER: AtomIdent<'static> = AtomIdent::Fourcc(*b"\xa9wrt");
+    pub const TRKN: AtomIdent<'static> = AtomIdent::Fourcc(*b"trkn");
+    pub const DISK: AtomIdent<'static> = AtomIdent::Fourcc(*b"disk");
+    pub const COVR: AtomIdent<'static> = AtomIdent::Fourcc(*b"covr");
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mp4SnapshotValue {
+    Text(String),
+    Bytes(Vec<u8>),
+    Pair(u16, u16),
+    Other(String),
+}
+
+/// The text of a value that does not say what its type is. Mutagen reads such a value of a standard
+/// text tag as text.
+fn mp4_implicit_text(ident: &AtomIdent<'_>, data: &AtomData) -> Option<String> {
+    match (ident, data) {
+        (
+            AtomIdent::Fourcc([0xa9, ..] | [b'a', b'A', b'R', b'T']),
+            AtomData::Unknown {
+                code: DataType::Reserved,
+                data,
+            },
+        ) => String::from_utf8(data.clone()).ok(),
+        _ => None,
+    }
+}
+
+fn mp4_get_tag(t: Option<&Ilst>, keys: &[&AtomIdent<'_>], split: bool, first: bool) -> Option<String> {
+    let t = t?;
+    // The first tag that exists and is text is the one that is read, even if it stores nothing.
+    let values = keys.iter().find_map(|key| {
+        t.get(key)?
+            .data()
+            .map(|data| match data {
+                AtomData::UTF8(x) | AtomData::UTF16(x) => Some(x.clone()),
+                AtomData::Unknown { data, .. } if matches!(key, AtomIdent::Freeform { .. }) => {
+                    String::from_utf8(data.clone()).ok()
+                }
+                data => mp4_implicit_text(key, data),
+            })
+            .collect::<Option<Vec<String>>>()
+    })?;
+    join_values(&values, split, first)
+}
+
+fn mp4_pair(data: &AtomData) -> Option<(u16, u16)> {
+    match data {
+        AtomData::Unknown { data, .. } if data.len() >= 6 => Some((
+            u16::from_be_bytes([data[2], data[3]]),
+            u16::from_be_bytes([data[4], data[5]]),
+        )),
+        _ => None,
+    }
+}
+
+/// The number and the total of a track or disc number tag.
+fn mp4_get_pair(t: Option<&Ilst>, key: &AtomIdent<'_>) -> Option<(u16, u16)> {
+    t?.get(key)?.data().find_map(mp4_pair)
+}
+
+fn mp4_snapshot(t: &Ilst) -> TagSnapshot {
+    let date_tags = [&mp4::DATE, &mp4::ORIGINALDATE, &mp4::COMPOSITIONDATE];
+    let mut snapshot: Vec<(String, Vec<Mp4SnapshotValue>)> = t
+        .into_iter()
+        .filter(|atom| *atom.ident() != mp4::COVR)
+        .filter_map(|atom| {
+            let ident = atom.ident();
+            let freeform = matches!(ident, AtomIdent::Freeform { .. });
+            let pair = *ident == mp4::TRKN || *ident == mp4::DISK;
+            let is_date_tag = date_tags.contains(&ident);
+            let mut unset = true;
+            let values = atom
+                .data()
+                .map(|data| match data {
+                    AtomData::UTF8(x) | AtomData::UTF16(x) => {
+                        unset &= is_unset_tag_value(x.as_bytes(), is_date_tag);
+                        if freeform {
+                            Mp4SnapshotValue::Bytes(x.clone().into_bytes())
+                        } else {
+                            Mp4SnapshotValue::Text(x.clone())
+                        }
+                    }
+                    AtomData::Unknown { data, .. } if freeform => {
+                        unset &= is_unset_tag_value(data, is_date_tag);
+                        Mp4SnapshotValue::Bytes(data.clone())
+                    }
+                    data => match (mp4_implicit_text(ident, data), mp4_pair(data)) {
+                        (Some(x), _) => {
+                            unset &= is_unset_tag_value(x.as_bytes(), is_date_tag);
+                            Mp4SnapshotValue::Text(x)
+                        }
+                        (None, Some((number, total))) if pair => {
+                            unset = false;
+                            Mp4SnapshotValue::Pair(number, total)
+                        }
+                        _ => {
+                            unset = false;
+                            Mp4SnapshotValue::Other(format!("{data:?}"))
+                        }
+                    },
+                })
+                .collect();
+            (!unset).then(|| (format!("{ident:?}"), values))
+        })
+        .collect();
+    snapshot.sort_by(|a, b| a.0.cmp(&b.0));
+    TagSnapshot::Mp4(snapshot)
+}
+
+fn mp4_write_tag(t: &mut Ilst, key: &AtomIdent<'static>, value: Option<&str>) {
+    t.remove(key).for_each(drop);
+    if let Some(value) = value.filter(|v| !v.is_empty()) {
+        t.insert(Atom::new(key.clone(), AtomData::UTF8(value.to_owned())));
+    }
+}
+
+fn mp4_write_pair(t: &mut Ilst, key: &AtomIdent<'static>, number: u16, total: u16) {
+    t.remove(key).for_each(drop);
+    let mut data = vec![0, 0];
+    data.extend(number.to_be_bytes());
+    data.extend(total.to_be_bytes());
+    if *key == mp4::TRKN {
+        data.extend([0, 0]);
+    }
+    t.insert(Atom::new(
+        key.clone(),
+        AtomData::Unknown {
+            code: DataType::Reserved,
+            data,
+        },
+    ));
+}
+
+// Vorbis comments, which FLAC, Ogg Vorbis, and Opus files have.
+
+fn vorbis_get_tag(t: Option<&VorbisComments>, keys: &[&str], split: bool, first: bool) -> Option<String> {
+    let t = t?;
+    // The first tag that exists is the one that is read, even if it stores nothing.
+    let values = keys.iter().find_map(|key| {
+        let values: Vec<String> = t
+            .items()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.to_owned())
+            .collect();
+        (!values.is_empty()).then_some(values)
+    });
+    let values = values?;
+    join_values(&values, split, first)
+}
+
+fn vorbis_snapshot(t: &VorbisComments) -> TagSnapshot {
+    let is_unset =
+        |k: &str, v: &str| is_unset_tag_value(v.as_bytes(), matches!(k, "date" | "originaldate" | "compositiondate"));
+    let items: Vec<(String, &str)> = t.items().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+    // A tag with multiple values is only empty if all of its values are.
+    let mut snapshot: Vec<(String, String)> = items
+        .iter()
+        .filter(|(k, _)| k != "metadata_block_picture" && items.iter().any(|(k2, v)| k2 == k && !is_unset(k, v)))
+        .map(|(k, v)| (k.clone(), (*v).to_owned()))
+        .collect();
+    snapshot.sort();
+    TagSnapshot::Vorbis(snapshot)
+}
+
+fn vorbis_write_tag(t: &mut VorbisComments, key: &str, value: Option<&str>) {
+    // Lofty removes keys case-sensitively, and keys are case-insensitive.
+    let items: Vec<(String, String)> = t.take_items().filter(|(k, _)| !k.eq_ignore_ascii_case(key)).collect();
+    for (k, v) in items {
+        t.push(k, v);
+    }
+    if let Some(value) = value.filter(|v| !v.is_empty()) {
+        t.push(key.to_owned(), value.to_owned());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +1771,313 @@ mod tests {
         };
         assert_eq!(MusicDateOrRange::from(range).start(), start);
         assert_eq!(MusicDateOrRange::from(start).start(), start);
+    }
+
+    fn artists(names: &[&str]) -> Vec<Artist> {
+        names.iter().map(|name| Artist::new(*name)).collect()
+    }
+
+    #[test]
+    fn test_split_tag() {
+        assert_eq!(split_tag(Some(r"a \\ b")), ["a", "b"]);
+        assert_eq!(split_tag(Some(r"a \ b")), [r"a \ b"]);
+        assert_eq!(split_tag(Some("a;b")), ["a", "b"]);
+        assert_eq!(split_tag(Some("a; b")), ["a", "b"]);
+        assert_eq!(split_tag(Some("a vs. b")), ["a", "b"]);
+        assert_eq!(split_tag(Some("a / b")), ["a", "b"]);
+        assert_eq!(split_tag(Some("")), Vec::<String>::new());
+        assert_eq!(split_tag(None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_genre_tag() {
+        let genres = ["Deep House".to_owned(), "Ambient".to_owned()];
+        assert_eq!(format_genre_tag(false, &genres), "Deep House;Ambient");
+        let with_parents = format_genre_tag(true, &genres);
+        let (written, parents) = with_parents.split_once(PARENT_GENRES_SEPARATOR).unwrap();
+        assert_eq!(written, "Deep House;Ambient");
+        assert!(parents.split(';').any(|parent| parent == "House"));
+        assert!(parents.split(';').all(|parent| !genres.iter().any(|g| g == parent)));
+        // The parent genres are not read back.
+        assert_eq!(split_genre_tag(Some(&with_parents)), genres);
+        assert_eq!(format_genre_tag(true, &[]), "");
+    }
+
+    #[test]
+    fn test_parse_artist_string() {
+        let parse = |main| {
+            parse_artist_string(ArtistTags {
+                main: Some(main),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            parse("A;B feat. C;D"),
+            ArtistMapping {
+                main: artists(&["A", "B"]),
+                guest: artists(&["C", "D"]),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            parse("A pres. C;D"),
+            ArtistMapping {
+                djmixer: artists(&["A"]),
+                main: artists(&["C", "D"]),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            parse("A performed by C;D"),
+            ArtistMapping {
+                composer: artists(&["A"]),
+                main: artists(&["C", "D"]),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            parse("A pres. B;C feat. D;E"),
+            ArtistMapping {
+                djmixer: artists(&["A"]),
+                main: artists(&["B", "C"]),
+                guest: artists(&["D", "E"]),
+                ..Default::default()
+            }
+        );
+        // The roles of the other tags are merged with the ones in the main tag, without duplicates.
+        assert_eq!(
+            parse_artist_string(ArtistTags {
+                main: Some("A remixed by B"),
+                remixer: Some("B;C"),
+                dj: Some("D"),
+                ..Default::default()
+            }),
+            ArtistMapping {
+                main: artists(&["A"]),
+                remixer: artists(&["B", "C"]),
+                djmixer: artists(&["D"]),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn test_format_artist_string_round_trips() {
+        let mapping = ArtistMapping {
+            main: artists(&["A", "B"]),
+            guest: artists(&["C"]),
+            remixer: artists(&["D"]),
+            producer: artists(&["E"]),
+            composer: artists(&["F"]),
+            conductor: artists(&["G"]),
+            djmixer: artists(&["H"]),
+        };
+        let formatted = format_artist_string(&mapping);
+        assert_eq!(
+            formatted,
+            "H pres. F performed by A;B under. G feat. C remixed by D produced by E"
+        );
+        assert_eq!(
+            parse_artist_string(ArtistTags {
+                main: Some(&formatted),
+                ..Default::default()
+            }),
+            mapping
+        );
+        // Aliases are not written.
+        let mut alias = Artist::new("Alias");
+        alias.alias = true;
+        let mapping = ArtistMapping {
+            main: vec![Artist::new("A"), alias],
+            ..Default::default()
+        };
+        assert_eq!(format_artist_string(&mapping), "A");
+    }
+
+    #[test]
+    fn test_with_previous_total() {
+        assert_eq!(with_previous_total(Some("3"), Some("1/12")).as_deref(), Some("3/12"));
+        assert_eq!(with_previous_total(Some("3"), Some("1")).as_deref(), Some("3"));
+        assert_eq!(with_previous_total(Some("3/4"), Some("1/12")).as_deref(), Some("3/4"));
+        assert_eq!(with_previous_total(Some(""), Some("1/12")).as_deref(), Some(""));
+        assert_eq!(with_previous_total(None, Some("1/12")), None);
+    }
+
+    #[test]
+    fn test_round_duration() {
+        assert_eq!(round_duration(Duration::from_millis(1499)), 1);
+        assert_eq!(round_duration(Duration::from_millis(1501)), 2);
+        // A half rounds to the even second.
+        assert_eq!(round_duration(Duration::from_millis(1500)), 2);
+        assert_eq!(round_duration(Duration::from_millis(2500)), 2);
+    }
+
+    #[test]
+    fn test_id3_genres() {
+        assert_eq!(id3_genres("(17)"), ["Rock"]);
+        assert_eq!(id3_genres("(4)Eurodisco"), ["Disco", "Eurodisco"]);
+        assert_eq!(id3_genres("52"), ["Electronic"]);
+        assert_eq!(id3_genres("(RX)(CR)"), ["Remix", "Cover"]);
+        assert_eq!(id3_genres("((Not a number)"), ["(Not a number)"]);
+        assert_eq!(id3_genres("House\0Techno"), ["House", "Techno"]);
+    }
+
+    const TEST_FILES: [(&str, &str, u64); 5] = [
+        ("track1.flac", "1", 2),
+        ("track2.m4a", "2", 2),
+        ("track3.mp3", "3", 1),
+        ("track4.vorbis.ogg", "4", 1),
+        ("track5.opus.ogg", "5", 1),
+    ];
+
+    /// A copy of a test file that the test can write to.
+    fn test_file(test: &str, filename: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("music-audiotags-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(filename);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../testdata/Tagger")
+            .join(filename);
+        std::fs::copy(source, &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn test_from_file() {
+        for (filename, tracknumber, duration_sec) in TEST_FILES {
+            let path = test_file("from_file", filename);
+            let tags = AudioTags::from_file(&path).unwrap();
+            let expected = AudioTags {
+                id: None,
+                release_id: None,
+                tracktitle: Some(format!("Track {tracknumber}")),
+                tracknumber: Some(tracknumber.to_owned()),
+                tracktotal: Some(5),
+                discnumber: Some("1".to_owned()),
+                disctotal: Some(1),
+                trackartists: ArtistMapping {
+                    main: artists(&["Artist A", "Artist B"]),
+                    guest: artists(&["Artist C", "Artist D"]),
+                    remixer: artists(&["Artist AB", "Artist BC"]),
+                    producer: artists(&["Artist CD", "Artist DE"]),
+                    composer: artists(&["Artist EF", "Artist FG"]),
+                    conductor: artists(&["Artist GH", "Artist HI"]),
+                    djmixer: artists(&["Artist IJ", "Artist JK"]),
+                },
+                releasetitle: Some("A Cool Album".to_owned()),
+                releasetype: "album".to_owned(),
+                releasedate: Some(date(1990, 2, 5)),
+                originaldate: Some(MusicDate::from_year(1990)),
+                compositiondate: Some(MusicDateOrRange::Date(MusicDate::from_year(1984))),
+                genre: vec!["Electronic".to_owned(), "House".to_owned()],
+                secondarygenre: vec!["Minimal".to_owned(), "Ambient".to_owned()],
+                descriptor: vec!["Lush".to_owned(), "Warm".to_owned()],
+                edition: Some("Japan".to_owned()),
+                label: vec!["A Cool Label".to_owned()],
+                catalognumber: Some("DN-420".to_owned()),
+                media: Some("CD".to_owned()),
+                releaseartists: ArtistMapping {
+                    main: artists(&["Artist A", "Artist B"]),
+                    ..Default::default()
+                },
+                duration_sec,
+                path: path.clone(),
+            };
+            assert_eq!(tags, expected, "{filename}");
+        }
+    }
+
+    #[test]
+    fn test_flush() {
+        for (filename, _, _) in TEST_FILES {
+            let path = test_file("flush", filename);
+            let mut tags = AudioTags::from_file(&path).unwrap();
+            tags.id = Some("ahaha".to_owned());
+            tags.tracktitle = Some("New Títle".to_owned());
+            tags.releasedate = Some(date(2001, 2, 3));
+            tags.originaldate = None;
+            tags.compositiondate = Some(MusicDateOrRange::Range(MusicDateRange {
+                start: MusicDate::from_year(1780),
+                end: MusicDate::new(1790, Some(3), Some(4)),
+            }));
+            tags.genre = vec!["Deep House".to_owned()];
+            tags.label = vec![];
+            tags.edition = None;
+            tags.releasetype = "EP".to_owned();
+            tags.trackartists = ArtistMapping {
+                main: artists(&["A"]),
+                guest: artists(&["B"]),
+                ..Default::default()
+            };
+            tags.flush(false, true).unwrap();
+            // Writing normalizes the release type.
+            assert_eq!(tags.releasetype, "ep", "{filename}");
+            assert_eq!(AudioTags::from_file(&path).unwrap(), tags, "{filename}");
+
+            // The file is now flushed, so flushing it again does not write to it.
+            let state = read_audio_file_state(false, &path).unwrap();
+            assert!(!state.needs_tag_flush, "{filename}");
+            let before = (
+                std::fs::read(&path).unwrap(),
+                std::fs::metadata(&path).unwrap().modified().unwrap(),
+            );
+            tags.flush(false, true).unwrap();
+            let after = (
+                std::fs::read(&path).unwrap(),
+                std::fs::metadata(&path).unwrap().modified().unwrap(),
+            );
+            assert!(before == after, "{filename}");
+
+            // Unless the genres are to be written with their parents.
+            assert!(
+                read_audio_file_state(true, &path).unwrap().needs_tag_flush,
+                "{filename}"
+            );
+
+            tags.releasetype = "bananas".to_owned();
+            assert!(
+                matches!(tags.flush(false, true), Err(AudioTagsError::UnsupportedTagValueType(_))),
+                "{filename}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_embedded_arts() {
+        for (filename, _, _) in TEST_FILES {
+            let path = test_file("embedded_arts", filename);
+            let arts = read_embedded_arts(&path).unwrap();
+            let state = read_audio_file_state(false, &path).unwrap();
+            assert_eq!(state.has_embedded_art, !arts.is_empty(), "{filename}");
+            assert!(
+                !remove_embedded_arts(&path, &[b"other".to_vec()]).unwrap(),
+                "{filename}"
+            );
+            assert_eq!(read_embedded_arts(&path).unwrap(), arts, "{filename}");
+            if !arts.is_empty() {
+                assert!(remove_embedded_arts(&path, &arts).unwrap(), "{filename}");
+            }
+            assert!(read_embedded_arts(&path).unwrap().is_empty(), "{filename}");
+            let after = read_audio_file_state(false, &path).unwrap();
+            assert!(!after.has_embedded_art, "{filename}");
+            assert_eq!(after.tags, state.tags, "{filename}");
+        }
+    }
+
+    #[test]
+    fn test_unsupported_file() {
+        let path = test_file("unsupported", "track1.flac");
+        let renamed = path.with_extension("wav");
+        std::fs::rename(&path, &renamed).unwrap();
+        assert!(matches!(
+            AudioTags::from_file(&renamed),
+            Err(AudioTagsError::UnsupportedFiletype(_))
+        ));
+        let text = path.with_extension("mp3");
+        std::fs::write(&text, "not audio").unwrap();
+        assert!(matches!(
+            AudioTags::from_file(&text),
+            Err(AudioTagsError::UnsupportedFiletype(_))
+        ));
     }
 }

@@ -125,7 +125,7 @@ pub fn path_template_triad_to_py<'py>(
         .call((), Some(&kwargs))
 }
 
-fn path_template_config_from_py(config: &Bound<'_, PyAny>) -> PyResult<templates::PathTemplateConfig> {
+pub fn path_template_config_from_py(config: &Bound<'_, PyAny>) -> PyResult<templates::PathTemplateConfig> {
     let triad = |name: &str| path_template_triad_from_py(&config.getattr(name)?);
     Ok(templates::PathTemplateConfig {
         source: triad("source")?,

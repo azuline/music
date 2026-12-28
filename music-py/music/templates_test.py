@@ -7,7 +7,7 @@ import pytest
 
 from music.audiotags import MusicDate, MusicDateRange
 from music.cache import Release, Track
-from music.common import IMPLEMENTATION, Artist, ArtistMapping, MusicExpectedError
+from music.common import Artist, ArtistMapping, MusicExpectedError
 from music.config import Config
 from music.templates import (
     InvalidPathTemplateError,
@@ -351,15 +351,9 @@ def test_evaluate_template_render_error(config: Config, template: str) -> None:
         "{% for x in genres %}",
         "{{ releasetitle | nope }}",
         "{{ releasetitle is nope }}",
-        # Jinja2 does not look up the filters and tests of a branch until it renders the branch.
-        pytest.param(
-            "{% if compositiondate %}{{ releasetitle | nope }}{% endif %}",
-            marks=pytest.mark.skipif(IMPLEMENTATION == "python", reason="Jinja2 does not validate branches"),
-        ),
-        pytest.param(
-            "{% if releasetitle is nope %}{% endif %}",
-            marks=pytest.mark.skipif(IMPLEMENTATION == "python", reason="Jinja2 does not validate branches"),
-        ),
+        # The filters and tests of a branch that is not rendered are validated too.
+        "{% if compositiondate %}{{ releasetitle | nope }}{% endif %}",
+        "{% if releasetitle is nope %}{% endif %}",
     ],
 )
 def test_path_template_parse_invalid(config: Config, template: str) -> None:
@@ -402,26 +396,22 @@ def test_path_template_parse_invalid(config: Config, template: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("template", "jinja2_output"),
+    "template",
     [
         # MiniJinja has no methods of Python values.
-        ("{{ releasetitle.upper() }}", "KIM LIP"),
-        ("{{ tracknumber.rjust(2, '0') }}", ""),
+        "{{ releasetitle.upper() }}",
+        "{{ tracknumber.rjust(2, '0') }}",
         # MiniJinja has no % formatting.
-        ("{{ '%02d' % 5 }}", "05"),
+        "{{ '%02d' % 5 }}",
         # Not every builtin filter of Jinja2 is a builtin filter of MiniJinja.
-        ("{{ releasetitle | wordcount }}", "2"),
+        "{{ releasetitle | wordcount }}",
     ],
 )
-def test_evaluate_template_python_only(config: Config, template: str, jinja2_output: str) -> None:
-    """The documented differences between the template engines: these only render in Python."""
+def test_evaluate_template_jinja2_only_features(config: Config, template: str) -> None:
+    """The documented differences from Jinja2: these templates do not render."""
     (release, _), _, _ = get_sample_music(config)
-    if IMPLEMENTATION == "python":
-        if jinja2_output:
-            assert evaluate_release_template(PathTemplate(template), release) == jinja2_output
-    else:
-        with pytest.raises(InvalidPathTemplateError):
-            evaluate_release_template(PathTemplate(template), release)
+    with pytest.raises(InvalidPathTemplateError):
+        evaluate_release_template(PathTemplate(template), release)
 
 
 def test_invalid_path_template_error() -> None:
