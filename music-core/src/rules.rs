@@ -1788,14 +1788,24 @@ mod tests {
         assert_eq!(titles(&library, "Test Release 1"), songs);
         assert_eq!(titles(&library, "Test Release 2"), vec![track(1), track(2)]);
         assert_eq!(titles(&library, "Test Release 3"), songs);
-        let mut cached: Vec<String> = list_tracks(c, None).unwrap().into_iter().map(|t| t.tracktitle).collect();
+        let mut cached: Vec<String> = list_tracks(c, None)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.tracktitle)
+            .collect();
         cached.sort();
-        assert_eq!(cached, ["1. Song 1", "1. Song 1", "2. Song 2", "2. Song 2", "Track 1", "Track 2"]);
+        assert_eq!(
+            cached,
+            ["1. Song 1", "1. Song 1", "2. Song 2", "2. Song 2", "Track 1", "Track 2"]
+        );
 
         // A release tag is written to every track of the matched releases.
         execute_metadata_rule(
             c,
-            &rule("genre:^K-Pop$", &["genre/add:Dance", "label/copy:releasetitle", "media/replace:CD"]),
+            &rule(
+                "genre:^K-Pop$",
+                &["genre/add:Dance", "label/copy:releasetitle", "media/replace:CD"],
+            ),
             &mut ExecuteOptions::default(),
         )
         .unwrap();
@@ -1830,7 +1840,12 @@ mod tests {
         // Each case is the result of Python's `re.sub`.
         let cases = [
             (r"(\d+)\. (.*)", r"\2 \1", "1. Song", "Song 1"),
-            (r"(?P<n>\d+)\. (?P<t>.*)", r"\g<t> (\g<n>) \g<1>", "1. Song", "Song (1) 1"),
+            (
+                r"(?P<n>\d+)\. (?P<t>.*)",
+                r"\g<t> (\g<n>) \g<1>",
+                "1. Song",
+                "Song (1) 1",
+            ),
             ("a", "b", "banana", "bbnbnb"),
             // A group that did not take part in the match is empty.
             ("(a)|(b)", r"[\1\2]", "abc", "[a][b]c"),
@@ -1843,7 +1858,11 @@ mod tests {
         ];
         for (pattern, template, value, expected) in cases {
             let regex = SedPattern::compile(pattern).unwrap().regex;
-            assert_eq!(python_sub(&regex, template, value).as_deref(), Ok(expected), "{pattern}");
+            assert_eq!(
+                python_sub(&regex, template, value).as_deref(),
+                Ok(expected),
+                "{pattern}"
+            );
         }
     }
 

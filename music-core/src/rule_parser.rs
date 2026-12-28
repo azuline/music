@@ -1607,7 +1607,11 @@ mod tests {
             ),
             ("genre:a genre:b", 8, MISSING_OPERATOR),
             ("(genre:a", 0, "Unclosed parenthesis: no closing parenthesis found."),
-            ("genre:a)", 7, "Unmatched closing parenthesis: no opening parenthesis found."),
+            (
+                "genre:a)",
+                7,
+                "Unmatched closing parenthesis: no opening parenthesis found.",
+            ),
             ("()", 1, "Expected a matcher, found a closing parenthesis."),
             (
                 "genre:\"abc",
@@ -1631,7 +1635,10 @@ mod tests {
         for raw in ["", "nope:Track"] {
             let (index, feedback) = syntax_error(Matcher::parse(raw, "matcher"));
             assert_eq!(index, 0, "{raw}");
-            assert!(feedback.starts_with("Invalid tag: must be one of {tracktitle, "), "{raw}");
+            assert!(
+                feedback.starts_with("Invalid tag: must be one of {tracktitle, "),
+                "{raw}"
+            );
         }
     }
 
@@ -1654,7 +1661,10 @@ mod tests {
             ("replace:x", "tracktitle:Track/replace:x"),
             ("tracktitle/replace:a;b", "tracktitle:Track/replace:a;b"),
             ("genre/replace:a;b", "genre/replace:a;b"),
-            ("sed:(\\d+)\\. (.*):\\2 \\1", "tracktitle:Track/sed:(\\d+)\\. (.*):\\2 \\1"),
+            (
+                "sed:(\\d+)\\. (.*):\\2 \\1",
+                "tracktitle:Track/sed:(\\d+)\\. (.*):\\2 \\1",
+            ),
             ("tracktitle/sed:a::b:c", "tracktitle:Track/sed:a::b:c"),
             ("genre/split: / ", "genre/split: / "),
             ("delete", "tracktitle:Track/delete"),
@@ -1690,8 +1700,16 @@ mod tests {
     fn test_action_parse_errors() {
         let matcher = Matcher::parse("tracktitle:Track", "matcher").unwrap();
         let cases = [
-            ("", 0, "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}."),
-            ("foo", 0, "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}."),
+            (
+                "",
+                0,
+                "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}.",
+            ),
+            (
+                "foo",
+                0,
+                "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}.",
+            ),
             (
                 "tracktitle/hello:x",
                 11,
@@ -1712,7 +1730,11 @@ mod tests {
                 7,
                 "Found another section after the action kind, but the delete action has no parameters. Please remove this section.",
             ),
-            ("copy", 4, "Source tag not found: must specify a tag to copy from. Example: copy:tracktitle"),
+            (
+                "copy",
+                4,
+                "Source tag not found: must specify a tag to copy from. Example: copy:tracktitle",
+            ),
             (
                 "tracktitle/sed:a:b:c",
                 18,

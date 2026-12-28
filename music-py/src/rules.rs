@@ -62,7 +62,10 @@ fn tag_value_to_py(py: Python<'_>, value: &TagValue) -> PyResult<Py<PyAny>> {
     })
 }
 
-fn changes_to_py(py: Python<'_>, changes: &[Change]) -> PyResult<Vec<(&'static str, Py<PyAny>, Py<PyAny>)>> {
+/// The tag, the old value, and the new value of a change.
+type PyChange = (&'static str, Py<PyAny>, Py<PyAny>);
+
+fn changes_to_py(py: Python<'_>, changes: &[Change]) -> PyResult<Vec<PyChange>> {
     changes
         .iter()
         .map(|(tag, old, new)| Ok((tag.as_str(), tag_value_to_py(py, old)?, tag_value_to_py(py, new)?)))

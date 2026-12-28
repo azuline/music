@@ -338,7 +338,11 @@ mod tests {
     use crate::testing::TestLibrary;
 
     fn track_ids(c: &Config, playlist: &str) -> Vec<String> {
-        get_playlist_tracks(c, playlist).unwrap().into_iter().map(|t| t.id).collect()
+        get_playlist_tracks(c, playlist)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
     }
 
     #[test]
@@ -402,7 +406,10 @@ mod tests {
         let cover = source.join("!playlists").join("Mixed.png");
         assert!(cover.is_file());
         assert!(!source.join("!playlists").join("Mixed.jpg").exists());
-        assert_eq!(get_playlist(c, "Mixed").unwrap().unwrap().cover_path, Some(cover.clone()));
+        assert_eq!(
+            get_playlist(c, "Mixed").unwrap().unwrap().cover_path,
+            Some(cover.clone())
+        );
         assert!(matches!(
             set_playlist_cover_art(c, "Mixed", &source.join("art.txt")),
             Err(PlaylistsError::InvalidCoverArtFile(_))
@@ -413,7 +420,10 @@ mod tests {
         assert!(!playlist_path(c, "Mixed").exists());
         assert!(!cover.exists());
         let cover = source.join("!playlists").join("Renamed.png");
-        assert_eq!(get_playlist(c, "Renamed").unwrap().unwrap().cover_path, Some(cover.clone()));
+        assert_eq!(
+            get_playlist(c, "Renamed").unwrap().unwrap().cover_path,
+            Some(cover.clone())
+        );
         assert_eq!(track_ids(c, "Renamed"), vec![first]);
 
         delete_playlist_cover_art(c, "Renamed").unwrap();

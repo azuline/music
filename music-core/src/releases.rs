@@ -1600,7 +1600,10 @@ mod tests {
                 Err(ReleasesError::ReleaseEditFailed(_))
             ));
         }
-        assert_eq!(serialize_release_metadata(c, &id, None).unwrap(), edited.replace("2001", "\"2001\""));
+        assert_eq!(
+            serialize_release_metadata(c, &id, None).unwrap(),
+            edited.replace("2001", "\"2001\"")
+        );
     }
 
     #[test]

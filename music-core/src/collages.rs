@@ -319,7 +319,11 @@ mod tests {
     use crate::testing::TestLibrary;
 
     fn release_ids(c: &Config, collage: &str) -> Vec<String> {
-        get_collage_releases(c, collage).unwrap().into_iter().map(|r| r.id).collect()
+        get_collage_releases(c, collage)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
     }
 
     #[test]

@@ -349,7 +349,13 @@ def _find(c: Config) -> Any:
             "releases": _attempt(lambda matcher=matcher: _find_releases(c, matcher)),  # type: ignore[misc]
             "releases with track": sorted(r.id for r in find_releases_with_matching_track(c, matcher)),
         }
-    for raw in ["artist:'alias artist':i", "genre:k-pop:i", "label:'^OTHER LABEL$':i", "tracktitle:track:i", "genre:K-Pop"]:
+    for raw in [
+        "artist:'alias artist':i",
+        "genre:k-pop:i",
+        "label:'^OTHER LABEL$':i",
+        "tracktitle:track:i",
+        "genre:K-Pop",
+    ]:
         matcher = Matcher.parse(raw)
         assert isinstance(matcher, Matcher)
         found[f"expand {raw}"] = [repr(m) for m in expand_case_insensitive_matcher(c, matcher)]
@@ -372,7 +378,12 @@ def _run_rule(
         def preview(_: Config, plan: MetadataMutationPlan) -> None:
             seen["plan"] = [
                 {
-                    "release": [r.release.id, str(r.release.source_path), repr(r.release.track_paths), r.release.disctotal],
+                    "release": [
+                        r.release.id,
+                        str(r.release.source_path),
+                        repr(r.release.track_paths),
+                        r.release.disctotal,
+                    ],
                     "release_changes": repr(r.release_changes),
                     "track_changes": [[tags.id, repr(changes)] for tags, changes in r.track_changes],
                     "tracks_to_write": [repr(tags) for tags in r.tracks_to_write],
