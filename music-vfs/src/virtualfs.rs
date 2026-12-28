@@ -2566,7 +2566,8 @@ pub fn mount_virtualfs(c: Config, reload_config: Option<ReloadConfig>) -> std::r
     } else {
         None
     };
-    std::thread::spawn(move || {
+    let signals_handle = signals.handle();
+    let listener = std::thread::spawn(move || {
         for signal in signals.forever() {
             if signal != RELOAD_SIGNAL {
                 info!("Received signal {signal}: unmounting the virtual filesystem");
@@ -2581,7 +2582,13 @@ pub fn mount_virtualfs(c: Config, reload_config: Option<ReloadConfig>) -> std::r
         }
     });
 
-    session.run()?;
+    let result = session.run();
+    // Stop the listener, so that it lets go of the filesystem once the mount is gone.
+    signals_handle.close();
+    if listener.join().is_err() {
+        error!("The signal listener of the virtual filesystem panicked");
+    }
+    result?;
     Ok(())
 }
 
