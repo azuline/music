@@ -6,6 +6,7 @@ import multiprocessing
 import os
 import shutil
 import sqlite3
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -28,6 +29,20 @@ TEST_PLAYLIST_1 = TESTDATA / "Playlist 1"
 TEST_TAGGER = TESTDATA / "Tagger"
 
 
+MUSIC_BIN = Path(os.environ.get("MUSIC_BIN", TESTDATA.parent / "target" / "debug" / "music"))
+"""The Rust `music` binary: the one that `make build` builds, unless `MUSIC_BIN` is another one."""
+
+
+def music_command(implementation: str = IMPLEMENTATION) -> list[str]:
+    """
+    The command that runs the `music` program of an implementation, by default the one under test:
+    the Rust binary, or the Python `music_cli` package.
+    """
+    if implementation == "python":
+        return [sys.executable, "-m", "music_cli"]
+    return [str(MUSIC_BIN)]
+
+
 def pytest_report_header() -> str:
     return f"music implementation: {IMPLEMENTATION} (set by MUSIC_IMPL)"
 
@@ -41,6 +56,8 @@ def multiprocessing_set_start_method() -> None:
     # inherit imported modules, so code that detects tests via `"pytest" in sys.modules` needs this
     # environment variable (which spawned children do inherit) to know it is running under a test.
     os.environ["MUSIC_IN_TEST"] = "1"
+    # The Rust CLI runs the commands that are not ported yet in the Python CLI of this interpreter.
+    os.environ["MUSIC_PYTHON"] = sys.executable
 
 
 @pytest.fixture(autouse=True)

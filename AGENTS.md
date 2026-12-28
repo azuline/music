@@ -33,6 +33,11 @@ The library is being ported to Rust one function at a time; see "Language Choice
   implementation stays until the whole library is ported.
 - The exhaustive tests stay in the Python `*_test.py` files, since they run against both
   implementations. Rust unit tests cover what Python cannot observe.
+- `music-cli/src/<module>.rs` is the port of `music-cli/music_cli/<module>.py`, and builds the
+  `music` binary. `music-cli/music_cli/e2e_test.py` runs the binary (`target/debug/music`, built by
+  `make build`) when the implementation is Rust and `python -m music_cli` when it is Python, and
+  `differential_test.py` compares the two command line by command line. A change to a command goes
+  into both CLIs and both test files until the Python CLI is removed.
 
 ## Architecture rules
 
@@ -79,7 +84,8 @@ files, and the cache, which a stub cannot reproduce.
    functions, methods, or constants. If a behavior can only be observed by patching an internal, it
    is an implementation detail; do not test it.
 3. **Stub only what a test cannot drive: the human and the process.** The sole stand-ins in the
-   suite are for `click.edit`, `click.confirm`, `click.prompt`, and `os._exit`. For new code, pass
+   suite are for `click.edit`, `click.confirm`, `click.prompt`, and `os._exit`. The end-to-end
+   tests of the CLI need none: they type into the prompts and set `$EDITOR` to a script. For new code, pass
    the interaction in as a parameter (for example `editor_fn`) or keep the prompt in `music_cli`,
    rather than adding a new `monkeypatch`.
 4. **Do not test wiring.** A test must be able to fail because the user-visible behavior broke.

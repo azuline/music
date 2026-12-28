@@ -202,8 +202,10 @@ The repository is a Cargo workspace whose crates sit next to the Python packages
   in `music-py/music`.
 - `music-py` binds `music-core` into the Python extension module `music._rust` with PyO3. Maturin
   builds it into the `music` wheel.
-- `music-cli`, `music-vfs`, and `music-watch` are the frontends. They are placeholders until
-  `music-core` is complete; the Python frontends remain the ones in use.
+- `music-cli` is the command line interface: the `music` binary. Its modules are the ports of the
+  modules of the Python package `music_cli` next to it.
+- `music-vfs` and `music-watch` are the other two frontends. They are placeholders until they are
+  ported; the Python frontends remain the ones in use.
 
 A function is switched to its port by decorating its Python implementation with `@ported`, which
 replaces it with the function of the same name in `music._rust`. Callers and the public exports of
@@ -224,3 +226,13 @@ row, and so are the hashes that invalidate it, so switching between them does no
 constructs. In Rust, the batches of a parallel cache update are threads of a Rayon pool rather than
 processes, and a list of IDs is bound to a query as one `rarray` parameter, so a query has the same
 number of parameters however large the library is.
+
+The command line interface is ported: `music` is a Rust binary that parses its command line with
+clap. Its commands, options, exit codes, and output are those of the Python CLI, down to the bytes
+of the JSON that it prints, and the test suite runs the same command lines in the two to keep it
+so. Errors that the user can cause are still printed under the names that they have in the Python
+library, such as `music.releases.ReleaseDoesNotExistError`. Only the messages for a command line
+that does not parse are clap's own. The commands of the virtual filesystem and of the watcher
+(`fs mount`, `fs reload`, `fs unmount`, `cache watch`, and `cache unwatch`) are not ported yet: the
+binary passes them to the Python CLI, which it runs with the interpreter in the `MUSIC_PYTHON`
+environment variable (`python3` by default; the Nix package sets it).

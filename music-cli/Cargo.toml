@@ -12,6 +12,10 @@ name = "music"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+log.workspace = true
 music-core.workspace = true
 music-vfs = { path = "../music-vfs" }
 music-watch = { path = "../music-watch" }
