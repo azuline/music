@@ -112,6 +112,26 @@ fn make_event(source_dirs: &[PathBuf], etype: EventType, path: &Path) -> Option<
     Some(WatchdogEvent::Release(etype, source_dirs.first()?.join(first)))
 }
 
+/// The events for the files of a collage or playlist directory that has just appeared. The files
+/// written before the operating system began to watch the new directory were never reported.
+fn events_in_new_directory(source_dirs: &[PathBuf], etype: EventType, path: &Path) -> Vec<WatchdogEvent> {
+    if !matches!(etype, EventType::Created | EventType::Moved) {
+        return vec![];
+    }
+    let is_special_dir = source_dirs
+        .iter()
+        .any(|dir| path == dir.join("!collages") || path == dir.join("!playlists"));
+    if !is_special_dir {
+        return vec![];
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return vec![];
+    };
+    entries
+        .filter_map(|entry| make_event(source_dirs, EventType::Created, &entry.ok()?.path()))
+        .collect()
+}
+
 fn handle_event(c: &Config, e: &WatchdogEvent) -> Result<(), CacheError> {
     debug!("Handling watcher event {e:?}");
     match e {
@@ -183,12 +203,15 @@ fn event_processor(c: &Config, source_dirs: &[PathBuf], queue: &mpsc::Receiver<n
             Err(RecvTimeoutError::Disconnected) => return,
         };
 
+        let mut pending = vec![];
         for (etype, path) in classify(&event.kind, &event.paths) {
-            let Some(event) = make_event(source_dirs, etype, &path) else {
-                continue;
-            };
             debug!("Notified of {etype:?} event for {}", path.display());
+            let mut events = events_in_new_directory(source_dirs, etype, &path);
+            events.extend(make_event(source_dirs, etype, &path));
+            pending.extend(events);
+        }
 
+        for event in pending.drain(..) {
             // Debounce events.
             let now = Instant::now();
             if debounce_times

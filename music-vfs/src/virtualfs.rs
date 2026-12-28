@@ -2422,10 +2422,11 @@ impl Filesystem for MountedVirtualFS {
     }
 
     fn readdir(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
-        self.fs().readdir_each(fh.0, offset as usize, |name, attrs, next_offset| {
-            // The reply is full: the kernel asks for the rest with another request.
-            !reply.add(INodeNo(attrs.ino), next_offset as u64, file_type(&attrs.stat), name)
-        });
+        self.fs()
+            .readdir_each(fh.0, offset as usize, |name, attrs, next_offset| {
+                // The reply is full: the kernel asks for the rest with another request.
+                !reply.add(INodeNo(attrs.ino), next_offset as u64, file_type(&attrs.stat), name)
+            });
         reply.ok();
     }
 
