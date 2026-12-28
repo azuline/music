@@ -362,7 +362,7 @@ def test_config_preview_templates(music: Music) -> None:
 def test_fs_mount_unmount(config_path: Path, isolated_dir: Path) -> None:
 
     if sys.platform == "darwin" and not macfuse_available():
-        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
+        pytest.skip("macFUSE cannot mount a FUSE filesystem on this machine")
 
     mount_dir = isolated_dir / "mount"
     cmd = [*music_command(), "--config", str(config_path)]
@@ -389,7 +389,7 @@ def test_fs_mount_unmount(config_path: Path, isolated_dir: Path) -> None:
 def test_fs_mount_operations(music: Music, config_path: Path, isolated_dir: Path) -> None:
 
     if sys.platform == "darwin" and not macfuse_available():
-        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
+        pytest.skip("macFUSE cannot mount a FUSE filesystem on this machine")
 
     mount_dir = isolated_dir / "mount"
     source_dir = isolated_dir / "source"
@@ -470,7 +470,7 @@ vfs.pinned_prefix = "+ "
 def test_fs_reload(config_path: Path, isolated_dir: Path) -> None:
 
     if sys.platform == "darwin" and not macfuse_available():
-        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
+        pytest.skip("macFUSE cannot mount a FUSE filesystem on this machine")
 
     mount_dir = isolated_dir / "mount"
     cmd = [*music_command(), "--config", str(config_path)]
@@ -914,9 +914,14 @@ def test_cache_watch_unwatch(music: Music, isolated_dir: Path) -> None:
         assert "DaemonAlreadyRunningError" in res.stdout
         # The watchdog picks up a new release.
         shutil.copytree(TESTDATA / "Tagger", isolated_dir / "source" / "Tagger")
+        # The foreground process returns before the daemon is listening, and the daemon hears of no
+        # change from before that, so keep changing the release until the daemon notices.
+        nudge = isolated_dir / "source" / "Tagger" / "nudge.file"
         for _ in retry_for_sec(10):
             if len(_json(music("releases", "print-all"))) == 4:
                 break
+            nudge.unlink(missing_ok=True)
+            nudge.touch()
         else:
             raise AssertionError("timed out waiting for the watchdog to update the cache")
     finally:

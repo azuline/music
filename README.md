@@ -58,6 +58,11 @@ The flake has the following packages:
 
 The virtual filesystem needs FUSE: `fusermount3` on Linux, or [macFUSE](https://macfuse.github.io/) on macOS.
 
+On macOS, enable the file system extension of macFUSE in System Settings > General > Login Items &
+Extensions > File System Extensions. Before macOS 27, macFUSE does not tell a filesystem which user
+makes a request, so the virtual filesystem is mounted for all users of the machine and not only for
+its owner.
+
 # Quickstart
 
 Let's get it up and running!

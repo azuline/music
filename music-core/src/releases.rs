@@ -97,7 +97,13 @@ type Result<T> = std::result::Result<T, ReleasesError>;
 
 /// Move a file or directory to the trash.
 pub(crate) fn send2trash(path: &Path) -> std::io::Result<()> {
-    trash::delete(path).map_err(std::io::Error::other)
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::default();
+    // The default of macOS asks Finder to trash the file, which needs the permission to automate
+    // Finder and leaves a .DS_Store in the directory of the file.
+    #[cfg(target_os = "macos")]
+    trash::macos::TrashContextExtMacos::set_delete_method(&mut context, trash::macos::DeleteMethod::NsFileManager);
+    context.delete(path).map_err(std::io::Error::other)
 }
 
 fn require_release(c: &Config, release_id: &str) -> Result<Release> {

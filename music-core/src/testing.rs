@@ -26,6 +26,9 @@ impl TestLibrary {
         let dir = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("cache")).unwrap();
+        // The cache stores paths without their symlinks, and the temporary directory of macOS is
+        // behind one (/tmp is /private/tmp), so the tests compare against the resolved directory.
+        let dir = fs::canonicalize(&dir).unwrap();
         let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata");
         for release in ["Test Release 1", "Test Release 2", "Test Release 3"] {
             let destination = dir.join("source").join(release);

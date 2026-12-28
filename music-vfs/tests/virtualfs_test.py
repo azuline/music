@@ -685,7 +685,12 @@ def test_virtual_filesystem_playlist_cover_art_actions(
         # Because of ghost writes, getattr succeeds on any just-written name, so read the covers
         # from readdir instead of checking exists().
         covers = [f.name for f in playlist_dir.iterdir() if f.stem == "cover"]
-        return covers == [name] and (playlist_dir / name).read_bytes() == contents
+        if covers != [name]:
+            return False
+        # macFUSE reads a file up to the size that it last knew of, and learns the size of a file
+        # that changed underneath it when the file is looked up, but not when the file is opened.
+        (playlist_dir / name).stat()
+        return (playlist_dir / name).read_bytes() == contents
 
     with start_virtual_fs(config):
         assert (playlist_dir / "cover.jpg").is_file()

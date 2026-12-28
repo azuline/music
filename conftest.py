@@ -1,7 +1,7 @@
 import contextlib
 import dataclasses
 import fcntl
-import glob
+import functools
 import hashlib
 import json
 import logging
@@ -165,19 +165,47 @@ def run_music(
     return res
 
 
+@functools.cache
 def macfuse_available() -> bool:
-    # macFUSE exposes /dev/macfuse* (older osxfuse: /dev/osxfuse*) devices once its kernel extension
-    # is loaded. Loading a kext on Apple Silicon requires interactive approval and a reboot, which
-    # is impossible on hosted CI runners, so the mount can never succeed there.
-    return bool(glob.glob("/dev/macfuse*") or glob.glob("/dev/osxfuse*"))
+    """
+    Whether this machine can mount a FUSE filesystem, which we learn from mounting one. macFUSE
+    needs an approval in the System Settings that the hosted CI runners cannot give, and it shows no
+    device to look for when it mounts through FSKit.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        for name in ["source", "cache", "mount"]:
+            (root / name).mkdir()
+        config_path = root / "config.toml"
+        config_path.write_text(
+            f"music_source_dir = {json.dumps(str(root / 'source'))}\n"
+            f"cache_dir = {json.dumps(str(root / 'cache'))}\n"
+            f"[vfs]\nmount_dir = {json.dumps(str(root / 'mount'))}\n"
+        )
+        command = [*music_command(), "--config", str(config_path), "fs"]
+        p = subprocess.Popen([*command, "mount", "--foreground"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in retry_for_sec(10):
+                if p.poll() is not None:
+                    return False
+                if list((root / "mount").iterdir()):
+                    return True
+            return False
+        finally:
+            subprocess.run([*command, "unmount"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.terminate()
+            p.wait()
 
 
 @contextlib.contextmanager
 def start_virtual_fs(c: Config) -> Iterator[None]:
     """Mount the virtual filesystem of a library in another process."""
     if sys.platform == "darwin" and not macfuse_available():
-        pytest.skip("macFUSE kernel extension is not loaded; cannot mount a FUSE filesystem")
-    p = multiprocessing.Process(target=mount_virtualfs, args=[c, True])
+        pytest.skip("macFUSE cannot mount a FUSE filesystem on this machine")
+    # macFUSE mounts through the system frameworks of macOS, which crash in a forked process once
+    # the test process has used them.
+    context = multiprocessing.get_context("spawn") if sys.platform == "darwin" else multiprocessing.get_context("fork")
+    p = context.Process(target=mount_virtualfs, args=[c, True])
     try:
         p.start()
         # Takes >2 seconds to mount with MacFUSE, ~100ms on Linux.

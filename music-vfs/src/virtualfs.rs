@@ -757,6 +757,9 @@ impl Stat {
     pub fn file() -> Stat {
         Stat {
             is_dir: false,
+            // A file that we make up has nothing to read. macFUSE fails the read of a file that is
+            // shorter than its size.
+            size: 0,
             ..Stat::dir()
         }
     }
@@ -964,7 +967,7 @@ impl MusicLogicalCore {
             return Ok(Stat::file().of(cover));
         }
         if *file == format!(".rose.{}.toml", release.id) {
-            return Ok(Stat::file());
+            return Ok(Stat::file().of(&release.source_path.join(file)));
         }
         let track_id = self.get_track_id(p)?;
         if !track_within_release(&self.config, &track_id, &release.id)? {
@@ -1258,7 +1261,9 @@ impl MusicLogicalCore {
             if let Some(cover) = &release.cover_image_path {
                 entries.push((cover_name(cover), Stat::file().of(cover)));
             }
-            entries.push((format!(".rose.{}.toml", release.id), Stat::file()));
+            let datafile = format!(".rose.{}.toml", release.id);
+            let stat = Stat::file().of(&release.source_path.join(&datafile));
+            entries.push((datafile, stat));
             return Ok(entries);
         }
 
@@ -1773,6 +1778,8 @@ pub struct VirtualFS {
     readdir_cache: HashMap<u64, Vec<(u64, String, EntryAttributes)>>,
     // Directory handles that were opened under a configuration that has since been reloaded.
     outdated_dirhandles: HashSet<u64>,
+    // The inode of each open directory, and whether the directory has been read from.
+    dirhandles: HashMap<u64, (u64, bool)>,
     // Ghost Files: We pretend some files exist in the filesystem, despite them not actually
     // existing. We do this in order to be compatible with the expectations that tools have for
     // filesystems.
@@ -1806,6 +1813,7 @@ impl VirtualFS {
             lookup_cache: TTLCache::new(Duration::from_secs(1)),
             readdir_cache: HashMap::new(),
             outdated_dirhandles: HashSet::new(),
+            dirhandles: HashMap::new(),
             ghost_existing_files: TTLCache::new(Duration::from_secs(5)),
             in_progress_collage_additions: TTLCache::new(Duration::from_secs(5)),
         }
@@ -1902,6 +1910,15 @@ impl VirtualFS {
 
     pub fn opendir(&mut self, inode: u64) -> Result<u64> {
         debug!("FUSE: Received opendir for {inode}");
+        let entries = self.list_directory(inode)?;
+        let fh = self.music.fhandler.next_handle();
+        debug!("FUSE: Stored {} nodes into the readdir cache for {fh}", entries.len());
+        self.readdir_cache.insert(fh, entries);
+        self.dirhandles.insert(fh, (inode, false));
+        Ok(fh)
+    }
+
+    fn list_directory(&mut self, inode: u64) -> Result<Vec<(u64, String, EntryAttributes)>> {
         let spath = self.inodes.get_path(inode, None)?;
         let listing = if self.in_progress_collage_additions.contains(&spath) {
             // If this directory is a ghost directory path; pretend here!
@@ -1916,15 +1933,13 @@ impl VirtualFS {
             let ino = self.inodes.calc_inode(&join_path(&spath, &name));
             entries.push((inode, name, EntryAttributes { ino, stat }));
         }
-        let fh = self.music.fhandler.next_handle();
-        debug!("FUSE: Stored {} nodes into the readdir cache for {fh}", entries.len());
-        self.readdir_cache.insert(fh, entries);
-        Ok(fh)
+        Ok(entries)
     }
 
     pub fn releasedir(&mut self, fh: u64) {
         self.outdated_dirhandles.remove(&fh);
         self.readdir_cache.remove(&fh);
+        self.dirhandles.remove(&fh);
     }
 
     /// The entries of an open directory from an offset on: their names, attributes, and the offset
@@ -1947,6 +1962,20 @@ impl VirtualFS {
         mut emit: impl FnMut(&str, &EntryAttributes, usize) -> bool,
     ) {
         debug!("FUSE: Received readdir for {fh} {offset}");
+        // A directory that is read from its start again is listed again, as rewinddir(3) has it.
+        // macFUSE keeps a directory open between the listings of the programs that read it.
+        if let Some((inode, read)) = self.dirhandles.get(&fh).copied() {
+            if offset == 0 && read {
+                let entries = self.list_directory(inode).unwrap_or_default();
+                debug!(
+                    "FUSE: Stored {} nodes into the readdir cache for {fh} again",
+                    entries.len()
+                );
+                self.readdir_cache.insert(fh, entries);
+                self.outdated_dirhandles.remove(&fh);
+            }
+            self.dirhandles.insert(fh, (inode, true));
+        }
         let Some(entries) = self.readdir_cache.get(&fh) else {
             return;
         };
@@ -1966,6 +1995,14 @@ impl VirtualFS {
         debug!("FUSE: Received open for {inode} {flags}");
         let spath = self.inodes.get_path(inode, None)?;
         let vpath = self.music.parse(&spath)?;
+
+        // macFUSE creates a file, closes it, and opens it again to write to it. The first open
+        // left a ghost file behind, so a write to a ghost file is the rest of its creation.
+        let flags = if cfg!(target_os = "macos") && is_write(flags) && self.ghost_existing_files.contains(&spath) {
+            flags | libc::O_CREAT
+        } else {
+            flags
+        };
 
         // We black hole all files written to an in-progress collage addition, EXCEPT for the Music
         // datafile, which we pass through to MusicLogicalCore.
@@ -2549,7 +2586,16 @@ pub fn mount_virtualfs(c: Config, reload_config: Option<ReloadConfig>) -> std::r
 
     let c = Arc::new(c);
     let fs = Arc::new(Mutex::new(VirtualFS::new(c.clone())));
-    let mut session = Session::new(MountedVirtualFS::new(fs.clone()), &c.vfs.mount_dir, &options)?;
+    let mut session = match Session::new(MountedVirtualFS::new(fs.clone()), &c.vfs.mount_dir, &options) {
+        // Before macOS 27, macFUSE does not say which user makes a request, and a mount for the
+        // owner only is refused. The mount keeps no other user out there either way.
+        Err(e) if cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::Unsupported => {
+            warn!("Mounting the virtual filesystem for all users, as this macOS cannot mount it for its owner: {e}");
+            options.acl = fuser::SessionACL::All;
+            Session::new(MountedVirtualFS::new(fs.clone()), &c.vfs.mount_dir, &options)?
+        }
+        session => session?,
+    };
     let mut unmounter = session.unmount_callable();
     let notifier = session.notifier();
 
