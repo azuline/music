@@ -67,27 +67,9 @@ combine-as-imports = true
 strict = true
 strict_optional = true
 explicit_package_bases = true
-exclude = [
-    "setup.py"
-]
 
 [[tool.mypy.overrides]]
-module = "fuse"
-ignore_missing_imports = true
-[[tool.mypy.overrides]]
-module = "llfuse"
-ignore_missing_imports = true
-[[tool.mypy.overrides]]
-module = "send2trash"
-ignore_missing_imports = true
-[[tool.mypy.overrides]]
 module = "appdirs.*"
-ignore_missing_imports = true
-[[tool.mypy.overrides]]
-module = "watchdog.*"
-ignore_missing_imports = true
-[[tool.mypy.overrides]]
-module = "setuptools"
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -291,6 +291,11 @@ def _report_parser() -> dict[str, Any]:
     }
 
 
+def _each(fn: Callable[[str], object], args: list[str]) -> list[object]:
+    """Run an operation once per argument."""
+    return [fn(a) for a in args]
+
+
 def _release_id(c: Config, dirname: str) -> str:
     """The ID of the release in a directory of the source directory, as the scenario found it."""
     renamed = c.cache_dir / "renamed.json"
@@ -644,10 +649,10 @@ STEPS: list[Step] = [
     ("create collage again", lambda c: create_collage(c, "Mixed")),
     (
         "add to collage",
-        lambda c: [
-            add_release_to_collage(c, "Mixed", _release_id(c, name))
-            for name in ["Test Release 1", "Rélease", "Dated", "Nested", "Test Release 1"]
-        ],
+        lambda c: _each(
+            lambda name: add_release_to_collage(c, "Mixed", _release_id(c, name)),
+            ["Test Release 1", "Rélease", "Dated", "Nested", "Test Release 1"],
+        ),
     ),
     ("add a missing release to collage", lambda c: add_release_to_collage(c, "Mixed", "nope")),
     ("add to a missing collage", lambda c: add_release_to_collage(c, "Nope", _release_id(c, "Dated"))),
@@ -662,12 +667,15 @@ STEPS: list[Step] = [
     ("create playlist again", lambda c: create_playlist(c, "Mixed")),
     (
         "add to playlist",
-        lambda c: [
-            add_track_to_playlist(c, "Mixed", t.id)
-            for t in sorted(list_tracks(c), key=lambda t: t.id)
-            if t.release.source_path.name
-            in [_dirname(c, "Nested"), _dirname(c, "Dated"), _dirname(c, "Test Release 3")]
-        ],
+        lambda c: _each(
+            lambda track_id: add_track_to_playlist(c, "Mixed", track_id),
+            [
+                t.id
+                for t in sorted(list_tracks(c), key=lambda t: t.id)
+                if t.release.source_path.name
+                in [_dirname(c, "Nested"), _dirname(c, "Dated"), _dirname(c, "Test Release 3")]
+            ],
+        ),
     ),
     ("add a missing track to playlist", lambda c: add_track_to_playlist(c, "Mixed", "nope")),
     ("add to a missing playlist", lambda c: add_track_to_playlist(c, "Nope", _track_id(c, "Dated", 0))),
@@ -796,7 +804,7 @@ def scenario(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> dict[s
 
 
 @pytest.fixture(scope="session")
-def reference(tmp_path_factory: pytest.TempPathFactory, worker_id: str, scenario: dict[str, Any]) -> dict[str, Any]:
+def reference(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> dict[str, Any]:
     """What the Python implementation reported."""
     workdir, _ = shared_report(tmp_path_factory, worker_id, "mutations-reference", _make_scenario)
     report = read_reference("mutations", workdir / "home")

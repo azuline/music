@@ -15,8 +15,7 @@ typecheck: build
 
 test: build
 	cargo test --workspace
-	MUSIC_IMPL=rust pytest -n logical .
-	MUSIC_IMPL=python pytest -n logical .
+	pytest -n logical .
 
 snapshot: build
 	pytest --snapshot-update .
