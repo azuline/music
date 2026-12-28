@@ -8,23 +8,16 @@ module and the rules module.
 from __future__ import annotations
 
 import dataclasses
-import io
-import logging
 import re
-import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Literal
 
-import click
-
-from music.common import MusicError, MusicExpectedError, normalize_unicode, ported, uniq
-
-logger = logging.getLogger(__name__)
-
-
-@ported
-class InvalidRuleError(MusicExpectedError):
-    pass
+from music import _rust
+from music._rust import (
+    InvalidRuleError as InvalidRuleError,
+    list_matchers as list_matchers,
+)
+from music.common import uniq
 
 
 class RuleSyntaxError(InvalidRuleError):
@@ -40,10 +33,10 @@ class RuleSyntaxError(InvalidRuleError):
 
     @property
     def str_click(self) -> str:
-        """The same error message as `str(self)`, but with click styling for CLI display."""
+        """The same error message as `str(self)`, but styled for display in a terminal."""
         return self._format(
-            caret=click.style("^", fg="red"),
-            feedback=click.style(self.feedback, bold=True),
+            caret="\x1b[31m^\x1b[0m",
+            feedback=f"\x1b[1m{self.feedback}\x1b[0m",
         )
 
     def _format(self, *, caret: str, feedback: str) -> str:
@@ -365,21 +358,7 @@ class Pattern:
         self.case_insensitive = case_insensitive
 
     def __str__(self) -> str:
-        r = escape(self.needle)
-
-        if self.strict_start:
-            r = "^" + r
-        elif self.needle.startswith("^"):
-            r = "\\" + r
-
-        if self.strict_end:
-            r += "$"
-        elif self.needle.endswith("$"):
-            r = r[:-1] + r"\$"
-
-        if self.case_insensitive:
-            r += ":i"
-        return r
+        return _rust.pattern_str(self)
 
 
 @dataclasses.dataclass(slots=True)
@@ -398,13 +377,7 @@ class Matcher:
         self.pattern = pattern
 
     def __str__(self) -> str:
-        r = stringify_tags(self.tags)
-        r += ":"
-        r += str(self.pattern)
-        # Quote the matcher if it would otherwise not parse back as a single matcher.
-        if any(c.isspace() or c in MATCHER_PARENTHESES or c in MATCHER_QUOTES for c in r):
-            r = '"' + r.replace('"', '""') + '"'
-        return r
+        return _rust.matcher_expression_str(self)
 
     @classmethod
     def parse(cls, raw: str, *, rule_name: str = "matcher") -> MatcherExpression:
@@ -412,10 +385,7 @@ class Matcher:
         Parse a matcher expression: one or more `tags:pattern` matchers, combined with the `and`,
         `or`, and `not` operators and grouped with parentheses. See `_MatcherExpressionParser`.
         """
-        raw = normalize_unicode(raw)
-        matcher = _MatcherExpressionParser(raw, rule_name).parse()
-        logger.debug(f"Parsed rule matcher {raw=} as {matcher=}")
-        return matcher
+        return _rust.matcher_parse(cls, raw, rule_name=rule_name)
 
 
 @dataclasses.dataclass(slots=True)
@@ -425,7 +395,7 @@ class MatcherAnd:
     operands: list[MatcherExpression]
 
     def __str__(self) -> str:
-        return " and ".join(f"({x})" if isinstance(x, MatcherAnd | MatcherOr) else str(x) for x in self.operands)
+        return _rust.matcher_expression_str(self)
 
 
 @dataclasses.dataclass(slots=True)
@@ -435,7 +405,7 @@ class MatcherOr:
     operands: list[MatcherExpression]
 
     def __str__(self) -> str:
-        return " or ".join(f"({x})" if isinstance(x, MatcherOr) else str(x) for x in self.operands)
+        return _rust.matcher_expression_str(self)
 
 
 @dataclasses.dataclass(slots=True)
@@ -445,283 +415,11 @@ class MatcherNot:
     operand: MatcherExpression
 
     def __str__(self) -> str:
-        return f"not ({self.operand})" if isinstance(self.operand, MatcherAnd | MatcherOr) else f"not {self.operand}"
+        return _rust.matcher_expression_str(self)
 
 
 # A boolean expression of matchers. A lone `Matcher` is the simplest expression.
 MatcherExpression = Matcher | MatcherAnd | MatcherOr | MatcherNot
-
-
-def evaluate_matcher(matcher: MatcherExpression, test: Callable[[Matcher], bool]) -> bool:
-    """Evaluate a matcher expression, calling `test` to decide whether each `Matcher` in it matches."""
-    if isinstance(matcher, Matcher):
-        return test(matcher)
-    if isinstance(matcher, MatcherAnd):
-        return all(evaluate_matcher(x, test) for x in matcher.operands)
-    if isinstance(matcher, MatcherOr):
-        return any(evaluate_matcher(x, test) for x in matcher.operands)
-    return not evaluate_matcher(matcher.operand, test)
-
-
-def list_matchers(matcher: MatcherExpression, *, include_negated: bool = True) -> list[Matcher]:
-    """
-    List the `Matcher`s of a matcher expression. Unset `include_negated` to leave out the matchers
-    that select what they do _not_ match: the ones under an odd number of `not`s.
-    """
-    if isinstance(matcher, Matcher):
-        return [matcher]
-    if isinstance(matcher, MatcherNot):
-        if include_negated:
-            return list_matchers(matcher.operand)
-        # Only the matchers that are negated a second time inside the operand are not negated.
-        positive = list_matchers(matcher.operand, include_negated=False)
-        return [x for x in list_matchers(matcher.operand) if not any(x is p for p in positive)]
-    return [m for x in matcher.operands for m in list_matchers(x, include_negated=include_negated)]
-
-
-@dataclasses.dataclass(slots=True)
-class _MatcherToken:
-    kind: Literal["matcher", "and", "or", "not", "(", ")"]
-    # The text of the token, with the quotes removed.
-    text: str
-    # The index in the input that the token starts at.
-    start: int
-    # The index in the input of each character of `text`, followed by the index that the token ends
-    # at. Quotes shift the text, so syntax errors look up where to point the caret in here.
-    positions: list[int]
-
-
-MATCHER_OPERATORS: list[Literal["and", "or", "not"]] = ["and", "or", "not"]
-MATCHER_QUOTES = ['"', "'"]
-MATCHER_PARENTHESES: list[Literal["(", ")"]] = ["(", ")"]
-
-
-class _MatcherExpressionParser:
-    """
-    A recursive descent parser for matcher expressions. The grammar, from loosest to tightest
-    binding, is:
-
-        or     := and ("or" and)*
-        and    := not ("and" not)*
-        not    := "not" not | primary
-        primary := "(" or ")" | matcher
-
-    The input is split into tokens on whitespace and parentheses, like a Unix shell splits words.
-    Quotes may open and close anywhere inside a token, and the whitespace, parentheses, and operators
-    inside of quotes are literal. So `"genre:Dream Pop"`, `genre:"Dream Pop"`, and `genre:Dream" Pop"`
-    are the same matcher. Inside of quotes, a doubled quote is a literal quote, as with `::` and `//`.
-    """
-
-    def __init__(self, raw: str, rule_name: str) -> None:
-        self.raw = raw
-        self.rule_name = rule_name
-        self.tokens = self._tokenize()
-        self.cursor = 0
-
-    def _error(self, index: int, feedback: str) -> RuleSyntaxError:
-        # A matcher can span multiple lines, but the caret can only point into a single line. So
-        # display the line that the error is on. An error at the end of the input is displayed at
-        # the end of its last line with text.
-        index = min(index, len(self.raw.rstrip()))
-        line_start = self.raw.rfind("\n", 0, index) + 1
-        line_end = self.raw.find("\n", index)
-        line = self.raw[line_start : line_end if line_end != -1 else len(self.raw)].rstrip("\r")
-        return RuleSyntaxError(rule_name=self.rule_name, rule=line, index=index - line_start, feedback=feedback)
-
-    def _tokenize(self) -> list[_MatcherToken]:
-        raw = self.raw
-        tokens: list[_MatcherToken] = []
-        idx = 0
-        while idx < len(raw):
-            if raw[idx].isspace():
-                idx += 1
-                continue
-            for paren in MATCHER_PARENTHESES:
-                if raw[idx] == paren:
-                    tokens.append(_MatcherToken(paren, paren, idx, [idx, idx + 1]))
-            if raw[idx] in MATCHER_PARENTHESES:
-                idx += 1
-                continue
-
-            start = idx
-            text = io.StringIO()
-            positions: list[int] = []
-            quoted = False
-            while idx < len(raw) and not raw[idx].isspace() and raw[idx] not in MATCHER_PARENTHESES:
-                if raw[idx] not in MATCHER_QUOTES:
-                    text.write(raw[idx])
-                    positions.append(idx)
-                    idx += 1
-                    continue
-                # Read until the closing quote.
-                quoted = True
-                quote = raw[idx]
-                quote_idx = idx
-                idx += 1
-                while True:
-                    if idx >= len(raw):
-                        raise self._error(
-                            quote_idx,
-                            f"Unterminated quote: no closing {quote} found. To match a literal {quote}, double it inside of a quoted section, like {quote}tracktitle:a{quote}{quote}b{quote}.",
-                        )
-                    if raw[idx] != quote:
-                        text.write(raw[idx])
-                        positions.append(idx)
-                        idx += 1
-                    elif raw[idx + 1 : idx + 2] == quote:
-                        text.write(quote)
-                        positions.append(idx)
-                        idx += 2
-                    else:
-                        idx += 1
-                        break
-            positions.append(idx)
-
-            word = text.getvalue()
-            kind: Literal["matcher", "and", "or", "not"] = "matcher"
-            # A quoted operator is not an operator.
-            for op in MATCHER_OPERATORS:
-                if word == op and not quoted:
-                    kind = op
-            tokens.append(_MatcherToken(kind, word, start, positions))
-        return tokens
-
-    def _peek(self) -> _MatcherToken | None:
-        return self.tokens[self.cursor] if self.cursor < len(self.tokens) else None
-
-    def parse(self) -> MatcherExpression:
-        matcher = self._parse_or()
-        if token := self._peek():
-            # The only token that ends an expression without being consumed is a closing parenthesis.
-            raise self._error(token.start, "Unmatched closing parenthesis: no opening parenthesis found.")
-        # Whitespace used to be part of the pattern. Do not silently change a matcher like
-        # `tracktitle:^Intro ` into `tracktitle:^Intro` by dropping it. Whitespace after a closing
-        # quote is unambiguous, and trailing newlines are ignored so that a multiline rule can end
-        # with one.
-        end = len(self.raw.rstrip())
-        if (
-            end != len(self.raw.rstrip("\r\n"))
-            and self.tokens[-1].kind == "matcher"
-            and self.raw[end - 1] not in MATCHER_QUOTES
-        ):
-            raise self._error(
-                end,
-                "Trailing whitespace found. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.",
-            )
-        return matcher
-
-    def _parse_or(self) -> MatcherExpression:
-        operands = [self._parse_and()]
-        while (token := self._peek()) and token.kind == "or":
-            self.cursor += 1
-            operands.append(self._parse_and())
-        return operands[0] if len(operands) == 1 else MatcherOr(operands)
-
-    def _parse_and(self) -> MatcherExpression:
-        operands = [self._parse_not()]
-        while token := self._peek():
-            if token.kind == "and":
-                self.cursor += 1
-                operands.append(self._parse_not())
-                continue
-            if token.kind in ["or", ")"]:
-                break
-            raise self._error(
-                token.start,
-                "Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.",
-            )
-        return operands[0] if len(operands) == 1 else MatcherAnd(operands)
-
-    def _parse_not(self) -> MatcherExpression:
-        if (token := self._peek()) and token.kind == "not":
-            self.cursor += 1
-            return MatcherNot(self._parse_not())
-        return self._parse_primary()
-
-    def _parse_primary(self) -> MatcherExpression:
-        token = self._peek()
-        if not self.tokens:
-            # Let the matcher parser explain what a matcher starts with.
-            token = _MatcherToken("matcher", "", len(self.raw), [len(self.raw)])
-        elif not token:
-            raise self._error(len(self.raw), "Expected a matcher, found end of string.")
-        self.cursor += 1
-        if token.kind == "matcher":
-            return self._parse_matcher(token)
-        if token.kind == "(":
-            matcher = self._parse_or()
-            closing = self._peek()
-            if not closing or closing.kind != ")":
-                raise self._error(token.start, "Unclosed parenthesis: no closing parenthesis found.")
-            self.cursor += 1
-            return matcher
-        if token.kind == ")":
-            raise self._error(token.start, "Expected a matcher, found a closing parenthesis.")
-        raise self._error(
-            token.start,
-            f"Expected a matcher, found the `{token.kind}` operator. To match on this word, wrap the matcher in quotes.",
-        )
-
-    def _parse_matcher(self, token: _MatcherToken) -> Matcher:
-        """Parse a single `tags:pattern` matcher out of a token."""
-        raw = token.text
-        idx = 0
-
-        def error(index: int, feedback: str) -> RuleSyntaxError:
-            return self._error(token.positions[index], feedback)
-
-        # First, parse the tags.
-        tags: list[Tag] = []
-        found_colon = False
-        while True:
-            for t, resolved in ALL_TAGS.items():
-                if not raw[idx:].startswith(t):
-                    continue
-                try:
-                    if raw[idx:][len(t)] not in [":", ","]:
-                        continue
-                except IndexError:
-                    raise error(idx + len(t), "Expected to find ',' or ':', found end of string.") from None
-                tags.extend(resolved)
-                idx += len(t) + 1
-                found_colon = raw[idx - 1] == ":"
-                break
-            else:
-                feedback = f"Invalid tag: must be one of {{{', '.join(ALL_TAGS)}}}. The next character after a tag must be ':' or ','."
-                if len(self.tokens) > 1:
-                    feedback += " If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted."
-                raise error(idx, feedback)
-            if found_colon:
-                break
-
-        # Then parse the pattern.
-        pattern, fwd = take(raw[idx:], ":", consume_until=False)
-        idx += fwd
-
-        # If more input is remaining, it should be optional single-character flags.
-        case_insensitive = False
-        if idx < len(raw) and take(raw[idx:], ":") == ("", 1):
-            idx += 1
-            flags, fwd = take(raw[idx:], ":")
-            if not flags:
-                raise error(
-                    idx,
-                    "No flags specified: Please remove this section (by deleting the colon) or specify one of the supported flags: `i` (case insensitive).",
-                )
-            for i, flag in enumerate(flags):
-                if flag == "i":
-                    case_insensitive = True
-                    continue
-                raise error(
-                    idx + i,
-                    "Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).",
-                )
-            idx += fwd
-
-        if raw[idx:]:
-            raise error(idx, "Extra input found after end of matcher. Perhaps you meant to escape this colon?")
-
-        return Matcher(tags=tags, pattern=Pattern(needle=pattern, case_insensitive=case_insensitive))
 
 
 @dataclasses.dataclass(slots=True)
@@ -748,41 +446,7 @@ class Action:
         self.pattern = pattern
 
     def __str__(self) -> str:
-        r = ""
-        r += stringify_tags(self.tags)
-        if self.pattern:
-            r += ":" + str(self.pattern)
-        if r:
-            r += "/"
-
-        if isinstance(self.behavior, ReplaceAction):
-            r += "replace"
-        elif isinstance(self.behavior, SedAction):
-            r += "sed"
-        elif isinstance(self.behavior, SplitAction):
-            r += "split"
-        elif isinstance(self.behavior, AddAction):
-            r += "add"
-        elif isinstance(self.behavior, DeleteAction):
-            r += "delete"
-        elif isinstance(self.behavior, CopyAction):
-            r += "copy"
-
-        if isinstance(self.behavior, ReplaceAction):
-            r += ":" + self.behavior.replacement
-        elif isinstance(self.behavior, SedAction):
-            r += ":" + escape(str(self.behavior.src.pattern))
-            r += ":"
-            r += escape(self.behavior.dst)
-        elif isinstance(self.behavior, SplitAction):
-            r += ":" + self.behavior.delimiter
-        elif isinstance(self.behavior, CopyAction):
-            r += ":" + self.behavior.source
-            if self.behavior.sed is not None:
-                r += ":sed:" + escape(str(self.behavior.sed.src.pattern))
-                r += ":"
-                r += escape(self.behavior.sed.dst)
-        return r
+        return _rust.action_str(self)
 
     @classmethod
     def parse(
@@ -794,340 +458,7 @@ class Action:
         # several matchers must specify its own tags.
         matcher: MatcherExpression | None = None,
     ) -> Action:
-        raw = normalize_unicode(raw)
-        idx = 0
-        # Common arguments to feed into Syntax Error.
-        err = {"rule": raw, "rule_name": "action"}
-        if action_number:
-            err["rule_name"] += f" {action_number}"
-
-        # First, determine whether we have a matcher section or not. The matcher section is optional,
-        # but present if there is an unescaped `/`.
-        _, action_idx = take(raw, "/")
-        has_tags_pattern_section = action_idx != len(raw)
-
-        # Parse the (optional) tags+pattern section.
-        if not has_tags_pattern_section:
-            if not matcher:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Tags/pattern section not found. "
-                    "Must specify tags to modify, since there is no matcher to default to. "
-                    "Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where `:{pattern}` is optional)",
-                )
-            if not isinstance(matcher, Matcher):
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Tags/pattern section not found. "
-                    "Must specify tags to modify, since the matcher combines multiple matchers and has no single set of tags to default to. "
-                    "Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where `:{pattern}` is optional)",
-                )
-            tags: list[Tag] = [x for x in matcher.tags if x in MODIFIABLE_TAGS]
-            pattern = matcher.pattern
-        else:
-            # First, parse the tags. If the tag is matched, keep going, otherwise employ the list
-            # parsing logic.
-            if raw[idx:].startswith("matched:"):
-                if not matcher:
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback="Cannot use `matched` in this context: there is no matcher to default to.",
-                    )
-                if not isinstance(matcher, Matcher):
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback="Cannot use `matched` in this context: the matcher combines multiple matchers and has no single set of tags to default to.",
-                    )
-                idx += len("matched:")
-                tags = [x for x in matcher.tags if x in MODIFIABLE_TAGS]
-            else:
-                tags = []
-                found_end = False
-                while True:
-                    for t, resolved in ALL_TAGS.items():
-                        if not raw[idx:].startswith(t):
-                            continue
-                        if raw[idx:][len(t)] not in [":", ",", "/"]:
-                            continue
-                        for resolvedtag in resolved:
-                            if resolvedtag not in MODIFIABLE_TAGS:
-                                raise RuleSyntaxError(
-                                    **err,
-                                    index=idx,
-                                    feedback=f"Invalid tag: {t} is not modifiable.",
-                                )
-                            tags.append(resolvedtag)
-                        idx += len(t) + 1
-                        found_end = raw[idx - 1] == ":" or raw[idx - 1] == "/"
-                        break
-                    else:
-                        tags_to_print: list[str] = []
-                        for t, resolvedtags in ALL_TAGS.items():
-                            if all(r in MODIFIABLE_TAGS for r in resolvedtags):
-                                tags_to_print.append(t)
-                        feedback = f"Invalid tag: must be one of {{{', '.join(tags_to_print)}}}. The next character after a tag must be ':' or ','."
-                        if matcher:
-                            feedback = f"Invalid tag: must be one of matched, {{{', '.join(tags_to_print)}}}. (And if the value is matched, it must be alone.) The next character after a tag must be ':' or ','."
-                        raise RuleSyntaxError(**err, index=idx, feedback=feedback)
-                    if found_end:
-                        break
-
-            # And now parse the optional pattern. If the next character is a `/`, then we have an
-            # explicitly empty pattern, after which we reach the end of the tags+pattern section.
-            pattern = None
-            # It's possible for us to have both `tracktitle:/` (explicitly empty pattern) or
-            # `tracktitle/` (inherit pattern), which we handle in the following two cases:
-            if take(raw[idx - 1 :], "/") == ("", 1):
-                if isinstance(matcher, Matcher) and tags == matcher.tags:
-                    pattern = matcher.pattern
-            elif take(raw[idx:], "/") == ("", 1):
-                idx += 1
-            # And otherwise, parse the pattern!
-            else:
-                # Take the earliest of a colon or slash.
-                colon_pattern, colon_fwd = take(raw[idx:], ":")
-                slash_pattern, slash_fwd = take(raw[idx:], "/")
-                if colon_fwd < slash_fwd:
-                    needle = colon_pattern
-                    fwd = colon_fwd
-                    has_flags = True
-                else:
-                    needle = slash_pattern
-                    fwd = slash_fwd
-                    has_flags = False
-                idx += fwd
-
-                if needle:
-                    # If we don't see the second colon here, that means we are looking at
-                    # single-character flags. Only check this if pattern is not null though.
-                    case_insensitive = False
-                    if has_flags:
-                        flags, fwd = take(raw[idx:], "/")
-                        if not flags:
-                            raise RuleSyntaxError(
-                                **err,
-                                index=idx,
-                                feedback="No flags specified: Please remove this section (by deleting the colon) or specify one of the supported flags: `i` (case insensitive).",
-                            )
-                        for i, flag in enumerate(flags):
-                            if flag == "i":
-                                case_insensitive = True
-                                continue
-                            raise RuleSyntaxError(
-                                **err,
-                                index=idx + i,
-                                feedback="Unrecognized flag: Either you forgot a colon here (to end the matcher), or this is an invalid matcher flag. The only supported flag is `i` (case insensitive).",
-                            )
-                        idx += fwd
-
-                    pattern = Pattern(needle, case_insensitive=case_insensitive)
-
-        if isinstance(matcher, Matcher) and not tags:
-            raise RuleSyntaxError(
-                **err,
-                index=0,
-                feedback=f"No tags to modify: {', '.join(matcher.tags)} can only be matched on. Specify the tags to modify, like {{tags}}/{{kind}}:{{args}}.",
-            )
-
-        # Then let's start parsing the action!
-        valid_actions = [
-            "replace",
-            "sed",
-            "split",
-            "add",
-            "delete",
-            "copy",
-        ]
-        for va in valid_actions:
-            if raw[idx:].startswith(va + ":"):
-                action_kind = va
-                idx += len(va) + 1
-                break
-            if raw[idx:] == va:
-                action_kind = va
-                idx += len(va)
-                break
-        else:
-            feedback = f"Invalid action kind: must be one of {{{', '.join(valid_actions)}}}."
-            if idx == 0 and ":" in raw:
-                feedback += " If this is pointing at your pattern, you forgot to put a `/` between the matcher section and the action section."
-            raise RuleSyntaxError(**err, index=idx, feedback=feedback)
-
-        # Validate that the action type is supported for the given tags.
-        if action_kind == "split" or action_kind == "add":
-            single_valued_tags = [t for t in tags if t in SINGLE_VALUE_TAGS]
-            if single_valued_tags:
-                raise InvalidRuleError(
-                    f"Single valued tags {', '.join(single_valued_tags)} cannot be modified by multi-value action {action_kind}"
-                )
-
-        # And then parse each action kind separately.
-        behavior: ReplaceAction | SedAction | SplitAction | AddAction | DeleteAction | CopyAction
-        if action_kind == "replace":
-            replacement, fwd = take(raw[idx:], ":", consume_until=False)
-            idx += fwd
-            if replacement == "":
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Replacement not found: must specify a non-empty replacement. Use the delete action to remove a value.",
-                )
-            if raw[idx:]:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Found another section after the replacement, but the replacement must be the last section. Perhaps you meant to escape this colon?",
-                )
-            behavior = ReplaceAction(replacement=replacement)
-        elif action_kind == "sed":
-            src_str, fwd = take(raw[idx:], ":", consume_until=False)
-            if src_str == "":
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback=f"Empty sed pattern found: must specify a non-empty pattern. Example: {raw}:pattern:replacement",
-                )
-            try:
-                src = re.compile(src_str)
-            except re.error as e:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback=f"Failed to compile the sed pattern regex: invalid pattern: {e}",
-                ) from e
-            idx += fwd
-
-            if len(raw) == idx or raw[idx] != ":":
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback=f"Sed replacement not found: must specify a sed replacement section. Example: {raw}:replacement.",
-                )
-            idx += 1
-
-            dst, fwd = take(raw[idx:], ":", consume_until=False)
-            idx += fwd
-            if raw[idx:]:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Found another section after the sed replacement, but the sed replacement must be the last section. Perhaps you meant to escape this colon?",
-                )
-            behavior = SedAction(src=src, dst=dst)
-        elif action_kind == "split":
-            delimiter, fwd = take(raw[idx:], ":", consume_until=False)
-            idx += fwd
-            if delimiter == "":
-                feedback = "Delimiter not found: must specify a non-empty delimiter to split on."
-                raise RuleSyntaxError(**err, index=idx, feedback=feedback)
-            if raw[idx:]:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Found another section after the delimiter, but the delimiter must be the last section. Perhaps you meant to escape this colon?",
-                )
-            behavior = SplitAction(delimiter=delimiter)
-        elif action_kind == "add":
-            value, fwd = take(raw[idx:], ":", consume_until=False)
-            idx += fwd
-            if value == "":
-                feedback = "Value not found: must specify a non-empty value to add."
-                raise RuleSyntaxError(**err, index=idx, feedback=feedback)
-            if raw[idx:]:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Found another section after the value, but the value must be the last section. Perhaps you meant to escape this colon?",
-                )
-            behavior = AddAction(value=value)
-        elif action_kind == "delete":
-            if raw[idx:]:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Found another section after the action kind, but the delete action has no parameters. Please remove this section.",
-                )
-            behavior = DeleteAction()
-        elif action_kind == "copy":
-            source_str, fwd = take(raw[idx:], ":", consume_until=False)
-            idx += fwd
-            if source_str == "":
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback="Source tag not found: must specify a tag to copy from. Example: copy:tracktitle",
-                )
-            source = next((t for t in COPYABLE_TAGS if t == source_str), None)
-            if source is None:
-                raise RuleSyntaxError(
-                    **err,
-                    index=idx,
-                    feedback=f"Invalid source tag: must be one of {{{', '.join(COPYABLE_TAGS)}}}.",
-                )
-            # Parse the optional sed transform, which mirrors the sed action's grammar.
-            sed: SedAction | None = None
-            if idx < len(raw):
-                # There is more input; it must be a sed section. The character at idx is the colon
-                # that terminated the source tag.
-                idx += 1
-                if not raw[idx:].startswith("sed:"):
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback="Unsupported transform: the only transform supported after the source tag is `sed`. Example: copy:tracktitle:sed:pattern:replacement",
-                    )
-                idx += len("sed:")
-                sed_src_str, fwd = take(raw[idx:], ":", consume_until=False)
-                if sed_src_str == "":
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback=f"Empty sed pattern found: must specify a non-empty pattern. Example: {raw}:pattern:replacement",
-                    )
-                try:
-                    sed_src = re.compile(sed_src_str)
-                except re.error as e:
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback=f"Failed to compile the sed pattern regex: invalid pattern: {e}",
-                    ) from e
-                idx += fwd
-                if len(raw) == idx or raw[idx] != ":":
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback=f"Sed replacement not found: must specify a sed replacement section. Example: {raw}:replacement.",
-                    )
-                idx += 1
-                sed_dst, fwd = take(raw[idx:], ":", consume_until=False)
-                idx += fwd
-                if raw[idx:]:
-                    raise RuleSyntaxError(
-                        **err,
-                        index=idx,
-                        feedback="Found another section after the sed replacement, but the sed replacement must be the last section. Perhaps you meant to escape this colon?",
-                    )
-                sed = SedAction(src=sed_src, dst=sed_dst)
-            # Copying a multi-valued source into a single-valued destination would corrupt data, so
-            # reject it with a helpful error.
-            if source not in SINGLE_VALUE_TAGS:
-                single_valued_tags = [t for t in tags if t in SINGLE_VALUE_TAGS]
-                if single_valued_tags:
-                    raise InvalidRuleError(
-                        f"Cannot copy multi-valued source tag {source} into single-valued tag(s) {', '.join(single_valued_tags)}"
-                    )
-            behavior = CopyAction(source=source, sed=sed)
-        else:  # pragma: no cover
-            raise MusicError(f"Impossible: unknown action_kind {action_kind=}")
-
-        action = Action(behavior=behavior, tags=tags, pattern=pattern)
-        logger.debug(f"Parsed rule action {raw=} {matcher=} as {action=}")
-        return action
+        return _rust.action_parse(cls, raw, action_number, matcher)
 
 
 @dataclasses.dataclass
@@ -1137,11 +468,7 @@ class Rule:
     ignore: list[MatcherExpression]
 
     def __str__(self) -> str:
-        rval: list[str] = []
-        rval.append(f"matcher={shlex.quote(str(self.matcher))}")
-        for action in self.actions:
-            rval.append(f"action={shlex.quote(str(action))}")
-        return " ".join(rval)
+        return _rust.rule_str(self)
 
     @classmethod
     def parse(
@@ -1150,92 +477,4 @@ class Rule:
         actions: list[str],
         ignore: list[str] | None = None,
     ) -> Rule:
-        parsed_matcher = Matcher.parse(matcher)
-        return Rule(
-            matcher=parsed_matcher,
-            actions=[Action.parse(a, i + 1, parsed_matcher) for i, a in enumerate(actions)],
-            ignore=[Matcher.parse(v, rule_name="ignore") for v in (ignore or [])],
-        )
-
-
-def take(x: str, until: Literal[":", "/"], consume_until: bool = True) -> tuple[str, int]:
-    """
-    Reads until the next unescaped `until` or end of string is found. Returns the read string and
-    the number of characters consumed from the input. `until` is counted (in the returned int) as
-    consumed if `consume_until` is true, though it is never included in the returned string.
-
-    The returned string is unescaped; that is, `//` become `/` and `::` become `:`.
-    """
-    # Loop until we find an unescaped colon.
-    match = ""
-    fwd = 0
-    while True:
-        match_, fwd_ = _take_escaped(x[fwd:], until, consume_until)
-        match += match_.replace("::", ":").replace("//", "/")
-        fwd += fwd_
-
-        next_idx = fwd + (0 if consume_until else 1)
-        escaped_special_char = x[next_idx:].startswith(until)
-        if not escaped_special_char:
-            break
-        match += until
-        fwd = next_idx + 1
-
-    return match, fwd
-
-
-def _take_escaped(x: str, until: str, consume_until: bool = True) -> tuple[str, int]:
-    """DO NOT USE THIS FUNCTION DIRECTLY. USE take."""
-    r = io.StringIO()
-    escaped: Literal[":", "/", None] = None
-    seen_idx = 0
-    for i, c in enumerate(x):
-        if x[i : i + len(until)] == until:
-            if consume_until:
-                seen_idx += len(until)
-            break
-        # We have a potential escape here. Store the escaped character to verify it in the next
-        # iteration.
-        if (c == ":" or c == "/") and not escaped:
-            escaped = c  # type: ignore
-            seen_idx += 1
-            continue
-        # If this is true, then nothing was actually escaped. Write the first character and the
-        # second character to the output.
-        if escaped and c != escaped:
-            r.write(escaped)
-            escaped = None
-        r.write(c)
-        seen_idx += 1
-
-    result = r.getvalue()
-    r.close()
-    return result, seen_idx
-
-
-def escape(x: str) -> str:
-    """Escape the special characters in a string."""
-    return x.replace(":", "::").replace("/", "//")
-
-
-def stringify_tags(tags_input: list[Tag]) -> str:
-    """Basically a ",".join(tags), except we collapse aliases down to their shorthand form."""
-    # Yes, I know the computational complexity of this is high, but the size of `n` is so small that
-    # it's irrelevant.
-    tags: list[str] = [*tags_input]
-    if all(x in tags for x in ALL_TAGS["artist"]):
-        idx = tags.index(ALL_TAGS["artist"][0])
-        for x in ALL_TAGS["artist"]:
-            tags.remove(x)
-        tags.insert(idx, "artist")
-    if all(x in tags for x in ALL_TAGS["trackartist"]):
-        idx = tags.index(ALL_TAGS["trackartist"][0])
-        for x in ALL_TAGS["trackartist"]:
-            tags.remove(x)
-        tags.insert(idx, "trackartist")
-    if all(x in tags for x in ALL_TAGS["releaseartist"]):
-        idx = tags.index(ALL_TAGS["releaseartist"][0])
-        for x in ALL_TAGS["releaseartist"]:
-            tags.remove(x)
-        tags.insert(idx, "releaseartist")
-    return ",".join(tags)
+        return _rust.rule_parse(cls, matcher, actions, ignore)

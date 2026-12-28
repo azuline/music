@@ -134,7 +134,7 @@ differences:
   less common filters of Jinja, such as `truncate` and `wordcount`, do not exist.
 
 A template that uses one of these fails to render, and `music config preview-templates` reports it.
-If the Python implementation is selected with `MUSIC_IMPL=python`, templates are rendered by Jinja itself.
+The default templates only use what MiniJinja supports.
 
 After a template is evaluated, every run of whitespace characters (spaces, tabs, newlines, etc.) is
 replaced with a single space. This lets you freely use multiple lines and comments when defining

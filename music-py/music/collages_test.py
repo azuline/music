@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from music.cache import connect, update_cache
+from conftest import connect
+from music.cache import update_cache
 from music.collages import (
     CollageModifiedDuringEditError,
     add_release_to_collage,

@@ -3,7 +3,15 @@
 
 pub mod audiotags;
 pub mod cache;
+pub mod collages;
 pub mod common;
 pub mod config;
 pub mod genre_hierarchy;
+pub mod playlists;
+pub mod releases;
+pub mod rule_parser;
+pub mod rules;
 pub mod templates;
+#[cfg(test)]
+mod testing;
+pub mod tracks;

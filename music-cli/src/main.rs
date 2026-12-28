@@ -1,21 +1,73 @@
 //! The `music` command line interface.
-//!
-//! The implementation is still the Python package `music_cli` next to this crate. It is ported once
-//! `music-core` is complete; until then this binary is not installed and only reports its version.
 
+mod cli;
+mod completion;
+mod dump;
+mod templates;
+mod terminal;
+
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
-use music_core::common::VERSION;
+use log::{Level, LevelFilter, Log, Metadata, Record};
+
+use crate::cli::CliError;
+use crate::terminal::{Style, echo, echo_raw, style};
+
+/// Writes the logs to standard error, in the format of the Python CLI.
+struct StderrLogger;
+
+impl Log for StderrLogger {
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        let level = match record.level() {
+            Level::Error => "ERROR",
+            Level::Warn => "WARNING",
+            Level::Info => "INFO",
+            Level::Debug | Level::Trace => "DEBUG",
+        };
+        let time = chrono::Local::now().format("%H:%M:%S");
+        // There is nowhere to report a failure to log to.
+        let _ = writeln!(std::io::stderr().lock(), "[{time}] {level}: {}", record.args());
+    }
+
+    fn flush(&self) {}
+}
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        Some("--version") => {
-            println!("music {VERSION}");
-            ExitCode::SUCCESS
+    if let Ok(instruction) = std::env::var("_MUSIC_COMPLETE") {
+        return completion::run(&instruction);
+    }
+
+    if log::set_logger(&StderrLogger).is_ok() {
+        log::set_max_level(LevelFilter::Info);
+    }
+    match cli::run(std::env::args_os().collect()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Expected {
+            class,
+            message,
+            styled_message,
+        }) => {
+            echo_raw(&style(&format!("{class}: "), Style::RED));
+            echo(styled_message.as_deref().unwrap_or(&message));
+            ExitCode::FAILURE
         }
-        _ => {
-            eprintln!("The Rust CLI is not ported yet. Run the Python CLI instead: python -m music_cli");
-            ExitCode::from(2)
+        Err(CliError::Failure(message)) => {
+            let label = if std::io::stderr().is_terminal() {
+                Style::RED.paint("Error:")
+            } else {
+                "Error:".to_owned()
+            };
+            eprintln!("{label} {message}");
+            ExitCode::FAILURE
+        }
+        Err(CliError::Abort) => {
+            eprintln!("Aborted!");
+            ExitCode::FAILURE
         }
     }
 }
