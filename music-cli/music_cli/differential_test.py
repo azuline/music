@@ -546,6 +546,8 @@ COMPLETIONS = [
     "music rules run m a --ignore x --",
     "music rules run-stored --",
     "music 'releases' \"pri",
+    "music --config=conf",
+    "music collages edit x --apply=fi",
 ]
 
 

@@ -519,8 +519,8 @@ def test_confirmation_prompts(music: Music, isolated_dir: Path) -> None:
     rid = _release(music, "I Love Blackpink")["id"]
 
     # An answer that is neither yes nor no is asked for again.
-    res = music("releases", "run-rule", rid, "genre/add:Asked Twice", stdin="maybe\nyes\n")
-    assert "Error: invalid input" in res.stdout
+    res = music("releases", "run-rule", rid, "genre/add:Asked Twice", stdin="maybe\n1\nyes\n")
+    assert res.stdout.count("Error: invalid input") == 2
     assert "Asked Twice" in _release(music, "I Love Blackpink")["genres"]
     # An empty answer is a yes.
     music("releases", "run-rule", rid, "genre/add:Default", stdin="\n")
@@ -651,6 +651,11 @@ def test_edit_print_and_apply(music: Music, isolated_dir: Path) -> None:
     music("collages", "edit", "--apply", "-", "Rose Gold", stdin="\n".join(lines[::-1]))
     assert [r["id"] for r in _json(music("collages", "print", "Rose Gold"))["releases"]] == [carly["id"], rid]
     assert music("collages", "edit", "--print", "Rose Gold").stdout.splitlines() == lines[::-1]
+    # A file with the line endings of Windows applies.
+    editfile.write_bytes("\r\n".join(lines).encode() + b"\r\n")
+    music("collages", "edit", "--apply", str(editfile), "Rose Gold")
+    assert [r["id"] for r in _json(music("collages", "print", "Rose Gold"))["releases"]] == [rid, carly["id"]]
+    music("collages", "edit", "--apply", "-", "Rose Gold", stdin="\n".join(lines[::-1]))
     # A line that is not an entry of the collage is rejected.
     res = music("collages", "edit", "--apply", "-", "Rose Gold", stdin="lalala\n", exit_code=1)
     assert "DescriptionMismatchError" in res.stdout
