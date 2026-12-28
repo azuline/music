@@ -1251,39 +1251,52 @@ fn sed(action: &SedAction, value: &str) -> Result<String> {
 }
 
 /// `re.sub`: replace every match of the regex with the template, in which `\1` and `\g<name>` stand
-/// for the groups of the match.
+/// for the groups of the match. An invalid template is an error even if the regex has no match.
 fn python_sub(regex: &fancy_regex::Regex, template: &str, value: &str) -> std::result::Result<String, String> {
+    let template = parse_python_template(regex, template)?;
     let mut out = String::new();
     let mut last = 0;
     for captures in regex.captures_iter(value) {
         let captures = captures.map_err(|e| e.to_string())?;
         let whole = captures.get(0).expect("a match has a group 0");
         out.push_str(&value[last..whole.start()]);
-        expand_python_template(regex, template, &captures, &mut out)?;
+        for part in &template {
+            match part {
+                TemplatePart::Literal(text) => out.push_str(text),
+                // A group that did not participate in the match is the empty string.
+                TemplatePart::Group(index) => out.push_str(captures.get(*index).map_or("", |m| m.as_str())),
+            }
+        }
         last = whole.end();
     }
     out.push_str(&value[last..]);
     Ok(out)
 }
 
-fn expand_python_template(
-    regex: &fancy_regex::Regex,
-    template: &str,
-    captures: &fancy_regex::Captures<'_>,
-    out: &mut String,
-) -> std::result::Result<(), String> {
-    let push_group = |out: &mut String, index: usize| -> std::result::Result<(), String> {
-        if index >= captures.len() {
+enum TemplatePart {
+    Literal(String),
+    Group(usize),
+}
+
+/// Parse a replacement template of `re.sub` into its literal text and its group references.
+fn parse_python_template(regex: &fancy_regex::Regex, template: &str) -> std::result::Result<Vec<TemplatePart>, String> {
+    let mut parts = Vec::new();
+    let mut literal = String::new();
+    let push_group = |parts: &mut Vec<TemplatePart>, literal: &mut String, index: usize| {
+        if index >= regex.captures_len() {
             return Err(format!("invalid group reference {index}"));
         }
-        // A group that did not participate in the match is the empty string.
-        out.push_str(captures.get(index).map_or("", |m| m.as_str()));
+        if !literal.is_empty() {
+            parts.push(TemplatePart::Literal(std::mem::take(literal)));
+        }
+        parts.push(TemplatePart::Group(index));
         Ok(())
     };
+    let octal = |c: &char| c.to_digit(8);
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            literal.push(c);
             continue;
         }
         match chars.next() {
@@ -1300,37 +1313,58 @@ fn expand_python_template(
                         None => return Err("missing >, unterminated name".to_string()),
                     }
                 }
-                if let Ok(index) = name.parse::<usize>() {
-                    push_group(out, index)?;
-                } else {
-                    let index = regex
+                let index = match name.parse::<usize>() {
+                    Ok(index) => index,
+                    Err(_) => regex
                         .capture_names()
                         .position(|n| n == Some(name.as_str()))
-                        .ok_or_else(|| format!("unknown group name {name:?}"))?;
-                    push_group(out, index)?;
-                }
+                        .ok_or_else(|| format!("unknown group name {name:?}"))?,
+                };
+                push_group(&mut parts, &mut literal, index)?;
             }
-            Some(d) if d.is_ascii_digit() => {
-                // A group reference is one or two digits.
-                let mut index = d.to_digit(10).expect("the character is a digit") as usize;
-                if let Some(d2) = chars.peek().and_then(|c| c.to_digit(10)) {
-                    index = index * 10 + d2 as usize;
+            // `\0` starts an octal escape of up to three digits.
+            Some('0') => {
+                let mut code = 0;
+                for _ in 0..2 {
+                    let Some(d) = chars.peek().and_then(octal) else { break };
+                    code = code * 8 + d;
                     chars.next();
                 }
-                push_group(out, index)?;
+                literal.push(char::from_u32(code).expect("an octal escape is a character"));
             }
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('\\') => out.push('\\'),
+            Some(d1) if d1.is_ascii_digit() => {
+                // A group reference is one or two digits, unless the escape is three octal digits.
+                let mut index = d1.to_digit(10).expect("the character is a digit");
+                if let Some(d2) = chars.peek().copied().filter(char::is_ascii_digit) {
+                    chars.next();
+                    if let (Some(o1), Some(o2), Some(o3)) = (octal(&d1), octal(&d2), chars.peek().and_then(octal)) {
+                        chars.next();
+                        let code = o1 * 64 + o2 * 8 + o3;
+                        if code > 0o377 {
+                            return Err(format!("octal escape value \\{d1}{d2}{o3} outside of range 0-0o377"));
+                        }
+                        literal.push(char::from_u32(code).expect("an octal escape is a character"));
+                        continue;
+                    }
+                    index = index * 10 + d2.to_digit(10).expect("the character is a digit");
+                }
+                push_group(&mut parts, &mut literal, index as usize)?;
+            }
+            Some('n') => literal.push('\n'),
+            Some('t') => literal.push('\t'),
+            Some('r') => literal.push('\r'),
+            Some('\\') => literal.push('\\'),
             Some(c) if c.is_ascii_alphabetic() => return Err(format!("bad escape \\{c}")),
             Some(c) => {
-                out.push('\\');
-                out.push(c);
+                literal.push('\\');
+                literal.push(c);
             }
         }
     }
-    Ok(())
+    if !literal.is_empty() {
+        parts.push(TemplatePart::Literal(literal));
+    }
+    Ok(parts)
 }
 
 /// Execute an action on a single-value tag.
@@ -1855,6 +1889,8 @@ mod tests {
             (r"\bfoo\Z", "bar", "foo foo", "foo bar"),
             (r"(.)\1", r"\1", "aabbc", "abc"),
             ("a", r"\n\t\\", "a", "\n\t\\"),
+            // Octal escapes: a leading zero, or three octal digits.
+            ("(a)(b)(c)(d)", r"\040\4\0\101\08", "abcd", " d\0A\08"),
         ];
         for (pattern, template, value, expected) in cases {
             let regex = SedPattern::compile(pattern).unwrap().regex;
@@ -1872,8 +1908,10 @@ mod tests {
         for template in [r"\2", r"\g<2>", r"\g<nope>", r"\g<1", r"\g1", r"\q", "\\"] {
             assert!(python_sub(&regex, template, "a").is_err(), "{template}");
         }
-        // The template is only expanded for a match.
-        assert_eq!(python_sub(&regex, r"\2", "b").as_deref(), Ok("b"));
+        // As in Python, an invalid template is an error even if nothing matches.
+        for template in [r"\2", r"\18", r"\400"] {
+            assert!(python_sub(&regex, template, "b").is_err(), "{template}");
+        }
     }
 
     #[test]
