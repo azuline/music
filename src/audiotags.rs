@@ -2834,4 +2834,88 @@ mod tests {
             );
         }
     }
+
+    fn year_range(start: i32, end: i32) -> MusicDateOrRange {
+        MusicDateOrRange::Range(MusicDateRange {
+            start: MusicDate::from_year(start),
+            end: MusicDate::from_year(end),
+        })
+    }
+
+    fn raw_values(values: &[&str]) -> Option<Vec<String>> {
+        Some(values.iter().map(|v| (*v).to_owned()).collect())
+    }
+
+    #[test]
+    fn test_flush_compositiondate_range() {
+        for (filename, _, _, key) in DATE_TAG_KEYS {
+            let path = test_file("flush_compositiondate_range", filename);
+            AudioTags::from_file(&path).unwrap().flush(false, true).unwrap();
+
+            // A range written by another tagger is read as is, and does not make the file worth
+            // rewriting.
+            RawTags::open(&path).set(key, &["1804-1808"]).save();
+            let before = file_state(&path);
+            assert!(!needs_tag_flush(&path), "{filename}");
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.compositiondate, Some(year_range(1804, 1808)), "{filename}");
+            af.flush(false, true).unwrap();
+            assert!(file_state(&path) == before, "{filename}");
+            // The other dates are untouched.
+            assert_eq!(af.releasedate, Some(date(1990, 2, 5)), "{filename}");
+            assert_eq!(af.originaldate, Some(MusicDate::from_year(1990)), "{filename}");
+
+            // A range of full dates round trips through the file.
+            let full = MusicDateOrRange::Range(MusicDateRange {
+                start: date(1804, 3, 1),
+                end: date(1808, 12, 22),
+            });
+            af.compositiondate = Some(full.clone());
+            af.flush(false, true).unwrap();
+            assert_eq!(
+                RawTags::read(&path, key),
+                raw_values(&["1804-03-01/1808-12-22"]),
+                "{filename}"
+            );
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.compositiondate, Some(full), "{filename}");
+            assert!(!needs_tag_flush(&path), "{filename}");
+
+            // A range of years is written in the short format.
+            af.compositiondate = Some(year_range(1804, 1808));
+            af.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), raw_values(&["1804-1808"]), "{filename}");
+            assert_eq!(
+                AudioTags::from_file(&path).unwrap().compositiondate,
+                Some(year_range(1804, 1808)),
+                "{filename}"
+            );
+
+            // A range in another accepted format is read, and rewritten in the canonical format on
+            // flush.
+            RawTags::open(&path).set(key, &["1804 – 1808"]).save();
+            let mut state = read_audio_file_state(false, &path).unwrap();
+            assert_eq!(state.tags.compositiondate, Some(year_range(1804, 1808)), "{filename}");
+            assert!(state.needs_tag_flush, "{filename}");
+            state.tags.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), raw_values(&["1804-1808"]), "{filename}");
+            assert!(!needs_tag_flush(&path), "{filename}");
+
+            // A single date replaces the range, and clearing the date removes the tag.
+            let mut af = AudioTags::from_file(&path).unwrap();
+            let single = MusicDateOrRange::Date(MusicDate::from_year(1808));
+            af.compositiondate = Some(single.clone());
+            af.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), raw_values(&["1808"]), "{filename}");
+            assert_eq!(
+                AudioTags::from_file(&path).unwrap().compositiondate,
+                Some(single),
+                "{filename}"
+            );
+            af.compositiondate = None;
+            af.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), None, "{filename}");
+            assert_eq!(AudioTags::from_file(&path).unwrap().compositiondate, None, "{filename}");
+        }
+    }
 }
