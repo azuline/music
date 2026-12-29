@@ -131,8 +131,13 @@ pub fn delete_release(c: &Config, release_id: &str) -> Result<()> {
 }
 
 /// Rewrite the datafile of a release under the write lock, and then update the cache. `edit` modifies the
-/// datafile and returns the text to log.
-fn edit_release_datafile(c: &Config, release_id: &str, edit: impl FnOnce(&mut Table, &str) -> String) -> Result<()> {
+/// datafile and returns the text to log, or `None` if the datafile already holds what it sets: the
+/// datafile is then left as it is on disk.
+fn edit_release_datafile(
+    c: &Config,
+    release_id: &str,
+    edit: impl FnOnce(&mut Table, &str) -> Option<String>,
+) -> Result<()> {
     let release = require_release(c, release_id)?;
     let Some(f) = find_release_datafile(&release.source_path)? else {
         error!("Failed to find .rose.toml in {}", release.source_path.display());
@@ -142,9 +147,10 @@ fn edit_release_datafile(c: &Config, release_id: &str, edit: impl FnOnce(&mut Ta
     let mut data: Table = fs::read_to_string(&f)?
         .parse()
         .map_err(|e| CacheError::Decode(format!("Failed to read datafile {}: {e}", f.display())))?;
-    let logtext = edit(&mut data, &release_logtext(&release));
-    fs::write(&f, toml_dumps(&data))?;
-    info!("{logtext}");
+    if let Some(logtext) = edit(&mut data, &release_logtext(&release)) {
+        fs::write(&f, toml_dumps(&data))?;
+        info!("{logtext}");
+    }
     update_cache_for_releases(c, Some(&[release.source_path]), true, false)?;
     Ok(())
 }
@@ -153,12 +159,16 @@ fn python_bool(x: bool) -> &'static str {
     if x { "True" } else { "False" }
 }
 
+/// Set a flag of the datafile. Returns whether the datafile changed.
+fn set_flag(data: &mut Table, key: &str, value: bool) -> bool {
+    data.insert(key.to_string(), Value::Boolean(value)) != Some(Value::Boolean(value))
+}
+
 /// Set whether a release is flagged as new. Setting the value that the release already has leaves
 /// the release as it is.
 pub fn set_release_new(c: &Config, release_id: &str, new: bool) -> Result<()> {
     edit_release_datafile(c, release_id, |data, logtext| {
-        data.insert("new".to_string(), Value::Boolean(new));
-        format!("Set \"new\"-ness of release {logtext} to {}", python_bool(new))
+        set_flag(data, "new", new).then(|| format!("Set \"new\"-ness of release {logtext} to {}", python_bool(new)))
     })
 }
 
@@ -166,11 +176,12 @@ pub fn set_release_new(c: &Config, release_id: &str, new: bool) -> Result<()> {
 /// release as it is.
 pub fn set_release_favorite(c: &Config, release_id: &str, favorite: bool) -> Result<()> {
     edit_release_datafile(c, release_id, |data, logtext| {
-        data.insert("favorite".to_string(), Value::Boolean(favorite));
-        format!(
-            "Set \"favorite\"-ness of release {logtext} to {}",
-            python_bool(favorite)
-        )
+        set_flag(data, "favorite", favorite).then(|| {
+            format!(
+                "Set \"favorite\"-ness of release {logtext} to {}",
+                python_bool(favorite)
+            )
+        })
     })
 }
 
@@ -192,7 +203,7 @@ pub fn set_release_rating(c: &Config, release_id: &str, rating: Option<i64>) -> 
             }
         }
         let rating = rating.map_or("None".to_string(), |x| x.to_string());
-        format!("Set rating of release {logtext} to {rating}")
+        Some(format!("Set rating of release {logtext} to {rating}"))
     })
 }
 
@@ -1716,6 +1727,14 @@ mod tests {
         assert_eq!(flags("favorite"), (true, true));
         set_release_favorite(c, &id, false).unwrap();
         assert_eq!(flags("favorite"), (false, false));
+
+        // Setting the value that a flag has does not rewrite the datafile.
+        let path = find_release_datafile(&release_dir).unwrap().unwrap();
+        let annotated = format!("# Mine.\n{}", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &annotated).unwrap();
+        set_release_new(c, &id, true).unwrap();
+        set_release_favorite(c, &id, false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), annotated);
 
         // Neither flag touches the other.
         set_release_favorite(c, &id, true).unwrap();
