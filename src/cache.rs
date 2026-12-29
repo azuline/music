@@ -4676,4 +4676,291 @@ mod tests {
         update_cache(c, false, false).unwrap();
         assert_eq!(count(c, "releases_labels"), 0);
     }
+
+    /// Advance the modification time of a file, as an edit of it would.
+    fn touch(path: &Path) {
+        let file = File::options().write(true).open(path).unwrap();
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(mtime + std::time::Duration::from_secs(1)).unwrap();
+    }
+
+    /// The ID and the path of every cached release, sorted by ID.
+    fn release_rows(c: &Config) -> Vec<(String, PathBuf)> {
+        query(c, "SELECT id, source_path FROM releases ORDER BY id")
+            .into_iter()
+            .map(|row| (row[0].clone(), PathBuf::from(&row[1])))
+            .collect()
+    }
+
+    /// The ID and the path of every cached track, sorted by ID.
+    fn track_rows(c: &Config) -> Vec<(String, PathBuf)> {
+        query(c, "SELECT id, source_path FROM tracks ORDER BY id")
+            .into_iter()
+            .map(|row| (row[0].clone(), PathBuf::from(&row[1])))
+            .collect()
+    }
+
+    /// The paths of the cached tracks, sorted.
+    fn track_paths(c: &Config) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = track_rows(c).into_iter().map(|(_, path)| path).collect();
+        paths.sort();
+        paths
+    }
+
+    /// The names of the entries of a directory, sorted.
+    fn entry_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    const RELEASE_SUMMARY: &str = "SELECT source_path, title, releasetype, releasedate, new FROM releases";
+
+    fn release_summary(release_dir: &Path) -> Vec<Vec<String>> {
+        rows(&[&[
+            release_dir.to_str().unwrap(),
+            "I Love Blackpink",
+            "album",
+            "1990-02-05",
+            "1",
+        ]])
+    }
+
+    /// A cached release is read again when a track, the datafile, or the path of it changes.
+    #[test]
+    fn test_update_cache_releases_disk_updates() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_release(c, &release_dir);
+
+        // Change the cache instead of the tags of the track, and then touch the track so that it
+        // looks modified.
+        execute_batch(c, "UPDATE releases SET title = 'An Uncool Album'");
+        touch(&release_dir.join("01.m4a"));
+        update_release(c, &release_dir);
+        assert_eq!(query(c, RELEASE_SUMMARY), release_summary(&release_dir));
+
+        // A datafile that is newer than the cache knows.
+        let added_at = query(c, "SELECT added_at FROM releases");
+        execute_batch(
+            c,
+            "UPDATE releases SET datafile_mtime = '0', new = false, added_at = ''",
+        );
+        update_release(c, &release_dir);
+        assert_eq!(query(c, "SELECT new FROM releases"), rows(&[&["1"]]));
+        assert_eq!(query(c, "SELECT added_at FROM releases"), added_at);
+
+        // A renamed directory.
+        let moved_release_dir = library.source_dir().join("moved lol");
+        fs::rename(&release_dir, &moved_release_dir).unwrap();
+        update_release(c, &moved_release_dir);
+        assert_eq!(query(c, RELEASE_SUMMARY), release_summary(&moved_release_dir));
+    }
+
+    #[test]
+    fn test_update_cache_releases_datafile_values() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+
+        // A datafile of an older version, which is empty, is upgraded when it is read.
+        let datafile = release_dir.join(".rose.lalala.toml");
+        fs::write(&datafile, "").unwrap();
+        update_release(c, &release_dir);
+        let row = query(c, "SELECT id, new, added_at FROM releases").pop().unwrap();
+        assert_eq!(row[..2], ["lalala", "1"]);
+        assert!(!row[2].is_empty());
+        let data = fs::read_to_string(&datafile).unwrap();
+        assert!(data.contains("new = true"), "{data}");
+        assert!(data.contains(&format!("added_at = \"{}\"", row[2])), "{data}");
+
+        // Values that were written by hand, which TOML reads as other types than the ones that we
+        // write: a rating that is a boolean is a number, and a date that is not in quotes is a
+        // string.
+        fs::write(
+            &datafile,
+            "new = 0\nfavorite = 1\nrating = true\nadded_at = 2023-10-23T01:02:03-04:00\n",
+        )
+        .unwrap();
+        update_cache_for_releases(c, Some(std::slice::from_ref(&release_dir)), true, false).unwrap();
+        assert_eq!(
+            query(c, "SELECT new, favorite, rating, added_at FROM releases"),
+            rows(&[&["0", "1", "1", "2023-10-23 01:02:03-04:00"]])
+        );
+    }
+
+    /// A release can move to a path that the cache still has for another release.
+    #[test]
+    fn test_update_cache_releases_source_path_taken_over() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let [dir_a, dir_b, dir_c] = ["a", "b", "c"].map(|name| library.source_dir().join(name));
+        crate::testing::copy_dir(&testdata("Test Release 1"), &dir_a);
+        crate::testing::copy_dir(&testdata("Test Release 3"), &dir_b);
+        update_cache(c, false, false).unwrap();
+        let id_of = |dir: &Path| -> String {
+            let releases = release_rows(c);
+            releases.iter().find(|(_, path)| path == dir).unwrap().0.clone()
+        };
+        let (id_a, id_b) = (id_of(&dir_a), id_of(&dir_b));
+        // The ID and the filename of the tracks of a directory.
+        let tracks_of = |dir: &Path| -> Vec<(String, String)> {
+            track_rows(c)
+                .into_iter()
+                .filter(|(_, path)| path.parent() == Some(dir))
+                .map(|(id, path)| (id, path.file_name().unwrap().to_string_lossy().into_owned()))
+                .collect()
+        };
+        let (tracks_a, tracks_b) = (tracks_of(&dir_a), tracks_of(&dir_b));
+        assert_eq!((tracks_a.len(), tracks_b.len()), (2, 2));
+        let expected_tracks = |dirs: &[(&Path, &[(String, String)])]| -> Vec<(String, PathBuf)> {
+            let mut expected: Vec<(String, PathBuf)> = dirs
+                .iter()
+                .flat_map(|(dir, tracks)| tracks.iter().map(|(id, name)| (id.clone(), dir.join(name))))
+                .collect();
+            expected.sort();
+            expected
+        };
+        let expected_releases = |releases: &[(&String, &Path)]| -> Vec<(String, PathBuf)> {
+            let mut expected: Vec<(String, PathBuf)> = releases
+                .iter()
+                .map(|(id, dir)| ((*id).clone(), dir.to_path_buf()))
+                .collect();
+            expected.sort();
+            expected
+        };
+
+        // The first release moves away and the second release takes its path. Only the second
+        // release is updated, so the cache still has the first release at that path. The second
+        // release evicts it.
+        fs::rename(&dir_a, &dir_c).unwrap();
+        fs::rename(&dir_b, &dir_a).unwrap();
+        update_release(c, &dir_a);
+        assert_eq!(release_rows(c), expected_releases(&[(&id_b, &dir_a)]));
+        assert_eq!(track_rows(c), expected_tracks(&[(&dir_a, &tracks_b)]));
+
+        // And the first release comes back once its new path is updated.
+        update_release(c, &dir_c);
+        assert_eq!(release_rows(c), expected_releases(&[(&id_a, &dir_c), (&id_b, &dir_a)]));
+        assert_eq!(
+            track_rows(c),
+            expected_tracks(&[(&dir_c, &tracks_a), (&dir_a, &tracks_b)])
+        );
+
+        // The two releases swap paths, so that each one moves to the cached path of the other.
+        fs::rename(&dir_a, &dir_b).unwrap();
+        fs::rename(&dir_c, &dir_a).unwrap();
+        fs::rename(&dir_b, &dir_c).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(release_rows(c), expected_releases(&[(&id_a, &dir_a), (&id_b, &dir_c)]));
+        assert_eq!(
+            track_rows(c),
+            expected_tracks(&[(&dir_a, &tracks_a), (&dir_c, &tracks_b)])
+        );
+    }
+
+    /// The alphanumerically first datafile wins and the other ones are ignored.
+    #[test]
+    fn test_update_cache_releases_multiple_datafiles() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_release(c, &release_dir);
+        let release_id = release_rows(c)[0].0.clone();
+
+        // Write datafiles that sort after and before the existing one.
+        let datafile = "new = false\nadded_at = \"2020-01-01T00:00:00+00:00\"\n";
+        fs::write(release_dir.join(".rose.zzzz.toml"), datafile).unwrap();
+        update_release(c, &release_dir);
+        assert_eq!(release_rows(c), [(release_id.clone(), release_dir.clone())]);
+        assert!(get_release(c, &release_id).unwrap().unwrap().new);
+
+        fs::write(release_dir.join(".rose.0000.toml"), datafile).unwrap();
+        update_release(c, &release_dir);
+        assert_eq!(release_rows(c), [("0000".to_owned(), release_dir.clone())]);
+        let release = Arc::new(get_release(c, "0000").unwrap().unwrap());
+        assert!(!release.new);
+        assert_eq!(get_tracks_of_release(c, &release).unwrap().len(), 2);
+        for tags in library.tags("Test Release 1") {
+            assert_eq!(tags.release_id.as_deref(), Some("0000"));
+        }
+        // Nothing is deleted.
+        let mut expected = vec!["0000".to_owned(), release_id, "zzzz".to_owned()];
+        expected.sort();
+        assert_eq!(datafile_ids(&release_dir), expected);
+    }
+
+    /// The alphanumerically first directory wins when two directories share a release ID.
+    #[test]
+    fn test_update_cache_releases_duplicate_release_id() {
+        for winner_first in [true, false] {
+            let library = TestLibrary::empty();
+            let c = &library.config;
+            let winner = library.source_dir().join("a");
+            let loser = library.source_dir().join("b");
+            let (first, second) = if winner_first {
+                (&winner, &loser)
+            } else {
+                (&loser, &winner)
+            };
+            crate::testing::copy_dir(&testdata("Test Release 1"), first);
+            update_release(c, first);
+            let release_id = release_rows(c)[0].0.clone();
+            // Copying the directory duplicates the release ID and the track IDs.
+            crate::testing::copy_dir(first, second);
+            // And give the loser an extra track with its own ID, which must not leak into the
+            // winner.
+            fs::copy(testdata("Test Release 2").join("01.m4a"), loser.join("03.m4a")).unwrap();
+            let updates: [Option<Vec<PathBuf>>; 5] = [
+                Some(vec![second.clone()]),
+                Some(vec![first.clone()]),
+                None,
+                Some(vec![loser.clone(), winner.clone()]),
+                Some(vec![winner.clone(), loser.clone()]),
+            ];
+            for release_dirs in updates {
+                update_cache_for_releases(c, release_dirs.as_deref(), false, false).unwrap();
+                assert_eq!(
+                    release_rows(c),
+                    [(release_id.clone(), winner.clone())],
+                    "{release_dirs:?}"
+                );
+                assert_eq!(
+                    track_paths(c),
+                    [winner.join("01.m4a"), winner.join("02.m4a")],
+                    "{release_dirs:?}"
+                );
+            }
+            // The loser is untouched on disk.
+            let mut expected = entry_names(&winner);
+            expected.push("03.m4a".to_owned());
+            expected.sort();
+            assert_eq!(entry_names(&loser), expected);
+
+            // Once the winner is gone, the loser takes over the release ID.
+            fs::remove_dir_all(&winner).unwrap();
+            update_cache(c, false, false).unwrap();
+            assert_eq!(release_rows(c), [(release_id, loser.clone())]);
+            assert_eq!(track_rows(c).len(), 3);
+        }
+
+        // Duplicate release IDs resolve the same way when nothing is cached yet.
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let [dir_a, dir_b] = ["a", "b"].map(|name| library.source_dir().join(name));
+        crate::testing::copy_dir(&testdata("Test Release 2"), &dir_b);
+        update_release(c, &dir_b);
+        crate::testing::copy_dir(&dir_b, &dir_a);
+        for release_dirs in [[dir_a.clone(), dir_b.clone()], [dir_b.clone(), dir_a.clone()]] {
+            fs::remove_file(c.cache_database_path()).unwrap();
+            maybe_invalidate_cache_database(c).unwrap();
+            update_cache_for_releases(c, Some(&release_dirs), false, false).unwrap();
+            assert_eq!(release_rows(c), [("ilovecarly".to_owned(), dir_a.clone())]);
+            assert_eq!(track_paths(c), [dir_a.join("01.m4a"), dir_a.join("02.m4a")]);
+        }
+    }
 }
