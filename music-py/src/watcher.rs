@@ -1,4 +1,4 @@
-//! Bindings for `music_watch::watcher`.
+//! Bindings for `music::watcher::watcher`.
 
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
@@ -22,7 +22,7 @@ pub fn start_watchdog(c: &Bound<'_, PyAny>, ready: Option<Py<PyAny>>) -> PyResul
                 });
             })
         });
-        music_watch::start_watchdog(&c, ready)
+        music::watcher::start_watchdog(&c, ready)
     })
     .map_err(|e| PyOSError::new_err(format!("Failed to watch the source directory: {e}")))
 }

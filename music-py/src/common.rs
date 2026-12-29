@@ -1,8 +1,8 @@
-//! Bindings for `music_core::common`.
+//! Bindings for `music::common`.
 
 use std::borrow::Cow;
 
-use music_core::common::{self, Artist, ArtistMapping};
+use music::common::{self, Artist, ArtistMapping};
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;

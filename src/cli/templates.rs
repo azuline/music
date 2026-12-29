@@ -1,10 +1,10 @@
 //! The templates module previews the configured path templates with sample data.
 
-use music_core::config::{Config, VirtualViewEntity};
-use music_core::templates::{PathTemplate, evaluate_release_template, evaluate_track_template, get_sample_music};
+use crate::config::{Config, VirtualViewEntity};
+use crate::templates::{PathTemplate, evaluate_release_template, evaluate_track_template, get_sample_music};
 
 use crate::cli::CliError;
-use crate::terminal::{Style, echo, echo_raw, style};
+use crate::cli::terminal::{Style, echo, echo_raw, style};
 
 type Result<T> = std::result::Result<T, CliError>;
 

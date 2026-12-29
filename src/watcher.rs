@@ -16,13 +16,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use log::{debug, error, info};
-use music_core::cache::{
+use crate::cache::{
     CacheError, update_cache_evict_nonexistent_collages, update_cache_evict_nonexistent_playlists,
     update_cache_evict_nonexistent_releases, update_cache_for_collages, update_cache_for_playlists,
     update_cache_for_releases, write_lock,
 };
-use music_core::config::Config;
+use crate::config::Config;
+use log::{debug, error, info};
 use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::{RecursiveMode, Watcher};
 

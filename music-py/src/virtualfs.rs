@@ -1,12 +1,12 @@
-//! Bindings for `music_vfs::virtualfs`.
+//! Bindings for `music::virtualfs::virtualfs`.
 //!
 //! `VirtualFS` is bound with the signatures of the `llfuse` operations that the Python
 //! implementation has, so that the tests drive either implementation without a mount.
 
 use std::sync::Arc;
 
-use music_core::config::{Config, VirtualFSConfig, VirtualViewConfig, VirtualViewEntity};
-use music_vfs::virtualfs::{self, FsError, VirtualFSError};
+use music::config::{Config, VirtualFSConfig, VirtualViewConfig, VirtualViewEntity};
+use music::virtualfs::{self, FsError, VirtualFSError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;

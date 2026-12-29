@@ -1,8 +1,8 @@
-//! Bindings for `music_core::rule_parser`.
+//! Bindings for `music::rule_parser`.
 //!
 //! The rules stay Python dataclasses, which are converted to and from the rules of `music_core`.
 
-use music_core::rule_parser::{
+use music::rule_parser::{
     self, Action, ActionBehavior, AddAction, CopyAction, Matcher, MatcherExpression, Pattern, ReplaceAction, Rule,
     SedAction, SedPattern, SplitAction, Tag,
 };

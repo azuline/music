@@ -1,7 +1,7 @@
-//! Bindings for `music_core::tracks`.
+//! Bindings for `music::tracks`.
 
-use music_core::rule_parser::MatcherExpression;
-use music_core::tracks::{self, TracksError};
+use music::rule_parser::MatcherExpression;
+use music::tracks::{self, TracksError};
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

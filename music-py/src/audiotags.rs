@@ -1,6 +1,6 @@
-//! Bindings for `music_core::audiotags`.
+//! Bindings for `music::audiotags`.
 
-use music_core::audiotags::{self, MusicDateOrRange};
+use music::audiotags::{self, MusicDateOrRange};
 use pyo3::create_exception;
 use std::path::PathBuf;
 

@@ -1,4 +1,4 @@
-//! Forwards the logs of `music-core` to Python's `logging`, so that they reach the handlers that the
+//! Forwards the logs of the library to Python's `logging`, so that they reach the handlers that the
 //! Python package sets up.
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
@@ -12,8 +12,8 @@ impl Log for PythonLogger {
     }
 
     fn log(&self, record: &Record<'_>) {
-        // A module of music-core logs to the logger of the Python module that it is the port of.
-        let name = record.target().replacen("music_core", "music", 1).replace("::", ".");
+        // A module of the library logs to the Python logger of its name: `music.cache`.
+        let name = record.target().replace("::", ".");
         let level = match record.level() {
             Level::Error => 40,
             Level::Warn => 30,

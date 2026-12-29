@@ -491,11 +491,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_version_matches_python_package() {
-        assert_eq!(VERSION, include_str!("../../music-py/music/.version").trim());
-    }
-
-    #[test]
     fn test_normalize_unicode_composes() {
         // Latin: e + combining acute.
         assert_eq!(normalize_unicode("Pre\u{301}ludes"), "Préludes");

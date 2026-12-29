@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use clap::{Arg, ArgAction, Command, CommandFactory, ValueHint};
 
 use crate::cli::Cli;
-use crate::terminal::echo_raw;
+use crate::cli::terminal::echo_raw;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {

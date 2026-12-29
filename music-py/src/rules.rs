@@ -1,8 +1,8 @@
-//! Bindings for `music_core::rules`.
+//! Bindings for `music::rules`.
 
-use music_core::audiotags::MusicDateOrRange;
-use music_core::config::Config;
-use music_core::rules::{
+use music::audiotags::MusicDateOrRange;
+use music::config::Config;
+use music::rules::{
     self, CallbackError, Change, ChangesConfirmer, ChangesPreviewer, ExecuteOptions, MetadataMutationPlan, RulesError,
     TagValue,
 };
@@ -76,7 +76,7 @@ fn changes_to_py(py: Python<'_>, changes: &[Change]) -> PyResult<Vec<PyChange>> 
 fn plan_to_py<'py>(py: Python<'py>, plan: &MetadataMutationPlan) -> PyResult<Bound<'py, PyAny>> {
     let module = py.import("music.rules")?;
     let audio_tags = py.import("music.audiotags")?.getattr("AudioTags")?;
-    let tags_to_py = |tags: &music_core::audiotags::AudioTags| -> PyResult<Bound<'py, PyAny>> {
+    let tags_to_py = |tags: &music::audiotags::AudioTags| -> PyResult<Bound<'py, PyAny>> {
         audio_tags_to_py(&audio_tags, tags, tags.path.as_path().into_pyobject(py)?.as_any())
     };
     let mut releases = vec![];

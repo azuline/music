@@ -1,9 +1,9 @@
-//! Bindings for `music_core::collages`.
+//! Bindings for `music::collages`.
 
 use std::path::PathBuf;
 
-use music_core::collages::{self, CollagesError};
-use music_core::config::Config;
+use music::collages::{self, CollagesError};
+use music::config::Config;
 use pyo3::create_exception;
 use pyo3::prelude::*;
 

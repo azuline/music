@@ -1,18 +1,12 @@
-//! The `music` command line interface.
-
-mod cli;
-mod completion;
-mod dump;
-mod templates;
-mod terminal;
+//! The `music` program.
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-use crate::cli::CliError;
-use crate::terminal::{Style, echo, echo_raw, style};
+use music::cli::terminal::{Style, echo, echo_raw, style};
+use music::cli::{self, CliError, completion};
 
 /// Writes the logs to standard error, in the format of the Python CLI.
 struct StderrLogger;

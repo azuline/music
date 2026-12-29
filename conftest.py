@@ -54,7 +54,7 @@ def music_command() -> list[str]:
     return [str(MUSIC_BIN)]
 
 
-CACHE_SCHEMA_PATH = TESTDATA.parent / "music-core" / "src" / "cache.sql"
+CACHE_SCHEMA_PATH = TESTDATA.parent / "src" / "cache.sql"
 
 
 @contextlib.contextmanager

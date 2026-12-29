@@ -1,9 +1,9 @@
-//! Bindings for `music_core::templates`.
+//! Bindings for `music::templates`.
 
 use std::path::PathBuf;
 
-use music_core::common::repr_str;
-use music_core::templates;
+use music::common::repr_str;
+use music::templates;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple, PyType};
 

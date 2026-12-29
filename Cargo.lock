@@ -677,33 +677,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "music-cli"
+name = "music"
 version = "1.0.0"
 dependencies = [
  "chrono",
  "clap",
  "clap_complete",
- "log",
- "music-core",
- "music-vfs",
- "music-watch",
- "nix",
-]
-
-[[package]]
-name = "music-core"
-version = "1.0.0"
-dependencies = [
- "chrono",
  "fancy-regex",
+ "fuser",
  "indexmap",
+ "libc",
  "lofty",
  "log",
  "minijinja",
+ "nix",
+ "notify",
  "rayon",
  "regex",
  "rusqlite",
  "sha2",
+ "signal-hook",
  "toml",
  "trash",
  "unicode-normalization",
@@ -716,33 +709,9 @@ version = "1.0.0"
 dependencies = [
  "indexmap",
  "log",
- "music-core",
- "music-vfs",
- "music-watch",
+ "music",
  "pyo3",
  "pyo3-build-config",
-]
-
-[[package]]
-name = "music-vfs"
-version = "1.0.0"
-dependencies = [
- "fuser",
- "libc",
- "log",
- "music-core",
- "nix",
- "signal-hook",
- "unicode-normalization",
-]
-
-[[package]]
-name = "music-watch"
-version = "1.0.0"
-dependencies = [
- "log",
- "music-core",
- "notify",
 ]
 
 [[package]]

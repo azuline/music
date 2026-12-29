@@ -2401,7 +2401,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(filename);
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../testdata/Tagger")
+            .join("testdata/Tagger")
             .join(filename);
         std::fs::copy(source, &path).unwrap();
         path

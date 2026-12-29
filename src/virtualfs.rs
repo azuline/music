@@ -53,39 +53,39 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, MountOption,
-    Notifier, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
-    ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, Session, SetAttr, WriteFlags,
-};
-use log::{debug, error, info, warn};
-use music_core::audiotags::{AudioTags, AudioTagsError, SUPPORTED_AUDIO_EXTENSIONS};
-use music_core::cache::{
+use crate::audiotags::{AudioTags, AudioTagsError, SUPPORTED_AUDIO_EXTENSIONS};
+use crate::cache::{
     CacheError, Release, Track, artist_exists, descriptor_exists, genre_exists, get_collage, get_collage_releases,
     get_playlist, get_playlist_tracks, get_release, get_track, get_tracks_of_release, get_tracks_of_releases,
     label_exists, list_artists, list_collages, list_descriptors, list_genres, list_labels, list_playlists,
     list_releases, list_tracks, maybe_invalidate_cache_database, release_within_collage, track_within_playlist,
     track_within_release, update_cache, update_cache_for_releases, write_lock,
 };
-use music_core::collages::{
+use crate::collages::{
     CollagesError, add_release_to_collage, create_collage, delete_collage, remove_release_from_collage, rename_collage,
 };
-use music_core::common::{normalize_unicode, sanitize_dirname, sanitize_filename};
-use music_core::config::{Config, ConfigError, VirtualViewConfig, VirtualViewEntity};
-use music_core::playlists::{
+use crate::common::{normalize_unicode, sanitize_dirname, sanitize_filename};
+use crate::config::{Config, ConfigError, VirtualViewConfig, VirtualViewEntity};
+use crate::playlists::{
     PlaylistsError, add_track_to_playlist, create_playlist, delete_playlist, delete_playlist_cover_art,
     remove_track_from_playlist, rename_playlist, set_playlist_cover_art,
 };
-use music_core::releases::{
+use crate::releases::{
     ReleasesError, TagEntity, delete_release, find_releases_matching_rule, find_releases_with_matching_track,
     list_tag_entities_of_releases, set_release_cover_art,
 };
-use music_core::rule_parser::{Matcher, MatcherExpression, Pattern, Tag, resolve_tags};
-use music_core::rules::{RulesError, matches_pattern};
-use music_core::templates::{
+use crate::rule_parser::{Matcher, MatcherExpression, Pattern, Tag, resolve_tags};
+use crate::rules::{RulesError, matches_pattern};
+use crate::templates::{
     InvalidPathTemplateError, PathContext, PathTemplate, evaluate_release_template, evaluate_track_template,
 };
-use music_core::tracks::{TracksError, find_tracks_matching_rule};
+use crate::tracks::{TracksError, find_tracks_matching_rule};
+use fuser::{
+    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, MountOption,
+    Notifier, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, Session, SetAttr, WriteFlags,
+};
+use log::{debug, error, info, warn};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Gid, Pid, Uid};
 use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR2};

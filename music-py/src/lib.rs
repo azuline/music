@@ -118,6 +118,6 @@ mod _rust {
         virtualfs::init(py)?;
         m.add("InvalidConfigValueError", config::invalid_config_value_error(py)?)?;
         genre_hierarchy::init(m)?;
-        m.add("VERSION", music_core::common::VERSION)
+        m.add("VERSION", music::common::VERSION)
     }
 }

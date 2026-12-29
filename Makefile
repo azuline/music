@@ -5,7 +5,7 @@ check: typecheck test lintcheck
 # which the end-to-end tests run as target/debug/music.
 DYLIB_EXT := $(if $(filter Darwin,$(shell uname)),dylib,so)
 build:
-	cargo build --package music-py --package music-cli
+	cargo build --workspace
 	cp target/debug/lib_rust.$(DYLIB_EXT) music-py/music/_rust.so.tmp
 	mv music-py/music/_rust.so.tmp music-py/music/_rust.so
 

@@ -1,9 +1,9 @@
-//! Bindings for `music_core::config`.
+//! Bindings for `music::config`.
 
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
-use music_core::config::{self, ConfigError};
+use music::config::{self, ConfigError};
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

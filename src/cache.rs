@@ -3916,7 +3916,7 @@ mod tests {
     }
 
     fn testdata(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata").join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name)
     }
 
     fn count(c: &Config, table: &str) -> i64 {

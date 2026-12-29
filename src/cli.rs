@@ -7,47 +7,54 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use clap::error::ErrorKind;
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use log::{debug, error, info};
-use music_core::audiotags::{AudioTags, AudioTagsError};
-use music_core::cache::{CacheError, get_release, maybe_invalidate_cache_database, update_cache};
-use music_core::collages::{
+use crate::audiotags::{AudioTags, AudioTagsError};
+use crate::cache::{CacheError, get_release, maybe_invalidate_cache_database, update_cache};
+use crate::collages::{
     CollagesError, add_release_to_collage, create_collage, delete_collage, remove_release_from_collage, rename_collage,
     serialize_collage, upsert_collage,
 };
-use music_core::common::{VERSION, normalize_unicode, repr_str};
-use music_core::config::{Config, ConfigError, VirtualViewEntity};
-use music_core::playlists::{
+use crate::common::{VERSION, normalize_unicode, repr_str};
+use crate::config::{Config, ConfigError, VirtualViewEntity};
+use crate::playlists::{
     PlaylistsError, add_track_to_playlist, create_playlist, delete_playlist, delete_playlist_cover_art,
     remove_track_from_playlist, rename_playlist, serialize_playlist, set_playlist_cover_art, upsert_playlist,
 };
-use music_core::releases::{
+use crate::releases::{
     ReleasesError, SingleReleaseType, create_single_release, delete_release, delete_release_cover_art,
     reflush_releases, run_actions_on_release, serialize_release_metadata, set_release_cover_art, set_release_rating,
     toggle_release_favorite, toggle_release_new, upsert_release_metadata,
 };
-use music_core::rule_parser::{Action, InvalidRuleError, Matcher, MatcherExpression, Rule, RuleSyntaxError};
-use music_core::rules::{
+use crate::rule_parser::{Action, InvalidRuleError, Matcher, MatcherExpression, Rule, RuleSyntaxError};
+use crate::rules::{
     CallbackError, ExecuteOptions, MetadataMutationPlan, RulesError, TagValue, execute_metadata_rule,
     execute_stored_metadata_rules,
 };
-use music_core::templates::InvalidPathTemplateError;
-use music_core::tracks::{TracksError, run_actions_on_track};
+use crate::templates::InvalidPathTemplateError;
+use crate::tracks::{TracksError, run_actions_on_track};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use log::{debug, error, info};
 
-use music_vfs::{VirtualFSError, mount_virtualfs, reload_virtualfs, unmount_virtualfs, validate_virtualfs_config};
-use music_watch::start_watchdog;
+use crate::virtualfs::{
+    VirtualFSError, mount_virtualfs, reload_virtualfs, unmount_virtualfs, validate_virtualfs_config,
+};
+use crate::watcher::start_watchdog;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, setsid};
 
-use crate::completion::{self, Shell};
-use crate::dump::{
+use crate::cli::completion::Shell;
+use crate::cli::dump::{
     dump_all_artists, dump_all_collages, dump_all_descriptors, dump_all_genres, dump_all_labels, dump_all_playlists,
     dump_all_releases, dump_all_tracks, dump_artist, dump_collage, dump_descriptor, dump_genre, dump_label,
     dump_playlist, dump_release, dump_track, resolve,
 };
-use crate::templates::preview_path_templates;
-use crate::terminal::{self, Color, Style, echo, echo_raw, style};
+use crate::cli::templates::preview_path_templates;
+use crate::cli::terminal::{Color, Style, echo, echo_raw, style};
+
+pub mod completion;
+mod dump;
+mod templates;
+pub mod terminal;
 
 /// How a command ends other than by succeeding.
 #[derive(Debug)]

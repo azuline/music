@@ -4,17 +4,17 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use music_core::cache::{
+use crate::cache::{
     Release, Track, artist_exists, descriptor_exists, genre_exists, get_collage, get_collage_releases, get_playlist,
     get_playlist_tracks, get_release, get_track, get_tracks_of_release, get_tracks_of_releases, label_exists,
     list_artists, list_collages, list_descriptors, list_genres, list_labels, list_playlists, list_releases,
     list_tracks,
 };
-use music_core::common::{ArtistMapping, normalize_unicode, uniq};
-use music_core::config::Config;
-use music_core::releases::find_releases_matching_rule;
-use music_core::rule_parser::{Matcher, MatcherExpression, Pattern, resolve_tags};
-use music_core::tracks::find_tracks_matching_rule;
+use crate::common::{ArtistMapping, normalize_unicode, uniq};
+use crate::config::Config;
+use crate::releases::find_releases_matching_rule;
+use crate::rule_parser::{Matcher, MatcherExpression, Pattern, resolve_tags};
+use crate::tracks::find_tracks_matching_rule;
 
 use crate::cli::CliError;
 

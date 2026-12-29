@@ -1,4 +1,4 @@
-//! Bindings for `music_core::cache`.
+//! Bindings for `music::cache`.
 //!
 //! The dataclasses of `music.cache` stay Python dataclasses, as the rest of the Python library
 //! constructs them and modifies their fields in place. They are converted to and from the types of
@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use music_core::cache::{self, CacheError, CaseVariantEntity, Release, ReleaseFilter, Track, TrackFilter};
-use music_core::config::{Config, VirtualFSConfig};
+use music::cache::{self, CacheError, CaseVariantEntity, Release, ReleaseFilter, Track, TrackFilter};
+use music::config::{Config, VirtualFSConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -108,7 +108,7 @@ pub fn config_with_rules_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
     Ok(config)
 }
 
-fn optional_date_from_py(date: &Bound<'_, PyAny>) -> PyResult<Option<music_core::audiotags::MusicDate>> {
+fn optional_date_from_py(date: &Bound<'_, PyAny>) -> PyResult<Option<music::audiotags::MusicDate>> {
     Ok(if date.is_none() {
         None
     } else {
@@ -217,7 +217,7 @@ pub fn track_to_py<'py>(py: Python<'py>, track: &Track, release: &Bound<'py, PyA
     py.import("music.cache")?.getattr("Track")?.call((), Some(&kwargs))
 }
 
-fn optional_date(date: Option<music_core::audiotags::MusicDate>) -> Option<MusicDate> {
+fn optional_date(date: Option<music::audiotags::MusicDate>) -> Option<MusicDate> {
     date.map(MusicDate)
 }
 
