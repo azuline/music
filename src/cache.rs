@@ -5576,4 +5576,119 @@ tracks = [
         let playlist = library.source_dir().join("!playlists/Lala Lisa.toml");
         assert_eq!(file_entries(&playlist, "tracks"), (2, 0));
     }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn artists(names: &[&str]) -> Vec<Artist> {
+        names.iter().map(|name| Artist::new(*name)).collect()
+    }
+
+    /// A release of the seeded cache which only has the tags that every seeded release has.
+    fn seeded_release(library: &TestLibrary, id: &str, title: &str) -> Release {
+        Release {
+            id: id.to_owned(),
+            source_path: library.source_dir().join(id),
+            cover_image_path: None,
+            added_at: "0000-01-01T00:00:00+00:00".to_owned(),
+            datafile_mtime: "999".to_owned(),
+            releasetitle: title.to_owned(),
+            releasetype: "album".to_owned(),
+            releasedate: None,
+            originaldate: None,
+            compositiondate: None,
+            recordingdate: None,
+            edition: None,
+            catalognumber: None,
+            media: None,
+            new: false,
+            favorite: false,
+            rating: None,
+            disctotal: 1,
+            genres: vec![],
+            parent_genres: vec![],
+            secondary_genres: vec![],
+            parent_secondary_genres: vec![],
+            descriptors: vec![],
+            labels: vec![],
+            releaseartists: ArtistMapping::default(),
+            metahash: id[1..].to_owned(),
+        }
+    }
+
+    /// The releases of the seeded cache.
+    fn seeded_releases(library: &TestLibrary) -> Vec<Release> {
+        let date = |year: i32, month: Option<u8>, day: Option<u8>| MusicDate::new(year, month, day);
+        vec![
+            Release {
+                releasedate: Some(date(2023, None, None)),
+                favorite: true,
+                genres: strings(&["Techno", "Deep House"]),
+                parent_genres: strings(&["Dance", "Electronic", "Electronic Dance Music", "House"]),
+                secondary_genres: strings(&["Rominimal", "Ambient"]),
+                parent_secondary_genres: strings(&[
+                    "Dance",
+                    "Electronic",
+                    "Electronic Dance Music",
+                    "House",
+                    "Tech House",
+                ]),
+                descriptors: strings(&["Warm", "Hot"]),
+                labels: strings(&["Silk Music"]),
+                releaseartists: ArtistMapping {
+                    main: artists(&["Techno Man", "Bass Man"]),
+                    ..ArtistMapping::default()
+                },
+                ..seeded_release(library, "r1", "Release 1")
+            },
+            Release {
+                cover_image_path: Some(library.source_dir().join("r2/cover.jpg")),
+                releasedate: Some(date(2021, None, None)),
+                originaldate: Some(date(2019, None, None)),
+                edition: Some("Deluxe".to_owned()),
+                catalognumber: Some("DG-001".to_owned()),
+                media: Some("CD".to_owned()),
+                new: true,
+                genres: strings(&["Modern Classical"]),
+                parent_genres: strings(&["Classical Music", "Western Classical Music"]),
+                secondary_genres: strings(&["Orchestral Music"]),
+                parent_secondary_genres: strings(&["Classical Music", "Western Classical Music"]),
+                descriptors: strings(&["Wet"]),
+                labels: strings(&["Native State"]),
+                releaseartists: ArtistMapping {
+                    main: artists(&["Violin Woman"]),
+                    guest: artists(&["Conductor Woman"]),
+                    ..ArtistMapping::default()
+                },
+                ..seeded_release(library, "r2", "Release 2")
+            },
+            Release {
+                releasedate: Some(date(2021, Some(4), Some(20))),
+                compositiondate: Some(MusicDateOrRange::Date(date(1780, None, None))),
+                recordingdate: Some(MusicDateOrRange::Range(MusicDateRange {
+                    start: date(1955, Some(6), Some(10)),
+                    end: date(1955, Some(6), Some(16)),
+                })),
+                catalognumber: Some("DG-002".to_owned()),
+                ..seeded_release(library, "r3", "Release 3")
+            },
+            Release {
+                releasetype: "loosetrack".to_owned(),
+                releasedate: Some(date(2021, Some(4), Some(20))),
+                compositiondate: Some(MusicDateOrRange::Date(date(1780, None, None))),
+                catalognumber: Some("DG-002".to_owned()),
+                ..seeded_release(library, "r4", "Release 4")
+            },
+        ]
+    }
+
+    #[test]
+    fn test_list_releases() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        let expected = seeded_releases(&library);
+        assert_eq!(list_releases(c, None, true).unwrap(), expected);
+        assert_eq!(list_releases(c, Some(&["r1".to_owned()]), true).unwrap(), expected[..1]);
+    }
 }
