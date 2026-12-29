@@ -1788,4 +1788,269 @@ mod tests {
         assert_eq!(translate_python_regex(r"\\Z é(?P="), r"\\Z é(?P=");
         assert!(SedPattern::compile("invalid[").is_err());
     }
+
+    const INVALID_TAG: &str = "Invalid tag: must be one of {tracktitle, trackartist, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, tracktotal, discnumber, disctotal, releasetitle, releaseartist, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, recordingdate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating, collage, playlist, artist}. The next character after a tag must be ':' or ','.";
+
+    fn parse(raw: &str) -> MatcherExpression {
+        Matcher::parse(raw, "matcher").unwrap_or_else(|e| panic!("{raw}: {e}"))
+    }
+
+    /// A matcher of the pattern on the tags, as an expression.
+    fn m<const N: usize>(tags: [Tag; N], needle: &str) -> MatcherExpression {
+        MatcherExpression::Matcher(Matcher::new(tags, Pattern::new(needle, false)))
+    }
+
+    fn and<const N: usize>(operands: [MatcherExpression; N]) -> MatcherExpression {
+        MatcherExpression::And(operands.to_vec())
+    }
+
+    fn or<const N: usize>(operands: [MatcherExpression; N]) -> MatcherExpression {
+        MatcherExpression::Or(operands.to_vec())
+    }
+
+    fn not(operand: MatcherExpression) -> MatcherExpression {
+        MatcherExpression::Not(Box::new(operand))
+    }
+
+    /// Assert that the matcher fails to parse, with the caret under the character at `index` of
+    /// the matcher and the feedback under the caret.
+    #[track_caller]
+    fn assert_matcher_error(raw: &str, index: usize, feedback: &str) {
+        let Err(InvalidRuleError::Syntax(e)) = Matcher::parse(raw, "matcher") else {
+            panic!("expected a syntax error for {raw}");
+        };
+        let indent = " ".repeat(index);
+        assert_eq!(
+            e.to_string(),
+            format!("Failed to parse matcher, invalid syntax:\n\n    {raw}\n    {indent}^\n    {indent}{feedback}\n")
+        );
+    }
+
+    #[test]
+    fn test_rule_str() {
+        let rule = |matcher: &str, action: &str| Rule::parse(matcher, &[action.to_string()], &[]).unwrap().to_string();
+        assert_eq!(
+            rule("tracktitle:Track", "releaseartist,genre/replace:lalala"),
+            "matcher=tracktitle:Track action=releaseartist,genre/replace:lalala"
+        );
+        // Rules are quoted properly.
+        assert_eq!(
+            rule("'tracktitle,releaseartist,genre::: '", "sed::::; "),
+            r#"matcher='"tracktitle,releaseartist,genre::: "' action='tracktitle,releaseartist,genre::: /sed::::; '"#
+        );
+        // The matcher of an action is printed when it is not the matcher of the rule.
+        assert_eq!(
+            rule("tracktitle:Track", "genre:lala/replace:lalala"),
+            "matcher=tracktitle:Track action=genre:lala/replace:lalala"
+        );
+        assert_eq!(
+            rule("genre:b", "genre:h/replace:hi"),
+            "matcher=genre:b action=genre:h/replace:hi"
+        );
+    }
+
+    #[test]
+    fn test_rule_parse_matcher() {
+        let pattern = |needle: &str, strict_start, strict_end, case_insensitive| Pattern {
+            needle: needle.to_string(),
+            strict_start,
+            strict_end,
+            case_insensitive,
+        };
+        let matcher = |tags: &[Tag], pattern: Pattern| MatcherExpression::Matcher(Matcher::new(tags.to_vec(), pattern));
+        let title = [Tag::TrackTitle];
+        let both = [Tag::TrackTitle, Tag::TrackNumber];
+        assert_eq!(
+            parse("tracktitle:Track"),
+            matcher(&title, pattern("Track", false, false, false))
+        );
+        assert_eq!(
+            parse("tracktitle,tracknumber:Track"),
+            matcher(&both, pattern("Track", false, false, false))
+        );
+        assert_eq!(
+            parse("tracktitle,tracknumber:Tr::ck"),
+            matcher(&both, pattern("Tr:ck", false, false, false))
+        );
+        assert_eq!(
+            parse("tracktitle,tracknumber:Track:i"),
+            matcher(&both, pattern("Track", false, false, true))
+        );
+        assert_eq!(parse("tracktitle:"), matcher(&title, pattern("", false, false, false)));
+
+        assert_eq!(
+            parse("tracktitle:^Track"),
+            matcher(&title, pattern("Track", true, false, false))
+        );
+        assert_eq!(
+            parse("tracktitle:Track$"),
+            matcher(&title, pattern("Track", false, true, false))
+        );
+        // An escaped anchor is part of the needle.
+        assert_eq!(
+            parse(r"tracktitle:\^Track"),
+            matcher(&title, pattern("^Track", false, false, false))
+        );
+        assert_eq!(
+            parse(r"tracktitle:Track\$"),
+            matcher(&title, pattern("Track$", false, false, false))
+        );
+        assert_eq!(
+            parse(r"tracktitle:\^Track\$"),
+            matcher(&title, pattern("^Track$", false, false, false))
+        );
+        for raw in [r"tracktitle:\^Track", r"tracktitle:Track\$", r"tracktitle:\^Track\$"] {
+            assert_eq!(parse(raw).to_string(), raw);
+        }
+
+        assert_matcher_error("tracknumber^Track$", 0, INVALID_TAG);
+        assert_matcher_error("tracknumber", 11, "Expected to find ',' or ':', found end of string.");
+        assert_matcher_error(
+            "tracktitle:Tr:ck",
+            14,
+            "Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).",
+        );
+        assert_matcher_error(
+            "tracktitle:hi:i:hihi",
+            16,
+            "Extra input found after end of matcher. Perhaps you meant to escape this colon?",
+        );
+    }
+
+    #[test]
+    fn test_rule_parse_matcher_expression() {
+        let a = m([Tag::Genre], "a");
+        let b = m([Tag::Genre], "b");
+        let c = m([Tag::Label], "c");
+
+        assert_eq!(parse("genre:a and genre:b"), and([a.clone(), b.clone()]));
+        assert_eq!(parse("genre:a or genre:b"), or([a.clone(), b.clone()]));
+        assert_eq!(parse("not genre:a"), not(a.clone()));
+        assert_eq!(parse("not not genre:a"), not(not(a.clone())));
+        assert_eq!(
+            parse("genre:a and genre:b and label:c"),
+            and([a.clone(), b.clone(), c.clone()])
+        );
+        // `not` binds tighter than `and`, which binds tighter than `or`.
+        assert_eq!(
+            parse("genre:a or genre:b and not label:c"),
+            or([a.clone(), and([b.clone(), not(c.clone())])])
+        );
+        assert_eq!(
+            parse("not genre:a and genre:b or label:c"),
+            or([and([not(a.clone()), b.clone()]), c.clone()])
+        );
+        // Parentheses group, and do not need spaces around them.
+        assert_eq!(
+            parse("(genre:a or genre:b) and label:c"),
+            and([or([a.clone(), b.clone()]), c.clone()])
+        );
+        assert_eq!(
+            parse("not(genre:a or genre:b)and label:c"),
+            and([not(or([a.clone(), b.clone()])), c.clone()])
+        );
+        assert_eq!(parse("((genre:a))"), a);
+        assert_eq!(parse("  genre:a \t and\ngenre:b\n"), and([a.clone(), b.clone()]));
+        assert_eq!(parse("genre:a and \"genre:b\"  "), and([a.clone(), b.clone()]));
+        assert_eq!(parse("genre:a and\n\"genre:b\"\n"), and([a.clone(), b.clone()]));
+
+        // Quotes can open and close anywhere inside of a matcher, and both kinds of quotes work.
+        let dream_pop = m([Tag::Genre], "Dream Pop");
+        for raw in [
+            "\"genre:Dream Pop\"",
+            "genre:\"Dream Pop\"",
+            "genre:Dream\" Pop\"",
+            "genre:Dream' 'Pop",
+        ] {
+            assert_eq!(parse(raw), dream_pop, "{raw}");
+        }
+        assert_eq!(
+            parse("gen\"re:Dream \"Pop and not \"label:c\""),
+            and([dream_pop.clone(), not(c.clone())])
+        );
+        assert_eq!(
+            parse("\"genre:^Dream Pop$:i\""),
+            MatcherExpression::Matcher(Matcher::new(
+                [Tag::Genre],
+                Pattern {
+                    needle: "Dream Pop".to_string(),
+                    strict_start: true,
+                    strict_end: true,
+                    case_insensitive: true,
+                }
+            ))
+        );
+        // Parentheses and operators inside of quotes are literal.
+        let title = |needle: &str| m([Tag::TrackTitle], needle);
+        assert_eq!(parse("tracktitle:\"Track (Live)\""), title("Track (Live)"));
+        assert_eq!(parse("tracktitle:\"and\""), title("and"));
+        assert_eq!(
+            parse("tracktitle:and and tracktitle:not"),
+            and([title("and"), title("not")])
+        );
+        // A doubled quote is a literal quote inside quotes of the same kind. The other kind is literal.
+        assert_eq!(parse("tracktitle:\"say \"\"hi\"\"\""), title("say \"hi\""));
+        assert_eq!(parse("tracktitle:'it''s'"), title("it's"));
+        assert_eq!(parse("tracktitle:\"it's\""), title("it's"));
+        assert_eq!(parse("tracktitle:'say \"hi\"'"), title("say \"hi\""));
+        assert_eq!(parse("tracktitle:\"\""), title(""));
+        // The other escapes still apply inside of quotes.
+        assert_eq!(parse("\"tracktitle:a :: b\""), title("a : b"));
+
+        // Expressions print back as an equivalent expression.
+        for (raw, printed) in [
+            ("genre:a and (genre:b or label:c)", "genre:a and (genre:b or label:c)"),
+            ("(genre:a and genre:b) or label:c", "genre:a and genre:b or label:c"),
+            ("not (genre:a and genre:b)", "not (genre:a and genre:b)"),
+            ("genre:Dream' Pop' or not label:c", "\"genre:Dream Pop\" or not label:c"),
+            ("tracktitle:'say \"hi\"'", "\"tracktitle:say \"\"hi\"\"\""),
+            ("tracktitle:'(a)'", "\"tracktitle:(a)\""),
+        ] {
+            assert_eq!(parse(raw).to_string(), printed, "{raw}");
+            assert_eq!(parse(printed), parse(raw), "{raw}");
+        }
+
+        assert_matcher_error("genre:Dream Pop", 12, MISSING_OPERATOR);
+        assert_matcher_error("genre:a and", 11, "Expected a matcher, found end of string.");
+        assert_matcher_error(
+            "genre:a or and genre:b",
+            11,
+            "Expected a matcher, found the `and` operator. To match on this word, wrap the matcher in quotes.",
+        );
+        assert_matcher_error(
+            "genre:a and (genre:b or label:c",
+            12,
+            "Unclosed parenthesis: no closing parenthesis found.",
+        );
+        assert_matcher_error(
+            "genre:a or genre:b)",
+            18,
+            "Unmatched closing parenthesis: no opening parenthesis found.",
+        );
+        assert_matcher_error("genre:a and ()", 13, "Expected a matcher, found a closing parenthesis.");
+        assert_matcher_error(
+            "genre:a and tracktitle:Don't",
+            26,
+            "Unterminated quote: no closing ' found. To match a literal ', double it inside of a quoted section, like 'tracktitle:a''b'.",
+        );
+        // Whitespace was part of the pattern before matchers were quoted, so it is not silently dropped.
+        assert_matcher_error(
+            "tracktitle:^Intro ",
+            17,
+            "Trailing whitespace found. If it is part of the pattern, wrap the matcher in quotes. Otherwise, remove it.",
+        );
+        // The caret points at the right character of the input even when quotes shift the matcher.
+        assert_matcher_error(
+            "genre:a and \"genre\":\"Dream Pop\":z",
+            32,
+            "Unrecognized flag: Please specify one of the supported flags: `i` (case insensitive).",
+        );
+        assert_matcher_error(
+            "genre:a and \"Dream Pop\"",
+            13,
+            &format!(
+                "{INVALID_TAG} If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted."
+            ),
+        );
+    }
 }
