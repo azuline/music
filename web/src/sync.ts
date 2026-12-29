@@ -126,7 +126,9 @@ class Sync {
       case "units":
         return store.apply(message.units, message.deleted);
       case "reset":
-        return void this.db?.load().then((stored) => store.reset(stored.units, [...store.outbox]));
+        return void (this.db ? this.db.load().then((stored) => stored.units) : fetch("/api/snapshot").then((r) => json<{ units: Unit[] }>(r)).then((s) => s.units)).then(
+          (units) => store.reset(units, [...store.outbox]),
+        );
       case "outbox": {
         for (const entry of message.outbox) this.unsent.delete(entry.seq);
         return store.setOutbox([...message.outbox, ...this.unsent.values()]);
@@ -257,7 +259,8 @@ class Sync {
 
   private async enqueue(entry: OutboxEntry): Promise<void> {
     await this.setOutbox([...store.outbox.filter((other) => other.seq !== entry.seq), entry]);
-    await this.db?.putOutbox(entry);
+    // A write that cannot be stored (a cover over the quota, say) is still sent: it is only lost if the tab closes first.
+    await this.db?.putOutbox(entry).catch(() => {});
     void this.pump();
   }
 
