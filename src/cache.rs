@@ -5376,4 +5376,134 @@ mod tests {
         update_cache_for_releases(c, Some(std::slice::from_ref(&release_dir)), true, false).unwrap();
         assert_eq!(query(c, search), expected);
     }
+
+    /// The entries of a collage or playlist file (`releases` or `tracks`), and how many of them are
+    /// flagged as missing.
+    fn file_entries(path: &Path, key: &str) -> (usize, usize) {
+        let data: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+        let entries = data[key].as_array().unwrap();
+        let missing = entries
+            .iter()
+            .filter(|entry| entry.get("missing").and_then(toml::Value::as_bool) == Some(true))
+            .count();
+        (entries.len(), missing)
+    }
+
+    #[test]
+    fn test_update_cache_collages() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        copy_release(&library, "Test Release 2");
+        crate::testing::copy_dir(&testdata("Collage 1"), &library.source_dir().join("!collages"));
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            query(c, "SELECT name, source_mtime != '' FROM collages"),
+            rows(&[&["Rose Gold", "1"]])
+        );
+        assert_eq!(
+            query(
+                c,
+                "SELECT collage_name, release_id, position FROM collages_releases WHERE NOT missing"
+            ),
+            rows(&[&["Rose Gold", "ilovecarly", "1"]])
+        );
+    }
+
+    /// The releases of a collage that are not in the library are flagged as missing in the cache
+    /// and in the file of the collage, until they are in the library.
+    #[test]
+    fn test_update_cache_collages_missing_release_id() {
+        for force_parallel in [false, true] {
+            let library = TestLibrary::empty();
+            let c = &library.config;
+            crate::testing::copy_dir(&testdata("Collage 1"), &library.source_dir().join("!collages"));
+            let collage = library.source_dir().join("!collages/Rose Gold.toml");
+            update_cache(c, false, false).unwrap();
+            assert_eq!(
+                query(c, "SELECT COUNT(*) FROM collages_releases WHERE missing"),
+                rows(&[&["2"]])
+            );
+            assert_eq!(file_entries(&collage, "releases"), (2, 2));
+
+            copy_release(&library, "Test Release 2");
+            copy_release(&library, "Test Release 3");
+            update_cache(c, false, force_parallel).unwrap();
+            assert_eq!(
+                query(c, "SELECT COUNT(*) FROM collages_releases WHERE NOT missing"),
+                rows(&[&["2"]])
+            );
+            assert_eq!(file_entries(&collage, "releases"), (2, 0));
+        }
+    }
+
+    /// A renamed release directory, which the cache deletes and then creates, stays in its collages.
+    #[test]
+    fn test_update_cache_collages_on_release_rename() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        crate::testing::copy_dir(&testdata("Collage 1"), &library.source_dir().join("!collages"));
+        let release_dir = copy_release(&library, "Test Release 2");
+        copy_release(&library, "Test Release 3");
+        update_cache(c, false, false).unwrap();
+        fs::rename(&release_dir, library.source_dir().join("lalala")).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            query(
+                c,
+                "SELECT collage_name, release_id, position, missing FROM collages_releases ORDER BY position"
+            ),
+            rows(&[
+                &["Rose Gold", "ilovecarly", "1", "0"],
+                &["Rose Gold", "ilovenewjeans", "2", "0"]
+            ])
+        );
+        // The file of the collage still has both releases.
+        let collage = library.source_dir().join("!collages/Rose Gold.toml");
+        assert_eq!(file_entries(&collage, "releases"), (2, 0));
+    }
+
+    #[test]
+    fn test_update_cache_playlists() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        copy_release(&library, "Test Release 2");
+        crate::testing::copy_dir(&testdata("Playlist 1"), &library.source_dir().join("!playlists"));
+        update_cache(c, false, false).unwrap();
+        let cover = library.source_dir().join("!playlists/Lala Lisa.jpg");
+        assert_eq!(
+            query(c, "SELECT name, source_mtime != '', cover_path FROM playlists"),
+            rows(&[&["Lala Lisa", "1", cover.to_str().unwrap()]])
+        );
+        assert_eq!(
+            query(
+                c,
+                "SELECT playlist_name, track_id, position FROM playlists_tracks ORDER BY position"
+            ),
+            rows(&[&["Lala Lisa", "iloveloona", "1"], &["Lala Lisa", "ilovetwice", "2"]])
+        );
+    }
+
+    /// The tracks of a playlist that are not in the library are flagged as missing in the cache and
+    /// in the file of the playlist, until they are in the library.
+    #[test]
+    fn test_update_cache_playlists_missing_track_id() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        crate::testing::copy_dir(&testdata("Playlist 1"), &library.source_dir().join("!playlists"));
+        let playlist = library.source_dir().join("!playlists/Lala Lisa.toml");
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            query(c, "SELECT COUNT(*) FROM playlists_tracks WHERE missing"),
+            rows(&[&["2"]])
+        );
+        assert_eq!(file_entries(&playlist, "tracks"), (2, 2));
+
+        copy_release(&library, "Test Release 2");
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            query(c, "SELECT COUNT(*) FROM playlists_tracks WHERE NOT missing"),
+            rows(&[&["2"]])
+        );
+        assert_eq!(file_entries(&playlist, "tracks"), (2, 0));
+    }
 }
