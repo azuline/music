@@ -2918,4 +2918,169 @@ mod tests {
             assert_eq!(AudioTags::from_file(&path).unwrap().compositiondate, None, "{filename}");
         }
     }
+
+    /// The key of the recording date in each file.
+    const RECORDINGDATE_TAG_KEYS: [(&str, &str); 5] = [
+        ("track1.flac", "recordingdate"),
+        ("track2.m4a", "----:net.sunsetglow.rose:RECORDINGDATE"),
+        ("track3.mp3", "TXXX:RECORDINGDATE"),
+        ("track4.vorbis.ogg", "recordingdate"),
+        ("track5.opus.ogg", "recordingdate"),
+    ];
+
+    /// Assert that the file has nothing to flush, and that flushing it leaves it as it is.
+    #[track_caller]
+    fn assert_flush_is_noop(path: &Path) {
+        let before = file_state(path);
+        let mut state = read_audio_file_state(false, path).unwrap();
+        assert!(!state.needs_tag_flush, "{}", path.display());
+        state.tags.flush(false, true).unwrap();
+        assert!(file_state(path) == before, "{}", path.display());
+    }
+
+    #[test]
+    fn test_flush_recordingdate() {
+        for (filename, key) in RECORDINGDATE_TAG_KEYS {
+            let path = test_file("flush_recordingdate", filename);
+            AudioTags::from_file(&path).unwrap().flush(false, true).unwrap();
+            let read = || AudioTags::from_file(&path).unwrap();
+
+            // The recording date is optional. A file without one reads as None, and flushing it
+            // does not add the tag or rewrite the file.
+            let mut af = read();
+            assert_eq!(af.recordingdate, None, "{filename}");
+            assert_eq!(RawTags::read(&path, key), None, "{filename}");
+            assert_flush_is_noop(&path);
+            assert_eq!(RawTags::read(&path, key), None, "{filename}");
+
+            // A single date round trips through the file, as a year and as a full date. So does a
+            // range, of full dates and of years.
+            let june_range = MusicDateOrRange::Range(MusicDateRange {
+                start: date(1955, 6, 10),
+                end: date(1955, 6, 16),
+            });
+            for (recordingdate, raw) in [
+                (MusicDateOrRange::Date(MusicDate::from_year(1955)), "1955"),
+                (MusicDateOrRange::Date(date(1955, 6, 10)), "1955-06-10"),
+                (june_range, "1955-06-10/1955-06-16"),
+                (year_range(1981, 1982), "1981-1982"),
+            ] {
+                af.recordingdate = Some(recordingdate.clone());
+                af.flush(false, true).unwrap();
+                assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
+                af = read();
+                assert_eq!(af.recordingdate, Some(recordingdate), "{filename}");
+                assert_flush_is_noop(&path);
+            }
+
+            // The other dates are untouched by the recording date.
+            assert_eq!(af.releasedate, Some(date(1990, 2, 5)), "{filename}");
+            assert_eq!(af.originaldate, Some(MusicDate::from_year(1990)), "{filename}");
+            assert_eq!(
+                af.compositiondate,
+                Some(MusicDateOrRange::Date(MusicDate::from_year(1984))),
+                "{filename}"
+            );
+
+            // A date that another tagger wrote in a format that we read, but do not write, is read
+            // and left as it is in the file: reformatting it is not worth rewriting the file for.
+            for (raw, lenient) in [
+                ("1981 – 1982", year_range(1981, 1982)),
+                ("1955-06-10T09:30:00", MusicDateOrRange::Date(date(1955, 6, 10))),
+            ] {
+                RawTags::open(&path).set(key, &[raw]).save();
+                assert_eq!(read().recordingdate, Some(lenient.clone()), "{filename} {raw}");
+                assert_flush_is_noop(&path);
+                assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
+                // It survives a rewrite of the file for another change too.
+                let mut af = read();
+                af.tracktitle = Some(format!("Changed {raw}"));
+                af.flush(false, true).unwrap();
+                assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
+                let mut af = read();
+                assert_eq!(af.tracktitle, Some(format!("Changed {raw}")), "{filename}");
+                assert_eq!(af.recordingdate, Some(lenient.clone()), "{filename} {raw}");
+                // And setting the same date again does not rewrite it.
+                af.recordingdate = Some(lenient);
+                af.flush(false, true).unwrap();
+                assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
+            }
+
+            // A date that we cannot read is None, and is left in the file as well, also when the
+            // file is rewritten for another change.
+            for raw in ["June 1955", "None", "1955/1954"] {
+                RawTags::open(&path).set(key, &[raw]).save();
+                assert_eq!(read().recordingdate, None, "{filename} {raw}");
+                assert_flush_is_noop(&path);
+                let mut af = read();
+                af.tracktitle = Some(format!("Changed {raw}"));
+                af.flush(false, true).unwrap();
+                assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
+                let af = read();
+                assert_eq!(af.tracktitle, Some(format!("Changed {raw}")), "{filename}");
+                assert_eq!(af.recordingdate, None, "{filename} {raw}");
+            }
+
+            // Setting the recording date replaces the date that we cannot read.
+            let year = MusicDateOrRange::Date(MusicDate::from_year(1955));
+            let mut af = read();
+            af.recordingdate = Some(year.clone());
+            af.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), raw_values(&["1955"]), "{filename}");
+            assert_eq!(read().recordingdate, Some(year), "{filename}");
+            assert_flush_is_noop(&path);
+
+            // Clearing the recording date removes the tag.
+            let mut af = read();
+            af.recordingdate = None;
+            af.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), None, "{filename}");
+            assert_eq!(read().recordingdate, None, "{filename}");
+            assert_flush_is_noop(&path);
+        }
+    }
+
+    const VORBIS_COMMENT_FILES: [&str; 3] = ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"];
+
+    #[test]
+    fn test_flush_recordingdate_vorbis_comment_key_case() {
+        for filename in VORBIS_COMMENT_FILES {
+            let path = test_file("flush_recordingdate_key_case", filename);
+            AudioTags::from_file(&path).unwrap().flush(false, true).unwrap();
+
+            // Other taggers write the key in uppercase. It is the same tag.
+            RawTags::open(&path)
+                .set("RECORDINGDATE", &["1955-06-10/1955-06-16"])
+                .save();
+            let contents = std::fs::read(&path).unwrap();
+            let mut state = read_audio_file_state(false, &path).unwrap();
+            assert_eq!(
+                state.tags.recordingdate,
+                Some(MusicDateOrRange::Range(MusicDateRange {
+                    start: date(1955, 6, 10),
+                    end: date(1955, 6, 16),
+                })),
+                "{filename}"
+            );
+            assert!(!state.needs_tag_flush, "{filename}");
+            state.tags.flush(false, true).unwrap();
+            assert!(std::fs::read(&path).unwrap() == contents, "{filename}");
+
+            // Changing the date replaces the tag instead of adding a second one.
+            let year = MusicDateOrRange::Date(MusicDate::from_year(1981));
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.recordingdate = Some(year.clone());
+            af.flush(false, true).unwrap();
+            assert_eq!(
+                RawTags::read(&path, "recordingdate"),
+                raw_values(&["1981"]),
+                "{filename}"
+            );
+            assert_eq!(
+                AudioTags::from_file(&path).unwrap().recordingdate,
+                Some(year),
+                "{filename}"
+            );
+        }
+    }
 }
