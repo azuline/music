@@ -302,8 +302,6 @@ export function DialogHost() {
             {question.input !== undefined && (
               <input
                 className="t"
-                // The dialog is opened to type into this field.
-                // oxlint-disable-next-line jsx-a11y/no-autofocus
                 autoFocus
                 aria-label={question.title}
                 type={question.number ? "number" : "text"}
