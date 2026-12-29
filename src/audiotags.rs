@@ -2110,6 +2110,9 @@ fn vorbis_write_tag(t: &mut VorbisComments, key: &str, value: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use lofty::id3::v2::AttachedPictureFrame;
+    use lofty::picture::{MimeType, PictureInformation};
+
     use super::*;
 
     fn date(year: i32, month: u8, day: u8) -> MusicDate {
@@ -3277,6 +3280,173 @@ mod tests {
             af.releasetype = "ALBUM".to_owned();
             af.flush(false, false).unwrap();
             assert_eq!(AudioTags::from_file(&path).unwrap().releasetype, "album", "{filename}");
+        }
+    }
+
+    /// The cases of the date ranges that another tagger or an older version wrote.
+    #[test]
+    fn test_music_date_range_parse_and_format() {
+        let range = |start, end| Some(MusicDateOrRange::Range(MusicDateRange { start, end }));
+        let single = |date| Some(MusicDateOrRange::Date(date));
+        let year = MusicDate::from_year;
+        let cases = [
+            ("1804-03-01T00:00:00Z", single(date(1804, 3, 1)), "1804-03-01"),
+            ("0800", single(year(800)), "0800"),
+            ("1804 / 1808", range(year(1804), year(1808)), "1804-1808"),
+            ("0800-0900", range(year(800), year(900)), "0800-0900"),
+            (
+                "1804-03-01/1804-03-02",
+                range(date(1804, 3, 1), date(1804, 3, 2)),
+                "1804-03-01/1804-03-02",
+            ),
+            ("None", None, ""),
+            ("c. 1804", None, ""),
+            ("1804-1806-1808", None, ""),
+            ("1804-08", None, ""),
+            ("804-808", None, ""),
+        ];
+        for (input, expected, formatted) in cases {
+            let parsed = MusicDateRange::parse(input);
+            assert_eq!(parsed, expected, "parsing {input:?}");
+            if let Some(parsed) = parsed {
+                assert_eq!(parsed.to_string(), formatted, "formatting {input:?}");
+                // The canonical format parses back into the same value.
+                assert_eq!(MusicDateRange::parse(formatted), expected, "parsing {formatted:?}");
+            }
+        }
+        // A plain date is never a range.
+        assert_eq!(MusicDate::parse("1804-1808"), None);
+        assert_eq!(MusicDate::parse("1804/1808"), None);
+    }
+
+    /// Embed an image into an audio file, in addition to the images that are already embedded.
+    fn embed_art(path: &Path, data: &[u8], pic_type: PictureType) {
+        let mut raw = RawTags::open(path);
+        let description = raw.file.pictures().len().to_string();
+        let picture = Picture::unchecked(data.to_vec())
+            .pic_type(pic_type)
+            .mime_type(MimeType::Jpeg)
+            .description(description)
+            .build();
+        let information = Some(PictureInformation::default());
+        match &mut raw.file {
+            AudioFile::Mp3(m) => {
+                let frame = AttachedPictureFrame::new(TextEncoding::UTF8, picture);
+                m.id3v2_mut().unwrap().insert(Frame::Picture(frame));
+            }
+            AudioFile::Mp4(m) => m.ilst_mut().unwrap().insert_picture(picture),
+            AudioFile::Flac(m) => {
+                m.insert_picture(picture, information).unwrap();
+            }
+            AudioFile::Vorbis(m) => {
+                m.vorbis_comments_mut().insert_picture(picture, information).unwrap();
+            }
+            AudioFile::Opus(m) => {
+                m.vorbis_comments_mut().insert_picture(picture, information).unwrap();
+            }
+        }
+        raw.save();
+    }
+
+    #[test]
+    fn test_embedded_arts_order() {
+        let (front, back) = (b"front".to_vec(), b"back".to_vec());
+        for (filename, _, _) in TEST_FILES {
+            let path = test_file("embedded_arts_order", filename);
+            // Some of the test files come with an embedded image.
+            let arts = read_embedded_arts(&path).unwrap();
+            remove_embedded_arts(&path, &arts).unwrap();
+            assert!(read_embedded_arts(&path).unwrap().is_empty(), "{filename}");
+            assert!(
+                !remove_embedded_arts(&path, std::slice::from_ref(&front)).unwrap(),
+                "{filename}"
+            );
+
+            // The front cover is read first, wherever it is in the file. MP4 has no picture types:
+            // its first image is the cover.
+            if filename.ends_with(".m4a") {
+                embed_art(&path, &front, PictureType::CoverFront);
+                embed_art(&path, &back, PictureType::CoverBack);
+            } else {
+                embed_art(&path, &back, PictureType::CoverBack);
+                embed_art(&path, &front, PictureType::CoverFront);
+            }
+            assert_eq!(
+                read_embedded_arts(&path).unwrap(),
+                [front.clone(), back.clone()],
+                "{filename}"
+            );
+
+            assert!(
+                !remove_embedded_arts(&path, &[b"other".to_vec()]).unwrap(),
+                "{filename}"
+            );
+            assert!(
+                remove_embedded_arts(&path, std::slice::from_ref(&front)).unwrap(),
+                "{filename}"
+            );
+            assert_eq!(read_embedded_arts(&path).unwrap(), [back.clone()], "{filename}");
+            assert!(
+                remove_embedded_arts(&path, std::slice::from_ref(&back)).unwrap(),
+                "{filename}"
+            );
+            assert!(read_embedded_arts(&path).unwrap().is_empty(), "{filename}");
+            // The other tags are untouched.
+            assert_eq!(
+                AudioTags::from_file(&path).unwrap().releasetitle.as_deref(),
+                Some("A Cool Album"),
+                "{filename}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_flush_cleared_dates_stay_cleared() {
+        let vorbis = [("year", "1990"), ("originalyear", "1990")];
+        for (filename, aliases) in [
+            ("track1.flac", vorbis),
+            (
+                "track2.m4a",
+                [
+                    ("----:com.apple.iTunes:ORIGINALDATE", "1990-02-05"),
+                    ("----:com.apple.iTunes:ORIGINALYEAR", "1990"),
+                ],
+            ),
+            ("track3.mp3", [("TYER", "1990"), ("TORY", "1990")]),
+            ("track4.vorbis.ogg", vorbis),
+            ("track5.opus.ogg", vorbis),
+        ] {
+            let path = test_file("flush_cleared_dates", filename);
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.originaldate = Some(date(1990, 2, 5));
+            af.flush(false, true).unwrap();
+
+            // Another tagger wrote the dates to the other tags that we read them from.
+            let mut raw = RawTags::open(&path);
+            for (key, value) in aliases {
+                raw.set(key, &[value]);
+            }
+            raw.save();
+            // ID3v2.4 has neither frame: its writers drop them.
+            if !filename.ends_with(".mp3") {
+                for (key, value) in aliases {
+                    assert_eq!(RawTags::read(&path, key), raw_values(&[value]), "{filename} {key}");
+                }
+            }
+
+            // Clearing the dates clears them from those tags too, so that they do not come back.
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.releasedate, Some(date(1990, 2, 5)), "{filename}");
+            assert_eq!(af.originaldate, Some(date(1990, 2, 5)), "{filename}");
+            af.releasedate = None;
+            af.originaldate = None;
+            af.flush(false, true).unwrap();
+            let af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.releasedate, None, "{filename}");
+            assert_eq!(af.originaldate, None, "{filename}");
+            for (key, _) in aliases {
+                assert_eq!(RawTags::read(&path, key), None, "{filename} {key}");
+            }
         }
     }
 }
