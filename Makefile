@@ -18,7 +18,7 @@ test: build
 	pytest -n logical .
 
 snapshot: build
-	pytest --snapshot-update .
+	MUSIC_UPDATE_SNAPSHOTS=1 cargo test --test cli
 
 lintcheck:
 	cargo fmt --all --check
