@@ -4502,4 +4502,178 @@ mod tests {
         // And a released lock is free to take.
         drop(write_lock(c).unwrap());
     }
+
+    /// Copy a release of `testdata` into the source directory, without updating the cache.
+    fn copy_release(library: &TestLibrary, name: &str) -> PathBuf {
+        let release_dir = library.source_dir().join(name);
+        crate::testing::copy_dir(&testdata(name), &release_dir);
+        release_dir
+    }
+
+    /// The IDs of the datafiles of a release directory.
+    fn datafile_ids(release_dir: &Path) -> Vec<String> {
+        let mut ids: Vec<String> = fs::read_dir(release_dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                Some(STORED_DATA_FILE_REGEX.captures(&name)?[1].to_owned())
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn update_release(c: &Config, release_dir: &Path) {
+        update_cache_for_releases(c, Some(&[release_dir.to_path_buf()]), false, false).unwrap();
+    }
+
+    #[test]
+    fn test_update_cache_all() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        copy_release(&library, "Test Release 1");
+        copy_release(&library, "Test Release 2");
+        // The update prunes the releases that no longer exist too.
+        execute_batch(
+            c,
+            "
+            INSERT INTO releases (id, source_path, added_at, datafile_mtime, title, releasetype, disctotal, metahash)
+            VALUES ('aaaaaa', '0000-01-01T00:00:00+00:00', '999', 'nonexistent', 'aa', 'unknown', false, '0')
+            ",
+        );
+        update_cache(c, false, false).unwrap();
+        assert_eq!((count(c, "releases"), count(c, "tracks")), (2, 4));
+
+        // An update that is forced to scan in parallel reads the same library.
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        copy_release(&library, "Test Release 1");
+        copy_release(&library, "Test Release 2");
+        update_cache_for_releases(c, None, false, true).unwrap();
+        assert_eq!((count(c, "releases"), count(c, "tracks")), (2, 4));
+    }
+
+    #[test]
+    fn test_update_cache_releases() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        // A second update of a release that is fully cached changes nothing.
+        for _ in 0..2 {
+            update_release(c, &release_dir);
+            // The release directory was given an ID.
+            let ids = datafile_ids(&release_dir);
+            assert_eq!(ids.len(), 1);
+            let id = &ids[0];
+
+            let dir = release_dir.to_str().unwrap();
+            assert_eq!(
+                query(
+                    c,
+                    "
+                    SELECT id, source_path, title, releasetype, releasedate, compositiondate, recordingdate,
+                           catalognumber, new
+                    FROM releases
+                    "
+                ),
+                rows(&[&[
+                    id,
+                    dir,
+                    "I Love Blackpink",
+                    "album",
+                    "1990-02-05",
+                    "NULL",
+                    "NULL",
+                    "NULL",
+                    "1"
+                ]])
+            );
+            assert_eq!(
+                query(c, "SELECT release_id, genre FROM releases_genres ORDER BY genre"),
+                rows(&[&[id, "K-Pop"], &[id, "Pop"]])
+            );
+            assert_eq!(
+                query(c, "SELECT release_id, label FROM releases_labels"),
+                rows(&[&[id, "A Cool Label"]])
+            );
+            assert_eq!(
+                query(c, "SELECT release_id, artist, role FROM releases_artists"),
+                rows(&[&[id, "BLACKPINK", "main"]])
+            );
+            assert_eq!(
+                query(
+                    c,
+                    "
+                    SELECT source_path, title, release_id, tracknumber, discnumber, duration_seconds
+                    FROM tracks
+                    ORDER BY source_path
+                    "
+                ),
+                rows(&[
+                    &[&format!("{dir}/01.m4a"), "Track 1", id, "1", "1", "2"],
+                    &[&format!("{dir}/02.m4a"), "Track 2", id, "2", "1", "2"],
+                ])
+            );
+            assert_eq!(
+                query(
+                    c,
+                    "
+                    SELECT t.title, ta.artist, ta.role
+                    FROM tracks_artists ta JOIN tracks t ON t.id = ta.track_id
+                    ORDER BY t.title
+                    "
+                ),
+                rows(&[&["Track 1", "BLACKPINK", "main"], &["Track 2", "BLACKPINK", "main"]])
+            );
+        }
+    }
+
+    #[test]
+    fn test_update_cache_releases_ids() {
+        // The ID of a datafile is read and preserved.
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 2");
+        update_release(c, &release_dir);
+        assert_eq!(datafile_ids(&release_dir), ["ilovecarly"]);
+
+        // The IDs of a track and of its release are written to the files that do not have them.
+        let release_dir = copy_release(&library, "Test Release 3");
+        for tags in library.tags("Test Release 3") {
+            assert_eq!((tags.id, tags.release_id), (None, None));
+        }
+        update_release(c, &release_dir);
+        let release_id = datafile_ids(&release_dir).pop().unwrap();
+        let mut first_track_ids = vec![];
+        for tags in library.tags("Test Release 3") {
+            assert_eq!(tags.release_id, Some(release_id.clone()));
+            first_track_ids.push(tags.id.unwrap());
+        }
+        first_track_ids.sort();
+        let cached_ids = "SELECT id FROM tracks WHERE release_id != 'ilovecarly' ORDER BY id";
+        let first_track_ids: Vec<Vec<String>> = first_track_ids.into_iter().map(|id| vec![id]).collect();
+        assert_eq!(query(c, cached_ids), first_track_ids);
+
+        // So that they are the same after the cache is deleted and built again.
+        fs::remove_file(c.cache_database_path()).unwrap();
+        maybe_invalidate_cache_database(c).unwrap();
+        update_release(c, &release_dir);
+        assert_eq!(query(c, cached_ids), first_track_ids);
+    }
+
+    /// The relations of a release are emptied when a tag goes from some values to none.
+    #[test]
+    fn test_update_cache_releases_to_empty_multi_value_tag() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        copy_release(&library, "Test Release 1");
+        update_cache(c, false, false).unwrap();
+        assert_eq!(count(c, "releases_labels"), 1);
+        for mut tags in library.tags("Test Release 1") {
+            tags.label = vec![];
+            tags.flush(false, true).unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        assert_eq!(count(c, "releases_labels"), 0);
+    }
 }
