@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use music::audiotags::AudioTags;
@@ -694,4 +694,209 @@ fn test_fs_reload() {
     mount.unmount();
     // The unmounted process is no longer signalled.
     music(&library, &["fs", "reload"]).exits(1).run();
+}
+
+/// Add a release with many tracks to the library, for changes above the confirmation threshold.
+/// Returns the ID of the release.
+fn many_tracks_release(library: &TestLibrary, num_tracks: usize) -> String {
+    let release_dir = library.source_dir().join("Many Tracks");
+    fs::create_dir(&release_dir).unwrap();
+    for i in 0..num_tracks {
+        fs::copy(
+            testdata().join("Tagger/track2.m4a"),
+            release_dir.join(format!("{i:02}.m4a")),
+        )
+        .unwrap();
+    }
+    run(library, &["cache", "update"]);
+    let releases = json(library, &["releases", "print-all"]);
+    let matching: Vec<&Value> = releases
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|release| release["source_path"] == release_dir.to_str().unwrap())
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0]["tracks"].as_array().unwrap().len(), num_tracks);
+    matching[0]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn test_confirmation_prompts() {
+    let library = walkthrough_library();
+    let blackpink = release(&library, "I Love Blackpink");
+    let rid = blackpink["id"].as_str().unwrap();
+    // An answer that is neither yes nor no is asked for again.
+    let output = music(&library, &["releases", "run-rule", rid, "genre/add:Asked Twice"])
+        .stdin("maybe\n1\nyes\n")
+        .run();
+    assert_eq!(output.stdout.matches("Error: invalid input").count(), 2);
+    assert!(has_genre(&library, "I Love Blackpink", "Asked Twice"));
+    // An empty answer is a yes.
+    music(&library, &["releases", "run-rule", rid, "genre/add:Default"])
+        .stdin("\n")
+        .run();
+    assert!(has_genre(&library, "I Love Blackpink", "Default"));
+    // The end of the input aborts.
+    let output = music(&library, &["releases", "run-rule", rid, "genre/add:Aborted"])
+        .exits(1)
+        .run();
+    assert!(output.stderr.contains("Aborted!"));
+    assert!(!has_genre(&library, "I Love Blackpink", "Aborted"));
+    // The preview shows the old and the new value of each changed tag.
+    let output = run(
+        &library,
+        &[
+            "releases",
+            "run-rule",
+            "--dry-run",
+            rid,
+            "releasetitle/replace:Previewed",
+            "label/add:YG",
+        ],
+    );
+    assert_eq!(
+        output.stdout.lines().take(3).collect::<Vec<_>>(),
+        [
+            "Test Release 1",
+            "      releasetitle: I Love Blackpink -> Previewed",
+            "      label: ['A Cool Label'] -> ['A Cool Label', 'YG']",
+        ]
+    );
+
+    // Above 25 tracks, the number of tracks must be typed out.
+    let many = many_tracks_release(&library, 26);
+    let prompt = "Write changes to 26 tracks? Enter 26 to confirm (or 'no' to abort):";
+    let title = || json(&library, &["releases", "print", &many])["releasetitle"].clone();
+    let output = music(
+        &library,
+        &["releases", "run-rule", &many, "releasetitle/replace:Declined"],
+    )
+    .stdin("yes\n\nno\n")
+    .run();
+    assert_eq!(output.stdout.matches(prompt).count(), 3);
+    assert_ne!(title(), "Declined");
+    let output = music(
+        &library,
+        &["releases", "run-rule", &many, "releasetitle/replace:Confirmed"],
+    )
+    .stdin("25\n26\n")
+    .run();
+    assert_eq!(output.stdout.matches(prompt).count(), 2);
+    assert_eq!(title(), "Confirmed");
+    let output = music(
+        &library,
+        &["releases", "run-rule", &many, "releasetitle/replace:Aborted"],
+    )
+    .stdin("27\n")
+    .exits(1)
+    .run();
+    assert!(output.stderr.contains("Aborted!"));
+}
+
+/// An editor that is a shell script, which is passed the file to edit. Returns its path.
+fn editor(library: &TestLibrary, name: &str, script: &str) -> String {
+    let path = library.dir().join(name);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path.into_os_string().into_string().unwrap()
+}
+
+#[test]
+fn test_edit_in_editor() {
+    let library = walkthrough_library();
+    let blackpink = release(&library, "I Love Blackpink");
+    let rid = blackpink["id"].as_str().unwrap();
+    let carly = release(&library, "I Love Carly");
+    let carly_id = carly["id"].as_str().unwrap();
+    // $VISUAL is preferred to $EDITOR, so drop the one of the person that runs the tests.
+    let edit = |args: &[&str], editor: &str| music(&library, args).env("EDITOR", editor).env("VISUAL", "");
+    let title = || json(&library, &["releases", "print", rid])["releasetitle"].clone();
+
+    // The editor is passed a TOML file, and what it saves is applied.
+    let sed_title = editor(
+        &library,
+        "sed-title",
+        r#"case "$1" in *.toml) sed -i.bak 's/I Love Blackpink/Edited/' "$1";; esac"#,
+    );
+    edit(&["releases", "edit", rid], &sed_title).run();
+    assert_eq!(title(), "Edited");
+    // An editor that saves nothing, or the same text, is not an edit.
+    let noop = editor(&library, "noop", "true");
+    let output = edit(&["releases", "edit", rid], &noop).run();
+    assert!(output.stderr.contains("no metadata change detected"));
+    let touch = editor(&library, "touch", r#"touch "$1""#);
+    let output = edit(&["releases", "edit", rid], &touch).run();
+    assert!(output.stderr.contains("no metadata change detected"));
+    // An editor that fails is an error, and nothing is applied.
+    let fail = editor(&library, "fail", r#"echo broken > "$1"; exit 3"#);
+    let output = edit(&["releases", "edit", rid], &fail).exits(1).run();
+    assert!(output.stderr.contains("Editing failed"));
+    assert_eq!(title(), "Edited");
+    // The editor can be a command with arguments, and $VISUAL is preferred to $EDITOR.
+    let append = editor(&library, "append", r#"sed -i.bak "s/Edited/Edited $1/" "$2""#);
+    music(&library, &["releases", "edit", rid])
+        .env("VISUAL", &format!("{append} Twice"))
+        .env("EDITOR", "false")
+        .run();
+    assert_eq!(title(), "Edited Twice");
+
+    // An edit that fails to apply is saved to a file that the edit can be resumed from.
+    let break_toml = editor(&library, "break-toml", r#"echo 'lalala' >> "$1""#);
+    let output = edit(&["releases", "edit", rid], &break_toml).exits(1).run();
+    assert!(output.stdout.contains("ReleaseEditFailedError"));
+    let resume_files = entries_with(&library.dir().join("cache"), "failed-release-edit.");
+    assert_eq!(resume_files.len(), 1);
+    let fix_toml = editor(
+        &library,
+        "fix-toml",
+        r#"sed -i.bak -e '$d' -e 's/Edited Twice/Resumed/' "$1""#,
+    );
+    edit(
+        &["releases", "edit", "--resume", resume_files[0].to_str().unwrap(), rid],
+        &fix_toml,
+    )
+    .run();
+    assert_eq!(title(), "Resumed");
+    assert!(!resume_files[0].exists());
+
+    // Collages and playlists are edited as one line per entry. Reverse the lines.
+    let reverse = editor(
+        &library,
+        "reverse",
+        r#"sed -n '1!G;h;$p' "$1" > "$1.tmp" && cat "$1.tmp" > "$1""#,
+    );
+    run(&library, &["collages", "create", "Rose Gold"]);
+    run(&library, &["collages", "add-release", "Rose Gold", rid]);
+    run(
+        &library,
+        &[
+            "collages",
+            "add-release",
+            "Rose Gold",
+            carly["source_path"].as_str().unwrap(),
+        ],
+    );
+    let collage_releases = || strings(&json(&library, &["collages", "print", "Rose Gold"])["releases"], "id");
+    edit(&["collages", "edit", "Rose Gold"], &reverse).run();
+    assert_eq!(collage_releases(), [carly_id, rid]);
+    let output = edit(&["collages", "edit", "Rose Gold"], &noop).run();
+    assert!(output.stderr.contains("metadata file not submitted"));
+    // Deleting a line removes the entry.
+    let first_line = editor(&library, "first-line", r#"sed -i.bak '2,$d' "$1""#);
+    edit(&["collages", "edit", "Rose Gold"], &first_line).run();
+    assert_eq!(collage_releases(), [carly_id]);
+
+    let mut tracks = strings(&carly["tracks"], "id");
+    run(&library, &["playlists", "create", "Lala Lisa"]);
+    for track in strings(&carly["tracks"], "source_path") {
+        run(&library, &["playlists", "add-track", "Lala Lisa", &track]);
+    }
+    let playlist = library.source_dir().join("!playlists/Lala Lisa.toml");
+    edit(&["playlists", "edit", playlist.to_str().unwrap()], &reverse).run();
+    tracks.reverse();
+    assert_eq!(
+        strings(&json(&library, &["playlists", "print", "Lala Lisa"])["tracks"], "id"),
+        tracks
+    );
 }
