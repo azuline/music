@@ -2108,6 +2108,21 @@ fn vorbis_write_tag(t: &mut VorbisComments, key: &str, value: Option<&str>) {
     }
 }
 
+/// Embed a front cover into an M4A file, in addition to the images that are already embedded, for
+/// the tests of the modules that extract cover arts.
+#[cfg(test)]
+pub(crate) fn embed_m4a_cover(path: &Path, data: &[u8]) {
+    let mut file = open_audio_file(path, true).unwrap();
+    let AudioFile::Mp4(m) = &mut file else {
+        panic!("{} is not an M4A file", path.display());
+    };
+    let picture = Picture::unchecked(data.to_vec())
+        .pic_type(PictureType::CoverFront)
+        .build();
+    m.ilst_mut().unwrap().insert_picture(picture);
+    file.save(path).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use lofty::id3::v2::AttachedPictureFrame;

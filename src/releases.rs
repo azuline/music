@@ -1533,6 +1533,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::cache::{get_tracks_of_release, list_releases, update_cache};
     use crate::testing::TestLibrary;
 
     /// The modification time of every file of the source directory.
@@ -1645,5 +1646,283 @@ mod tests {
         let before = mtimes(&source);
         reflush_releases(c, None, Some(true), Some(false)).unwrap();
         assert_eq!(mtimes(&source), before);
+    }
+
+    /// A library that holds a copy of the first test release only, and the directory and the ID of
+    /// the release.
+    fn single_release_library() -> (TestLibrary, PathBuf, String) {
+        let library = TestLibrary::empty();
+        let release_dir = library.source_dir().join("Test Release 1");
+        crate::testing::copy_dir(&crate::testing::testdata().join("Test Release 1"), &release_dir);
+        update_cache(&library.config, false, false).unwrap();
+        let id = library.release_id("Test Release 1");
+        (library, release_dir, id)
+    }
+
+    /// The names of the files of a directory and of its subdirectories.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        mtimes(dir).into_iter().map(|(path, _)| path).collect()
+    }
+
+    fn datafile(release_dir: &Path, id: &str) -> toml::Table {
+        fs::read_to_string(release_dir.join(format!(".rose.{id}.toml")))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_delete_release() {
+        let (library, release_dir, id) = single_release_library();
+        delete_release(&library.config, &id).unwrap();
+        assert!(!release_dir.exists());
+        assert!(list_releases(&library.config, None, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_toggle_release_new_and_favorite() {
+        let (library, release_dir, id) = single_release_library();
+        let c = &library.config;
+        // The flags of the datafile and of the cache.
+        let flags = |key: &str| -> (bool, bool) {
+            let release = get_release(c, &id).unwrap().unwrap();
+            let cached = if key == "new" { release.new } else { release.favorite };
+            (datafile(&release_dir, &id)[key].as_bool().unwrap(), cached)
+        };
+
+        // A release starts as new and not as a favorite. A toggle is written to the datafile and to
+        // the cache.
+        assert_eq!(flags("new"), (true, true));
+        toggle_release_new(c, &id).unwrap();
+        assert_eq!(flags("new"), (false, false));
+        toggle_release_new(c, &id).unwrap();
+        assert_eq!(flags("new"), (true, true));
+
+        assert_eq!(flags("favorite"), (false, false));
+        toggle_release_favorite(c, &id).unwrap();
+        assert_eq!(flags("favorite"), (true, true));
+        toggle_release_favorite(c, &id).unwrap();
+        assert_eq!(flags("favorite"), (false, false));
+    }
+
+    #[test]
+    fn test_release_cover_art() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let image = library.dir().join("folder.jpg");
+        fs::write(&image, "lalala").unwrap();
+        let release_dir = library.source_dir().join("Test Release 1");
+        crate::testing::copy_dir(&crate::testing::testdata().join("Test Release 1"), &release_dir);
+        for old_image in ["folder.png", "cover.jpeg"] {
+            fs::write(release_dir.join(old_image), "").unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        let id = library.release_id("Test Release 1");
+
+        // The new cover art replaces every cover art of the release, and no other file is touched.
+        set_release_cover_art(c, &id, &image).unwrap();
+        let cover = release_dir.join("cover.jpg");
+        assert_eq!(fs::read_to_string(&cover).unwrap(), "lalala");
+        assert!(!release_dir.join("folder.png").exists());
+        assert!(!release_dir.join("cover.jpeg").exists());
+        assert_eq!(fs::read_dir(&release_dir).unwrap().count(), 5);
+        assert_eq!(
+            get_release(c, &id).unwrap().unwrap().cover_image_path,
+            Some(cover.clone())
+        );
+
+        delete_release_cover_art(c, &id).unwrap();
+        assert!(!cover.exists());
+        assert_eq!(get_release(c, &id).unwrap().unwrap().cover_image_path, None);
+    }
+
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0 a jpeg";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n a png";
+
+    /// The test releases come with embedded cover arts: a `single_release_library` without them.
+    /// The cache is not updated after their removal.
+    fn release_without_arts() -> (TestLibrary, PathBuf, String) {
+        let (library, release_dir, id) = single_release_library();
+        for track in ["01.m4a", "02.m4a"] {
+            let path = release_dir.join(track);
+            remove_embedded_arts(&path, &read_embedded_arts(&path).unwrap()).unwrap();
+        }
+        (library, release_dir, id)
+    }
+
+    fn arts(release_dir: &Path, track: &str) -> Vec<Vec<u8>> {
+        read_embedded_arts(&release_dir.join(track)).unwrap()
+    }
+
+    fn embed(release_dir: &Path, track: &str, data: &[u8]) {
+        crate::audiotags::embed_m4a_cover(&release_dir.join(track), data);
+    }
+
+    #[test]
+    fn test_reflush_releases_extract_covers() {
+        let (library, release_dir, id) = release_without_arts();
+        let c = &library.config;
+        let ids = Some(std::slice::from_ref(&id));
+        embed(&release_dir, "01.m4a", PNG);
+        embed(&release_dir, "02.m4a", PNG);
+        update_cache(c, false, false).unwrap();
+        let mut extracting = c.clone();
+        extracting.extract_embedded_cover_arts = true;
+
+        // Embedded cover arts are left alone unless extraction is turned on by the configuration or
+        // the argument.
+        reflush_releases(c, ids, None, None).unwrap();
+        reflush_releases(&extracting, None, None, Some(false)).unwrap();
+        assert!(!release_dir.join("cover.png").exists());
+        assert_eq!(arts(&release_dir, "01.m4a"), [PNG]);
+
+        reflush_releases(&extracting, ids, None, None).unwrap();
+        assert_eq!(fs::read(release_dir.join("cover.png")).unwrap(), PNG);
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert!(arts(&release_dir, "02.m4a").is_empty());
+        let release = get_release(c, &id).unwrap().unwrap();
+        assert_eq!(release.cover_image_path, Some(release_dir.join("cover.png")));
+        assert_eq!(get_tracks_of_release(c, &Arc::new(release)).unwrap().len(), 2);
+
+        // A second run is a no-op.
+        reflush_releases(c, ids, None, Some(true)).unwrap();
+        assert_eq!(fs::read(release_dir.join("cover.png")).unwrap(), PNG);
+    }
+
+    #[test]
+    fn test_reflush_releases_extract_covers_does_not_write_through_symlink() {
+        let (library, release_dir, _) = release_without_arts();
+        embed(&release_dir, "01.m4a", PNG);
+        let outside = library.dir().join("outside.png");
+        std::os::unix::fs::symlink(&outside, release_dir.join("cover.png")).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+
+        // A dangling symlink at the path of the cover art is neither followed nor replaced.
+        reflush_releases(&library.config, None, None, Some(true)).unwrap();
+        assert!(!outside.exists());
+        assert!(release_dir.join("cover.png").is_symlink());
+        assert_eq!(arts(&release_dir, "01.m4a"), [PNG]);
+    }
+
+    #[test]
+    fn test_reflush_releases_extract_covers_external_cover() {
+        // The cache finds cover arts in the subdirectories of the release too, so they count as
+        // external covers.
+        let (library, release_dir, id) = release_without_arts();
+        let c = &library.config;
+        let ids = Some(std::slice::from_ref(&id));
+        let external = release_dir.join("Scans/folder.jpg");
+        let larger_jpeg = [JPEG, b" that is larger"].concat();
+        fs::create_dir(release_dir.join("Scans")).unwrap();
+        fs::write(&external, &larger_jpeg).unwrap();
+        embed(&release_dir, "01.m4a", PNG);
+        embed(&release_dir, "02.m4a", JPEG);
+        embed(&release_dir, "02.m4a", b"a back cover");
+        update_cache(c, false, false).unwrap();
+        let files_before = files(&release_dir);
+
+        // The external cover is larger than the embedded ones: it is kept and every embedded image
+        // is removed.
+        reflush_releases(c, ids, None, Some(true)).unwrap();
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert!(arts(&release_dir, "02.m4a").is_empty());
+        assert_eq!(files(&release_dir), files_before);
+        assert_eq!(fs::read(&external).unwrap(), larger_jpeg);
+
+        // Later runs have nothing to do: no file is written.
+        let before = mtimes(&release_dir);
+        reflush_releases(c, None, None, Some(true)).unwrap();
+        assert_eq!(mtimes(&release_dir), before);
+
+        // An embedded cover of the same size does not replace the external cover.
+        fs::write(&external, "x".repeat(PNG.len())).unwrap();
+        embed(&release_dir, "01.m4a", PNG);
+        reflush_releases(c, ids, None, Some(true)).unwrap();
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert_eq!(files(&release_dir), files_before);
+
+        // An embedded cover that is larger than every external cover replaces them.
+        let larger_png = [PNG, b" that is larger"].concat();
+        fs::write(release_dir.join("front.png"), "small").unwrap();
+        embed(&release_dir, "01.m4a", JPEG);
+        embed(&release_dir, "02.m4a", &larger_png);
+        reflush_releases(c, ids, None, Some(true)).unwrap();
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert!(arts(&release_dir, "02.m4a").is_empty());
+        assert!(!external.exists());
+        assert!(!release_dir.join("front.png").exists());
+        assert_eq!(fs::read(release_dir.join("cover.png")).unwrap(), larger_png);
+        assert_eq!(
+            get_release(c, &id).unwrap().unwrap().cover_image_path,
+            Some(release_dir.join("cover.png"))
+        );
+
+        // The larger embedded cover can replace the cover art file that it is written to.
+        let largest_png = [PNG, b" that is even larger"].concat();
+        embed(&release_dir, "01.m4a", &largest_png);
+        reflush_releases(c, ids, None, Some(true)).unwrap();
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert_eq!(fs::read(release_dir.join("cover.png")).unwrap(), largest_png);
+    }
+
+    #[test]
+    fn test_reflush_releases_extract_covers_differing_and_unsupported_images() {
+        // The largest embedded cover wins, and the others are removed with it.
+        let (library, release_dir, _) = release_without_arts();
+        embed(&release_dir, "01.m4a", JPEG);
+        embed(&release_dir, "02.m4a", PNG);
+        update_cache(&library.config, false, false).unwrap();
+        reflush_releases(&library.config, None, None, Some(true)).unwrap();
+        assert_eq!(fs::read(release_dir.join("cover.png")).unwrap(), PNG);
+        assert!(!release_dir.join("cover.jpg").exists());
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert!(arts(&release_dir, "02.m4a").is_empty());
+
+        // An image that is not a JPEG or a PNG cannot be extracted. It is kept, as the release has
+        // no other cover art.
+        let gif = b"GIF89a a gif that is larger than the other images";
+        let (library, release_dir, id) = release_without_arts();
+        let ids = Some(std::slice::from_ref(&id));
+        embed(&release_dir, "01.m4a", gif);
+        update_cache(&library.config, false, false).unwrap();
+        let files_before = files(&release_dir);
+        reflush_releases(&library.config, ids, None, Some(true)).unwrap();
+        assert_eq!(arts(&release_dir, "01.m4a"), [gif]);
+        assert_eq!(files(&release_dir), files_before);
+
+        // It never becomes the cover art, whatever its size: it is removed once the release has
+        // another cover art.
+        embed(&release_dir, "02.m4a", JPEG);
+        reflush_releases(&library.config, ids, None, Some(true)).unwrap();
+        assert_eq!(fs::read(release_dir.join("cover.jpg")).unwrap(), JPEG);
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert!(arts(&release_dir, "02.m4a").is_empty());
+    }
+
+    #[test]
+    fn test_reflush_releases_extract_covers_configured_stems_and_exts() {
+        let (library, release_dir, id) = release_without_arts();
+        let ids = Some(std::slice::from_ref(&id));
+        // Without a cover art stem, no file that we could write would be recognized as a cover art.
+        let mut c = library.config.clone();
+        c.cover_art_stems = vec![];
+        embed(&release_dir, "01.m4a", JPEG);
+        update_cache(&c, false, false).unwrap();
+        let files_before = files(&release_dir);
+        reflush_releases(&c, ids, None, Some(true)).unwrap();
+        assert_eq!(arts(&release_dir, "01.m4a"), [JPEG]);
+        assert_eq!(files(&release_dir), files_before);
+
+        // The cover art is written with a configured stem and extension.
+        c.cover_art_stems = vec!["front".to_owned()];
+        c.valid_art_exts = vec!["jpeg".to_owned()];
+        update_cache(&c, false, false).unwrap();
+        reflush_releases(&c, ids, None, Some(true)).unwrap();
+        assert_eq!(fs::read(release_dir.join("front.jpeg")).unwrap(), JPEG);
+        assert!(arts(&release_dir, "01.m4a").is_empty());
+        assert_eq!(
+            get_release(&c, &id).unwrap().unwrap().cover_image_path,
+            Some(release_dir.join("front.jpeg"))
+        );
     }
 }
