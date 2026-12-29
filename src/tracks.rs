@@ -254,7 +254,7 @@ mod tests {
         let c = &library.config;
         let action = Action::parse("tracktitle/replace:Bop", None, None).unwrap();
         let id = library.tags("Test Release 2")[0].id.clone().unwrap();
-        run_actions_on_track(c, &id, &[action.clone()], &mut ExecuteOptions::default()).unwrap();
+        run_actions_on_track(c, &id, std::slice::from_ref(&action), &mut ExecuteOptions::default()).unwrap();
         assert_eq!(library.tags("Test Release 2")[0].tracktitle.as_deref(), Some("Bop"));
         assert_eq!(get_track(c, &id).unwrap().unwrap().tracktitle, "Bop");
 

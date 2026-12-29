@@ -2919,7 +2919,7 @@ pub(crate) mod tests {
                 start: date(1804, 3, 1),
                 end: date(1808, 12, 22),
             });
-            af.compositiondate = Some(full.clone());
+            af.compositiondate = Some(full);
             af.flush(false, true).unwrap();
             assert_eq!(
                 RawTags::read(&path, key),
@@ -2953,7 +2953,7 @@ pub(crate) mod tests {
             // A single date replaces the range, and clearing the date removes the tag.
             let mut af = AudioTags::from_file(&path).unwrap();
             let single = MusicDateOrRange::Date(MusicDate::from_year(1808));
-            af.compositiondate = Some(single.clone());
+            af.compositiondate = Some(single);
             af.flush(false, true).unwrap();
             assert_eq!(RawTags::read(&path, key), raw_values(&["1808"]), "{filename}");
             assert_eq!(
@@ -3014,7 +3014,7 @@ pub(crate) mod tests {
                 (june_range, "1955-06-10/1955-06-16"),
                 (year_range(1981, 1982), "1981-1982"),
             ] {
-                af.recordingdate = Some(recordingdate.clone());
+                af.recordingdate = Some(recordingdate);
                 af.flush(false, true).unwrap();
                 assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
                 af = read();
@@ -3038,7 +3038,7 @@ pub(crate) mod tests {
                 ("1955-06-10T09:30:00", MusicDateOrRange::Date(date(1955, 6, 10))),
             ] {
                 RawTags::open(&path).set(key, &[raw]).save();
-                assert_eq!(read().recordingdate, Some(lenient.clone()), "{filename} {raw}");
+                assert_eq!(read().recordingdate, Some(lenient), "{filename} {raw}");
                 assert_flush_is_noop(&path);
                 assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
                 // It survives a rewrite of the file for another change too.
@@ -3048,7 +3048,7 @@ pub(crate) mod tests {
                 assert_eq!(RawTags::read(&path, key), raw_values(&[raw]), "{filename}");
                 let mut af = read();
                 assert_eq!(af.tracktitle, Some(format!("Changed {raw}")), "{filename}");
-                assert_eq!(af.recordingdate, Some(lenient.clone()), "{filename} {raw}");
+                assert_eq!(af.recordingdate, Some(lenient), "{filename} {raw}");
                 // And setting the same date again does not rewrite it.
                 af.recordingdate = Some(lenient);
                 af.flush(false, true).unwrap();
@@ -3073,7 +3073,7 @@ pub(crate) mod tests {
             // Setting the recording date replaces the date that we cannot read.
             let year = MusicDateOrRange::Date(MusicDate::from_year(1955));
             let mut af = read();
-            af.recordingdate = Some(year.clone());
+            af.recordingdate = Some(year);
             af.flush(false, true).unwrap();
             assert_eq!(RawTags::read(&path, key), raw_values(&["1955"]), "{filename}");
             assert_eq!(read().recordingdate, Some(year), "{filename}");
@@ -3118,7 +3118,7 @@ pub(crate) mod tests {
             // Changing the date replaces the tag instead of adding a second one.
             let year = MusicDateOrRange::Date(MusicDate::from_year(1981));
             let mut af = AudioTags::from_file(&path).unwrap();
-            af.recordingdate = Some(year.clone());
+            af.recordingdate = Some(year);
             af.flush(false, true).unwrap();
             assert_eq!(
                 RawTags::read(&path, "recordingdate"),
@@ -3413,7 +3413,11 @@ pub(crate) mod tests {
                 remove_embedded_arts(&path, std::slice::from_ref(&front)).unwrap(),
                 "{filename}"
             );
-            assert_eq!(read_embedded_arts(&path).unwrap(), [back.clone()], "{filename}");
+            assert_eq!(
+                read_embedded_arts(&path).unwrap(),
+                std::slice::from_ref(&back),
+                "{filename}"
+            );
             assert!(
                 remove_embedded_arts(&path, std::slice::from_ref(&back)).unwrap(),
                 "{filename}"

@@ -3090,7 +3090,7 @@ mod tests {
             "releasetitle:Blackpink",
             &[&format!("{tag}/replace:{first}-{last}")],
         );
-        assert_eq!(dates("Test Release 1"), [Some(span.clone()), Some(span.clone())]);
+        assert_eq!(dates("Test Release 1"), [Some(span), Some(span)]);
         assert_eq!(dates("Test Release 2"), [None, None]);
         let release = list_releases(&library.config, None, false)
             .unwrap()
@@ -3120,7 +3120,7 @@ mod tests {
             &[&format!("{tag}/sed:{last}$:{moved}")],
         );
         let span = Some(years(first, moved));
-        assert_eq!(dates("Test Release 1"), [span.clone(), span]);
+        assert_eq!(dates("Test Release 1"), [span, span]);
 
         // Full dates are separated by a slash, which is the action delimiter and so is doubled.
         execute(
@@ -3132,7 +3132,7 @@ mod tests {
             start: MusicDate::new(first, Some(3), Some(1)),
             end: MusicDate::new(moved, Some(12), Some(22)),
         }));
-        assert_eq!(dates("Test Release 1"), [span.clone(), span]);
+        assert_eq!(dates("Test Release 1"), [span, span]);
         assert_eq!(matched(&format!("^{first}-03-01//{moved}-12-22$")), ["Test Release 1"]);
 
         // A sed action can collapse the range into a single date.
@@ -3142,7 +3142,7 @@ mod tests {
             &[&format!("{tag}/sed://.*$:")],
         );
         let single = Some(date(first, Some(3), Some(1)));
-        assert_eq!(dates("Test Release 1"), [single.clone(), single]);
+        assert_eq!(dates("Test Release 1"), [single, single]);
     }
 
     #[test]
@@ -3151,8 +3151,8 @@ mod tests {
         check_date_range_rules(
             &library,
             "compositiondate",
-            |tags| tags.compositiondate.clone(),
-            |release| release.compositiondate.clone(),
+            |tags| tags.compositiondate,
+            |release| release.compositiondate,
             (1804, 1808, 1810),
         );
         let span = Some(years(1804, 1808));
@@ -3193,8 +3193,8 @@ mod tests {
         check_date_range_rules(
             &library,
             "recordingdate",
-            |tags| tags.recordingdate.clone(),
-            |release| release.recordingdate.clone(),
+            |tags| tags.recordingdate,
+            |release| release.recordingdate,
             (1955, 1959, 1961),
         );
         let span = Some(years(1955, 1959));

@@ -3116,8 +3116,8 @@ mod tests {
             id: library.release_id("Test Release 1"),
             key: "compositiondate",
             atom: "----:net.sunsetglow.rose:COMPOSITIONDATE",
-            read: |tags| tags.compositiondate.clone(),
-            cached: |release| release.compositiondate.clone(),
+            read: |tags| tags.compositiondate,
+            cached: |release| release.compositiondate,
         };
         edit.check(1804, 1808, 1810);
     }
@@ -3131,8 +3131,8 @@ mod tests {
             id: library.release_id("Test Release 1"),
             key: "recordingdate",
             atom: "----:net.sunsetglow.rose:RECORDINGDATE",
-            read: |tags| tags.recordingdate.clone(),
-            cached: |release| release.recordingdate.clone(),
+            read: |tags| tags.recordingdate,
+            cached: |release| release.recordingdate,
         };
         edit.check(1955, 1959, 1961);
 
@@ -3161,7 +3161,7 @@ mod tests {
             start: MusicDate::new(1955, Some(6), Some(10)),
             end: MusicDate::new(1955, Some(6), Some(16)),
         }));
-        assert_eq!(edit.read_everywhere(), [range.clone(), range.clone(), range]);
+        assert_eq!(edit.read_everywhere(), [range, range, range]);
         let written = Some(vec![week.to_owned()]);
         assert_eq!(edit.raw(), [written.clone(), written]);
 

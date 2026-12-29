@@ -2107,9 +2107,9 @@ mod tests {
         let positive = |raw: &str| listed(&parse(raw), false);
         assert_eq!(listed(&nested, true), [a.clone(), b.clone(), c.clone(), d.clone()]);
         assert_eq!(listed(&nested, false), [a.clone(), c.clone()]);
-        assert_eq!(listed(&a, false), [a.clone()]);
+        assert_eq!(listed(&a, false), std::slice::from_ref(&a));
         assert_eq!(positive("not genre:a"), []);
-        assert_eq!(positive("not not genre:a"), [a.clone()]);
+        assert_eq!(positive("not not genre:a"), std::slice::from_ref(&a));
         assert_eq!(positive("not not not genre:a"), []);
         assert_eq!(positive("not (genre:a and genre:b)"), []);
         assert_eq!(
@@ -2117,7 +2117,7 @@ mod tests {
             [b.clone(), c.clone()]
         );
         // The same matcher written twice is two matchers, one of which may be negated.
-        assert_eq!(positive("genre:a and not genre:a"), [a.clone()]);
+        assert_eq!(positive("genre:a and not genre:a"), std::slice::from_ref(&a));
 
         // Expressions that are logically equivalent evaluate the same for every combination of
         // matches of the needles a, b, and c.
