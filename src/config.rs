@@ -434,6 +434,331 @@ impl VirtualFSConfig {
     }
 }
 
+/// A view of the web app: an entry of its sidebar. It has the shape of a view of the virtual
+/// filesystem without the path templates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebViewConfig {
+    pub name: String,
+    pub entity: VirtualViewEntity,
+    pub matcher: Option<MatcherExpression>,
+}
+
+impl WebViewConfig {
+    /// The views to use when none are configured: the default views of the virtual filesystem,
+    /// without the numbers that order their directories.
+    pub fn defaults(t: &PathTemplateConfig) -> Vec<WebViewConfig> {
+        VirtualViewConfig::defaults(t)
+            .into_iter()
+            .map(|view| WebViewConfig {
+                name: view
+                    .name
+                    .split_once(". ")
+                    .map_or(view.name.as_str(), |(_, name)| name)
+                    .to_owned(),
+                entity: view.entity,
+                matcher: view.matcher,
+            })
+            .collect()
+    }
+
+    /// Modifies `data` by deleting any keys read. The error is the reason that the view is invalid.
+    fn parse(data: &mut Table) -> Result<WebViewConfig, String> {
+        let name = match data.remove("name") {
+            Some(Value::String(name)) if !name.is_empty() => normalize_unicode(&name).into_owned(),
+            Some(Value::String(_)) => return Err("`name` must not be empty".to_owned()),
+            Some(name) => return Err(format!("`name` must be a str: got {}", type_name(&name))),
+            None => return Err("Missing key `name`".to_owned()),
+        };
+        let entity = data.remove("entity").ok_or("Missing key `entity`")?;
+        let entity = match &entity {
+            Value::String(x) => VirtualViewEntity::ALL.into_iter().find(|entity| entity.as_str() == x),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            let entities: Vec<_> = VirtualViewEntity::ALL.iter().map(VirtualViewEntity::as_str).collect();
+            format!("`entity` must be one of {}: got {}", entities.join(", "), repr(&entity))
+        })?;
+        let matcher = match data.remove("matcher") {
+            None => None,
+            Some(Value::String(matcher)) => {
+                if matches!(entity, VirtualViewEntity::Collage | VirtualViewEntity::Playlist) {
+                    return Err(format!("`matcher` is not supported for {entity} views"));
+                }
+                Some(Matcher::parse(&matcher, "matcher").map_err(|e| e.to_string())?)
+            }
+            Some(matcher) => return Err(format!("`matcher` must be a str: got {}", type_name(&matcher))),
+        };
+        Ok(WebViewConfig { name, entity, matcher })
+    }
+}
+
+/// A share between 0 and 1. It is finite, which is what makes it `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fraction(f64);
+
+impl Eq for Fraction {}
+
+impl Fraction {
+    pub fn new(value: f64) -> Option<Fraction> {
+        (0.0..=1.0).contains(&value).then_some(Fraction(value))
+    }
+
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// The settings of the tables of one kind (`releases`, `tracks`, ...) in the web app.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebTableConfig {
+    /// The columns shown, in order. The web app's defaults apply when unset.
+    pub columns: Option<Vec<String>>,
+    /// The columns that appear on their own, when they are pinned on or off.
+    pub auto_columns: Option<Vec<String>>,
+    /// The widths in pixels of the columns that were resized.
+    pub widths: IndexMap<String, i64>,
+    /// The columns to sort by; a `-` prefix sorts descending.
+    pub sort: Option<Vec<String>>,
+}
+
+/// The kinds of table whose settings `[web.ui.tables]` holds.
+pub const WEB_TABLE_KINDS: [&str; 8] = [
+    "releases",
+    "tracks",
+    "artists",
+    "genres",
+    "descriptors",
+    "labels",
+    "collages",
+    "playlists",
+];
+
+/// The state of the web app's interface that is configuration: `[web.ui]`. The web app writes these
+/// options when a table or a pane is changed in the browser, and they are the only options that it
+/// can write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebUiConfig {
+    pub sidebar_width: Option<i64>,
+    pub detail_width: Option<i64>,
+    /// The share of the final column that the tracks table takes.
+    pub detail_split: Option<Fraction>,
+    pub tables: IndexMap<String, WebTableConfig>,
+}
+
+impl WebUiConfig {
+    /// Modifies `data` by deleting any keys read. The error is (key, reason).
+    fn parse(data: &mut Table) -> Result<WebUiConfig, (String, String)> {
+        let mut ui = WebUiConfig::default();
+        for (key, width) in [
+            ("sidebar_width", &mut ui.sidebar_width),
+            ("detail_width", &mut ui.detail_width),
+        ] {
+            *width = match data.remove(key) {
+                None => None,
+                Some(Value::Integer(n)) if n > 0 => Some(n),
+                Some(value) => {
+                    return Err((
+                        key.to_owned(),
+                        format!("Must be a positive int: got {}", repr(&value)),
+                    ));
+                }
+            };
+        }
+        ui.detail_split = match data.remove("detail_split") {
+            None => None,
+            Some(value) => Some(
+                match value {
+                    Value::Float(x) => Fraction::new(x),
+                    Value::Integer(n) => Fraction::new(n as f64),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    (
+                        "detail_split".to_owned(),
+                        format!("Must be a number between 0 and 1: got {}", repr(&value)),
+                    )
+                })?,
+            ),
+        };
+        match data.get_mut("tables") {
+            None => {}
+            Some(Value::Table(tables)) => {
+                for kind in WEB_TABLE_KINDS {
+                    let key = |option: &str| format!("tables.{kind}.{option}");
+                    let table = match tables.get_mut(kind) {
+                        None => continue,
+                        Some(Value::Table(table)) => table,
+                        Some(value) => {
+                            return Err((
+                                format!("tables.{kind}"),
+                                format!("Must be a table: got {}", type_name(value)),
+                            ));
+                        }
+                    };
+                    let mut names = |option: &str| match table.remove(option) {
+                        None => Ok(None),
+                        Some(value) => string_list(value, "Each column must be of type str")
+                            .map(Some)
+                            .map_err(|e| (key(option), e)),
+                    };
+                    let columns = names("columns")?;
+                    let auto_columns = names("auto_columns")?;
+                    let sort = names("sort")?;
+                    let mut widths = IndexMap::new();
+                    match table.remove("widths") {
+                        None => {}
+                        Some(Value::Table(raw)) => {
+                            for (column, width) in raw {
+                                match width {
+                                    Value::Integer(n) if n > 0 => widths.insert(column, n),
+                                    width => {
+                                        return Err((
+                                            key("widths"),
+                                            format!("Each width must be a positive int: got {}", repr(&width)),
+                                        ));
+                                    }
+                                };
+                            }
+                        }
+                        Some(value) => {
+                            return Err((
+                                key("widths"),
+                                format!("Must be a table of widths: got {}", type_name(&value)),
+                            ));
+                        }
+                    }
+                    if table.is_empty() {
+                        tables.remove(kind);
+                    }
+                    ui.tables.insert(
+                        kind.to_owned(),
+                        WebTableConfig {
+                            columns,
+                            auto_columns,
+                            widths,
+                            sort,
+                        },
+                    );
+                }
+                if tables.is_empty() {
+                    data.remove("tables");
+                }
+            }
+            Some(value) => {
+                return Err((
+                    "tables".to_owned(),
+                    format!("Must be a table: got {}", type_name(value)),
+                ));
+            }
+        }
+        Ok(ui)
+    }
+}
+
+/// The configuration of the web app, `[web]`. None of it affects the read cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebConfig {
+    /// The address that the server binds to. Whoever can reach it can change the library.
+    pub host: String,
+    pub port: u16,
+    /// When not empty, the server only answers requests whose `Host` header is one of these.
+    pub allowed_hosts: Vec<String>,
+    /// The entries of the sidebar, in order.
+    pub views: Vec<WebViewConfig>,
+    pub ui: WebUiConfig,
+}
+
+impl WebConfig {
+    /// Modifies `data` by deleting any keys read.
+    fn parse(cfgpath: &Path, data: &mut Table, path_templates: &PathTemplateConfig) -> Result<WebConfig, ConfigError> {
+        let cfgpath = cfgpath.display();
+        let invalid = |key: &str, reason: String| {
+            ConfigError::InvalidValue(format!(
+                "Invalid value for web.{key} in configuration file ({cfgpath}): {reason}"
+            ))
+        };
+
+        let host = match data.remove("host") {
+            None => "127.0.0.1".to_owned(),
+            Some(Value::String(host)) if !host.is_empty() => host,
+            Some(host) => return Err(invalid("host", format!("Must be an address: got {}", repr(&host)))),
+        };
+        let port = match data.remove("port") {
+            None => 6871,
+            Some(port) => match &port {
+                Value::Integer(n) => u16::try_from(*n).ok(),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("port", format!("Must be a port number: got {}", repr(&port))))?,
+        };
+        let allowed_hosts = match data.remove("allowed_hosts") {
+            None => vec![],
+            Some(hosts) => {
+                string_list(hosts, "Each host must be of type str").map_err(|e| invalid("allowed_hosts", e))?
+            }
+        };
+
+        let mut views: Vec<WebViewConfig> = vec![];
+        let rawviews = match data.remove("views") {
+            None => vec![],
+            Some(Value::Array(rawviews)) => rawviews,
+            Some(rawviews) => {
+                return Err(invalid(
+                    "views",
+                    format!("Must be a list of views: got {}", type_name(&rawviews)),
+                ));
+            }
+        };
+        let mut leftover_views = vec![];
+        for (i, rawview) in rawviews.into_iter().enumerate() {
+            let invalid_view = |reason: String| invalid("views", format!("view {}: {reason}", i + 1));
+            let Value::Table(mut rawview) = rawview else {
+                return Err(invalid_view(format!(
+                    "Each view must be a table: got {}",
+                    type_name(&rawview)
+                )));
+            };
+            let view = WebViewConfig::parse(&mut rawview).map_err(&invalid_view)?;
+            if views.iter().any(|v| v.name == view.name) {
+                return Err(invalid_view(format!(
+                    "`name` must be unique: got multiple views named {}",
+                    repr_str(&view.name)
+                )));
+            }
+            views.push(view);
+            if !rawview.is_empty() {
+                leftover_views.push(Value::Table(rawview));
+            }
+        }
+        if !leftover_views.is_empty() {
+            data.insert("views".to_owned(), Value::Array(leftover_views));
+        }
+        if views.is_empty() {
+            views = WebViewConfig::defaults(path_templates);
+        }
+
+        let ui = match data.get_mut("ui") {
+            None => WebUiConfig::default(),
+            Some(Value::Table(ui)) => {
+                let parsed = WebUiConfig::parse(ui).map_err(|(key, reason)| invalid(&format!("ui.{key}"), reason))?;
+                if ui.is_empty() {
+                    data.remove("ui");
+                }
+                parsed
+            }
+            Some(ui) => return Err(invalid("ui", format!("Must be a table: got {}", type_name(ui)))),
+        };
+
+        Ok(WebConfig {
+            host,
+            port,
+            allowed_hosts,
+            views,
+            ui,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub music_source_dir: PathBuf,
@@ -463,6 +788,7 @@ pub struct Config {
     pub stored_metadata_rules: Vec<Rule>,
 
     pub vfs: VirtualFSConfig,
+    pub web: WebConfig,
 }
 
 impl Config {
@@ -616,6 +942,12 @@ impl Config {
             Some(vfs) => return Err(invalid("vfs", &format!("Must be a table: got {}", type_name(vfs)))),
         };
 
+        let web = match data.get_mut("web") {
+            Some(Value::Table(web)) => WebConfig::parse(cfgpath, web, &path_templates)?,
+            None => WebConfig::parse(cfgpath, &mut Table::new(), &path_templates)?,
+            Some(web) => return Err(invalid("web", &format!("Must be a table: got {}", type_name(web)))),
+        };
+
         let unrecognized = unrecognized_accessors(data);
         if !unrecognized.is_empty() {
             log::warn!(
@@ -642,6 +974,7 @@ impl Config {
             path_templates,
             stored_metadata_rules,
             vfs,
+            web,
         })
     }
 
@@ -664,6 +997,16 @@ impl Config {
     /// One file per mounted virtual filesystem, named after the PID of its process.
     pub fn vfs_pids_dir(&self) -> PathBuf {
         self.cache_dir.join("vfs-pids")
+    }
+
+    pub fn web_pid_path(&self) -> PathBuf {
+        self.cache_dir.join("web.pid")
+    }
+
+    /// The thumbnails that the web app makes of the cover arts. Like the read cache, they are
+    /// derived from the source files and can be deleted at any time.
+    pub fn web_thumbnails_dir(&self) -> PathBuf {
+        self.cache_dir.join("web-thumbnails")
     }
 
     /// Validate all the path templates. This is expensive, so we don't do it when reading the

@@ -24,7 +24,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -396,20 +396,41 @@ impl Drop for WriteLock {
 
 /// Take the write lock of the library, waiting for its current holder to release it.
 pub fn write_lock(c: &Config) -> Result<WriteLock> {
+    Ok(acquire_write_lock(c, None)?.expect("waits for the lock without a deadline"))
+}
+
+/// Take the write lock of the library if its holder releases it within `timeout`. A frontend that
+/// answers a person uses this to tell them that the library is busy, instead of leaving them
+/// waiting behind a long write.
+pub fn try_write_lock(c: &Config, timeout: Duration) -> Result<Option<WriteLock>> {
+    acquire_write_lock(c, Some(Instant::now() + timeout))
+}
+
+fn acquire_write_lock(c: &Config, deadline: Option<Instant>) -> Result<Option<WriteLock>> {
     let path = c.cache_dir.join("write.lock");
     let me = thread::current().id();
     if let Some(lock) = held_write_locks().as_mut().and_then(|locks| locks.get_mut(&path))
         && lock.owner == me
     {
         lock.depth += 1;
-        return Ok(WriteLock { path });
+        return Ok(Some(WriteLock { path }));
     }
     // Every acquisition opens the file anew, so the flock also excludes the other threads of this
     // process. We wait for it without holding the table of held locks.
     fs::create_dir_all(&c.cache_dir)?;
     let file = File::options().create(true).truncate(false).write(true).open(&path)?;
     debug!("Waiting for the write lock {}", path.display());
-    file.lock()?;
+    match deadline {
+        None => file.lock()?,
+        Some(deadline) => loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+        },
+    }
     debug!("Acquired the write lock {}", path.display());
     held_write_locks().get_or_insert_default().insert(
         path.clone(),
@@ -419,7 +440,7 @@ pub fn write_lock(c: &Config) -> Result<WriteLock> {
             _file: file,
         },
     );
-    Ok(WriteLock { path })
+    Ok(Some(WriteLock { path }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4490,12 +4511,15 @@ mod tests {
             .unwrap();
         let mut output = std::io::BufReader::new(process.stdout.take().unwrap()).lines();
         let held = output.any(|line| line.unwrap().contains("held"));
+        // A frontend that does not want to wait gives up on the lock.
+        let gave_up = try_write_lock(c, short).unwrap().is_none();
         let (waiter, acquired) = start_waiter(c);
         let excluded = acquired.recv_timeout(short).is_err();
         process.kill().unwrap();
         process.wait().unwrap();
         assert!(held);
         assert!(excluded);
+        assert!(gave_up);
         acquired.recv_timeout(long).unwrap();
         waiter.join().unwrap();
 

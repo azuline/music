@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use music::cache::{self, CacheError, CaseVariantEntity, Release, ReleaseFilter, Track, TrackFilter};
-use music::config::{Config, VirtualFSConfig};
+use music::config::{Config, VirtualFSConfig, WebConfig, WebUiConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -93,6 +93,14 @@ pub fn config_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
             hide_genres_with_only_new_releases: false,
             hide_descriptors_with_only_new_releases: false,
             hide_labels_with_only_new_releases: false,
+        },
+        // The web app is not part of the Python package.
+        web: WebConfig {
+            host: String::new(),
+            port: 0,
+            allowed_hosts: vec![],
+            views: vec![],
+            ui: WebUiConfig::default(),
         },
     })
 }

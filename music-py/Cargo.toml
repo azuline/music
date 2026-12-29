@@ -17,7 +17,8 @@ doctest = false
 [dependencies]
 indexmap = "2"
 log = "0.4"
-music = { path = ".." }
+# Without the web app, which is a frontend of the `music` program.
+music = { path = "..", default-features = false }
 pyo3 = "0.30"
 
 [build-dependencies]
