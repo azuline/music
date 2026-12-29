@@ -44,12 +44,11 @@ This has some nice consequences:
 At its core, this project is a library that manages the state of a music library and exposes
 functions for working with it. Three frontends sit on top of the library: a command line interface,
 a virtual filesystem, and a watcher that updates the cache when the source directory changes. The
-frontends consume the library but are not part of it. This is visible in the crate structure:
-`music-core` is the library, and `music-cli`, `music-vfs`, and `music-watch` are the frontends. The
-three frontends are built into one program, `music`.
+frontends consume the library but are not part of it. The library and the three frontends are
+modules of one Rust package, which builds one program, `music`: each frontend is a subcommand of it.
 
 Other frontends can be built on top of the library, such as an `mpd` daemon or a `subsonic` API,
-either in Rust on `music-core` or in Python on the `music` package.
+either in Rust on the `music` crate or in Python on the `music` package.
 
 # Release & Track Identifiers
 
@@ -215,16 +214,17 @@ This project was first written in Python, to make it a quick project, but Python
 slow for a virtual filesystem. It has since been rewritten in Rust. Rust is the only implementation:
 there is no Python runtime behind the `music` program.
 
-The repository is a Cargo workspace:
+The repository is a Cargo workspace of two packages:
 
-- `music-core` is the library. It reads and writes the tags with `lofty`, keeps the read cache with
-  `rusqlite` and a bundled SQLite, and renders the path templates with MiniJinja.
-- `music-cli` is the command line interface, and builds the `music` binary. It parses its command
-  line with clap.
-- `music-vfs` is the virtual filesystem, which serves the mount with `fuser`.
-- `music-watch` is the watcher, which watches the source directory with `notify`.
-- `music-py` binds the other crates into the Python extension module `music._rust` with PyO3.
-  Maturin builds it, with the Python package around it, into the `music` wheel.
+- `music`, at the root, is the library and the `music` binary. The modules of the library read and
+  write the tags with `lofty`, keep the read cache with `rusqlite` and a bundled SQLite, and render
+  the path templates with MiniJinja. The `cli` module parses the command line with clap, the
+  `virtualfs` module serves the mount with `fuser`, and the `watcher` module watches the source
+  directory with `notify`.
+- `music-py` binds the library into the Python extension module `music._rust` with PyO3. Maturin
+  builds it, with the Python package around it, into the `music` wheel.
+
+The version of the project is the version of the workspace in `Cargo.toml`.
 
 The parallel cache update and the parallel tag writes run on the global Rayon pool. A list of IDs is bound to a query
 as one `rarray` parameter, so a query has the same number of parameters however large the library
@@ -239,17 +239,18 @@ The `music` Python package exists for scripting. It is a thin layer over `music.
 - The functions and the errors are those of the Rust library. `music/__init__.py` exports them, and
   `music/_rust.pyi` declares their types; `mypy.stubtest` checks the stubs against the module.
 - The values that the functions exchange, such as `Config`, `Release`, `Track`, `AudioTags`, and
-  `Rule`, are Python dataclasses, which the bindings construct and read. `MusicDate` and
+  `Rule`, are Python dataclasses in `music/_types.py`, which the bindings construct and read. `MusicDate` and
   `MusicDateRange` are Rust types.
 - `VirtualFS`, `mount_virtualfs`, `reload_virtualfs`, `unmount_virtualfs`,
   `validate_virtualfs_config`, and `start_watchdog` are bound like the library functions, so a
   script can mount the virtual filesystem and watch the source directory too.
 
-Errors keep the names that they had when the library was written in Python, such as
-`music.releases.ReleaseDoesNotExistError`, in both the Python package and the output of the `music`
-program, so scripts that match on them continue to work.
+The public API is what `music/__init__.py` exports: the package has no public submodules. The errors
+of the library are printed by the `music` program under the name of the module that raises them,
+such as `music.releases.ReleaseDoesNotExistError`.
 
-The behavior of the Python implementation is kept as test data. `testdata/reference` holds what the
-Python implementation reported for a set of scenarios: its tags, its cache, its mutations, its
-command line output, and its public API. The test suite compares the Rust implementation to those
-reports, so that libraries and scripts that were managed by the Python implementation remain valid.
+The tests of the behavior are Rust tests: unit tests beside each module of the library, and
+integration tests in `tests/` that run the `music` binary, mount the virtual filesystem, and run the
+watcher. The Python package has a compatibility suite, `music-py/music/public_api_test.py`, which
+checks that the public API is the one that scripts were written against
+(`testdata/public-api.json`) and that it reaches the Rust library.

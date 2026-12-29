@@ -23,13 +23,12 @@
             # Runtime deps of the Python package.
             appdirs
             tomli-w
-            # Dev tools. The tests write their audio files with mutagen.
+            # Dev tools. `scripts/update_testdata_files.py` writes the audio fixtures with mutagen.
             mutagen
             mypy
             pytest
             pytest-timeout
             pytest-xdist
-            syrupy
             ;
         };
         python-with-deps = python-pin.withPackages (_: pkgs.lib.attrsets.mapAttrsToList (a: b: b) py-deps);
