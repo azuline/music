@@ -666,3 +666,260 @@ fn test_nfd_operations() {
     vfs.rmdir(collages, nfd("Voilà").as_bytes()).unwrap();
     assert_eq!(list(vfs, collages), Vec::<String>::new());
 }
+
+/// The cover art of a directory of a mount: the listed files named `cover`, and the content of the
+/// first of them. A name that was just written resolves for a grace period, so the names are read
+/// from the listing.
+fn covers(dir: &Path) -> (Vec<String>, Vec<u8>) {
+    let names: Vec<String> = entry_names(dir)
+        .into_iter()
+        .filter(|name| Path::new(name).file_stem().is_some_and(|stem| stem == "cover"))
+        .collect();
+    let Some(name) = names.first() else {
+        return (names, vec![]);
+    };
+    // macFUSE reads a file up to the size that it last knew of, and learns the size of a file that
+    // changed underneath it when the file is looked up, but not when the file is opened.
+    let _ = fs::metadata(dir.join(name));
+    let content = fs::read(dir.join(name)).unwrap_or_default();
+    (names, content)
+}
+
+#[test]
+fn test_cover_art_actions() {
+    let library = TestLibrary::new();
+    let root = library.mount_dir();
+    let Some(_mount) = mount(&library) else { return };
+    let cover_is = |dir: &Path, name: &str, content: &str| covers(dir) == (vec![name.to_owned()], content.into());
+
+    // A release. A cover art written under any of the valid names becomes the cover art.
+    let release_dir = root.join("1. Releases/BLACKPINK - 1990. I Love Blackpink [NEW]");
+    assert!(!release_dir.join("cover.jpg").is_file());
+    fs::write(release_dir.join("folder.jpg"), "hi").unwrap();
+    wait_for_release(|| cover_is(&release_dir, "cover.jpg", "hi"));
+    // A second write to the same name.
+    fs::write(release_dir.join("cover.jpg"), "bye").unwrap();
+    wait_for_release(|| cover_is(&release_dir, "cover.jpg", "bye"));
+    // A third write with another extension replaces the cover art.
+    fs::write(release_dir.join("front.png"), "hi").unwrap();
+    wait_for_release(|| cover_is(&release_dir, "cover.png", "hi"));
+
+    // A playlist, whose cover art can also be deleted.
+    let playlist_dir = root.join("8. Playlists/Lala Lisa");
+    assert!(playlist_dir.join("cover.jpg").is_file());
+    fs::write(playlist_dir.join("folder.jpg"), "hi").unwrap();
+    wait_for_release(|| cover_is(&playlist_dir, "cover.jpg", "hi"));
+    fs::write(playlist_dir.join("cover.jpg"), "bye").unwrap();
+    wait_for_release(|| cover_is(&playlist_dir, "cover.jpg", "bye"));
+    fs::write(playlist_dir.join("front.png"), "hi").unwrap();
+    wait_for_release(|| cover_is(&playlist_dir, "cover.png", "hi"));
+    fs::remove_file(playlist_dir.join("cover.png")).unwrap();
+    assert!(!playlist_dir.join("cover.png").exists());
+}
+
+#[test]
+fn test_delete_release() {
+    let library = TestLibrary::new();
+    let root = library.mount_dir();
+    let dirname = "NewJeans - 1990. I Love NewJeans";
+    let Some(_mount) = mount(&library) else { return };
+    // `rm -r` unlinks the files of a directory before it removes the directory, and fails if an
+    // unlink fails. So the unlink of a file that we cannot delete does nothing. Test the tool that
+    // a user deletes with.
+    let status = Command::new("rm")
+        .arg("-r")
+        .arg(root.join("1. Releases").join(dirname))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!root.join("1. Releases").join(dirname).exists());
+    assert!(!root.join("1. Releases").join(format!("{dirname} [NEW]")).is_dir());
+    assert!(!library.source_dir().join("Test Release 3").exists());
+}
+
+/// An error from an out of date cache fails the operation, and not the virtual filesystem.
+#[test]
+fn test_read_from_deleted_file() {
+    let library = TestLibrary::new();
+    let root = library.mount_dir();
+    fs::remove_file(library.source_dir().join("Test Release 1/01.m4a")).unwrap();
+    let Some(_mount) = mount(&library) else { return };
+    let track = root.join("1. Releases/BLACKPINK - 1990. I Love Blackpink [NEW]/01. Track 1.m4a");
+    assert!(fs::File::open(track).is_err());
+    // The virtual filesystem still serves. Had it crashed, the mount would be gone shortly after.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(root.join("1. Releases").is_dir());
+}
+
+#[test]
+fn test_blacklist_and_whitelist() {
+    let mut library = TestLibrary::seeded();
+    let root = library.mount_dir();
+    let listed = [
+        "2. Artists/Bass Man",
+        "3. Genres/Techno",
+        "4. Descriptors/Warm",
+        "5. Labels/Silk Music",
+    ];
+    let others = [
+        "2. Artists/Techno Man",
+        "3. Genres/Deep House",
+        "4. Descriptors/Hot",
+        "5. Labels/Native State",
+    ];
+    for (kind, shown, hidden) in [("blacklist", others, listed), ("whitelist", listed, others)] {
+        library.configure(
+            "",
+            &format!(
+                "artists_{kind} = [\"Bass Man\"]\ngenres_{kind} = [\"Techno\"]\n\
+                 descriptors_{kind} = [\"Warm\"]\nlabels_{kind} = [\"Silk Music\"]\n"
+            ),
+        );
+        let Some(_mount) = mount(&library) else { return };
+        for dir in shown {
+            assert!(root.join(dir).is_dir(), "{kind}: {dir}");
+        }
+        for dir in hidden {
+            assert!(!root.join(dir).exists(), "{kind}: {dir}");
+        }
+    }
+}
+
+#[test]
+fn test_pinned() {
+    let mut library = TestLibrary::seeded();
+    let root = library.mount_dir();
+    let pinned = "artists_pinned = [\"Techno Man\"]\ngenres_pinned = [\"Techno\"]\n\
+                  descriptors_pinned = [\"Warm\"]\nlabels_pinned = [\"Silk Music\"]\n";
+    let first = |dir: &str| entry_names(&root.join(dir)).remove(0);
+    library.configure("", pinned);
+    {
+        let Some(_mount) = mount(&library) else { return };
+        // Pinned entries are prefixed with `!`, so they sort first. Unpinned entries are unchanged.
+        assert_eq!(first("2. Artists"), "!Techno Man");
+        assert_eq!(first("3. Genres"), "!Techno");
+        assert_eq!(first("4. Descriptors"), "!Warm");
+        assert_eq!(first("5. Labels"), "!Silk Music");
+        assert!(root.join("2. Artists/Bass Man").is_dir());
+        // The unprefixed names of the pinned entries no longer exist.
+        for dir in [
+            "2. Artists/Techno Man",
+            "3. Genres/Techno",
+            "4. Descriptors/Warm",
+            "5. Labels/Silk Music",
+        ] {
+            assert!(!root.join(dir).exists(), "{dir}");
+        }
+        // The pinned directories contain the same releases and tracks as they would unpinned.
+        for dir in [
+            "2. Artists/!Techno Man",
+            "3. Genres/!Techno",
+            "4. Descriptors/!Warm",
+            "5. Labels/!Silk Music",
+        ] {
+            assert!(root.join(dir).join(R1_VNAME).join("01. Track 1.m4a").is_file(), "{dir}");
+            assert!(
+                root.join(dir)
+                    .join(ALL_TRACKS)
+                    .join("Techno Man & Bass Man - 2023. Release 1 - Track 1.m4a")
+                    .is_file(),
+                "{dir}"
+            );
+        }
+    }
+    // The prefix is configurable.
+    library.configure("", &format!("{pinned}pinned_prefix = \"+ \"\n"));
+    let Some(_mount) = mount(&library) else { return };
+    assert_eq!(first("2. Artists"), "+ Techno Man");
+    assert!(!root.join("2. Artists/!Techno Man").exists());
+    assert!(
+        root.join("3. Genres/+ Techno")
+            .join(R1_VNAME)
+            .join("01. Track 1.m4a")
+            .is_file()
+    );
+}
+
+#[test]
+fn test_hide_new_release_classifiers() {
+    let mut library = TestLibrary::seeded();
+    library.configure(
+        "",
+        "hide_genres_with_only_new_releases = true\nhide_descriptors_with_only_new_releases = true\n\
+         hide_labels_with_only_new_releases = true\n",
+    );
+    let Some(_mount) = mount(&library) else { return };
+    assert_paths(
+        &library.mount_dir(),
+        &[
+            "!3. Genres/Modern Classical",
+            "!4. Descriptors/Wet",
+            "!5. Labels/Native State",
+            "3. Genres/Deep House/",
+            "3. Genres/House/",
+            "4. Descriptors/Warm/",
+            "5. Labels/Silk Music/",
+        ],
+    );
+}
+
+/// Swapping the configuration against the FUSE operations without a mount, as the CI of macOS
+/// cannot mount a FUSE filesystem. The reload signal and the command are tested end to end in the
+/// tests of the command line.
+#[test]
+fn test_reload() {
+    let mut library = TestLibrary::new();
+    let mut vfs = VirtualFS::new(Arc::new(library.config.clone()));
+    let vfs = &mut vfs;
+    let release = "BLACKPINK - 1990. I Love Blackpink [NEW]";
+    let artists_inode = walk(vfs, "2. Artists").unwrap();
+    let release_inode = walk(vfs, &format!("1. Releases/{release}")).unwrap();
+    let track_inode = walk(vfs, &format!("1. Releases/{release}/01. Track 1.m4a")).unwrap();
+    assert_eq!(list(vfs, artists_inode), ["BLACKPINK", "Carly Rae Jepsen", "NewJeans"]);
+    // Start reading a track and listing a directory under the first configuration.
+    let track_fh = vfs.open(track_inode, libc::O_RDONLY).unwrap();
+    let head = vfs.read(track_fh, 0, 256).unwrap();
+    let dir_fh = vfs.opendir(release_inode).unwrap();
+    let root_fh = vfs.opendir(ROOT_INODE).unwrap();
+    // And start writing a cover art.
+    let (cover_fh, _) = vfs
+        .create(release_inode, b"cover.png", libc::O_CREAT | libc::O_WRONLY)
+        .unwrap();
+    vfs.write(cover_fh, 0, b"hello").unwrap();
+
+    library.configure(
+        "",
+        "artists_blacklist = [\"BLACKPINK\"]\n\
+         [[vfs.views]]\nname = \"Albums\"\nentity = \"release\"\n\
+         path_templates.release = \"{{ releasetitle }}\"\n\
+         [[vfs.views]]\nname = \"2. Artists\"\nentity = \"artist\"\n",
+    );
+    vfs.reload(Arc::new(library.config.clone()));
+
+    // A listing that was opened before the reload completes with the entries it was opened with,
+    // but those entries do not resolve anymore.
+    let names: Vec<String> = read_entries(vfs, root_fh).into_iter().map(|(name, _)| name).collect();
+    assert!(names.contains(&"1. Releases".to_owned()));
+    vfs.releasedir(root_fh);
+    assert_eq!(walk(vfs, "1. Releases"), Err(FsError::ENOENT));
+    // The new views, names, and blacklist are served, to old and new inodes alike.
+    assert_eq!(list(vfs, ROOT_INODE), ["2. Artists", "Albums"]);
+    assert_eq!(list(vfs, artists_inode), ["Carly Rae Jepsen", "NewJeans"]);
+    let albums = walk(vfs, "Albums").unwrap();
+    assert!(list(vfs, albums).contains(&"I Love Blackpink".to_owned()));
+    // The paths that the new configuration does not serve are gone.
+    for inode in [track_inode, release_inode] {
+        assert_eq!(vfs.getattr(inode).err(), Some(FsError::ENOENT));
+    }
+    assert!(walk(vfs, "2. Artists/BLACKPINK").is_err());
+    // The handles opened before the reload keep working until they are released.
+    assert_eq!(vfs.read(track_fh, 0, 256).unwrap(), head);
+    vfs.release(track_fh).unwrap();
+    let entries: Vec<String> = vfs.readdir(dir_fh, 0).into_iter().map(|(name, _, _)| name).collect();
+    assert_eq!(entries[..2], [".", ".."]);
+    vfs.releasedir(dir_fh);
+    // Including the write that was in flight.
+    vfs.release(cover_fh).unwrap();
+    let album = walk(vfs, "Albums/I Love Blackpink").unwrap();
+    assert!(list(vfs, album).contains(&"cover.png".to_owned()));
+}
