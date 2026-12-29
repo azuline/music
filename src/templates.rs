@@ -1375,4 +1375,588 @@ mod tests {
             assert!(render(&invalid.text, &debussy().0).is_err());
         }
     }
+
+    fn empty_release() -> Release {
+        Release {
+            id: String::new(),
+            source_path: PathBuf::new(),
+            cover_image_path: None,
+            added_at: "0000-01-01T00:00:00Z".to_owned(),
+            datafile_mtime: "999".to_owned(),
+            releasetitle: String::new(),
+            releasetype: "unknown".to_owned(),
+            releasedate: None,
+            originaldate: None,
+            compositiondate: None,
+            recordingdate: None,
+            edition: None,
+            catalognumber: None,
+            media: None,
+            new: false,
+            favorite: false,
+            rating: None,
+            disctotal: 1,
+            genres: vec![],
+            parent_genres: vec![],
+            secondary_genres: vec![],
+            parent_secondary_genres: vec![],
+            descriptors: vec![],
+            labels: vec![],
+            releaseartists: ArtistMapping::default(),
+            metahash: "0".to_owned(),
+        }
+    }
+
+    fn empty_track(release: Release) -> Track {
+        Track {
+            id: String::new(),
+            source_path: PathBuf::from("hi.m4a"),
+            source_mtime: String::new(),
+            tracktitle: String::new(),
+            tracknumber: String::new(),
+            tracktotal: 1,
+            discnumber: String::new(),
+            duration_seconds: 0,
+            trackartists: ArtistMapping::default(),
+            metahash: "0".to_owned(),
+            release: Arc::new(release),
+        }
+    }
+
+    fn artists(names: &[&str]) -> Vec<Artist> {
+        names.iter().map(|name| Artist::new(*name)).collect()
+    }
+
+    fn range(start: MusicDate, end: MusicDate) -> Option<MusicDateOrRange> {
+        Some(MusicDateRange { start, end }.into())
+    }
+
+    #[test]
+    fn test_default_templates_of_sparse_tags() {
+        let templates = PathTemplateConfig::default();
+        let release_of = |t: &PathTemplate, r: &Release, position: Option<&str>| {
+            evaluate_release_template(t, r, None, position).unwrap()
+        };
+        let track_of = |t: &PathTemplate, x: &Track, position: Option<&str>| {
+            evaluate_track_template(t, x, None, position).unwrap()
+        };
+
+        let mut release = empty_release();
+        release.releasetitle = "Title".to_owned();
+        release.releasedate = Some(MusicDate::from_year(2023));
+        release.releaseartists = ArtistMapping {
+            main: artists(&["A1", "A2", "A3"]),
+            guest: artists(&["BB"]),
+            producer: artists(&["PP"]),
+            ..Default::default()
+        };
+        release.releasetype = "single".to_owned();
+        assert_eq!(
+            release_of(&templates.source.release, &release, None),
+            "A1, A2 & A3 (feat. BB) (prod. PP) - 2023. Title - Single"
+        );
+        assert_eq!(
+            release_of(&templates.collages.release, &release, Some("4")),
+            "4. A1, A2 & A3 (feat. BB) (prod. PP) - 2023. Title - Single"
+        );
+
+        // A release with only a title.
+        let mut release = empty_release();
+        release.releasetitle = "Title".to_owned();
+        assert_eq!(
+            release_of(&templates.source.release, &release, None),
+            "Unknown Artists - Title"
+        );
+        assert_eq!(
+            release_of(&templates.collages.release, &release, Some("4")),
+            "4. Unknown Artists - Title"
+        );
+
+        let mut track = empty_track(empty_release());
+        track.tracknumber = "2".to_owned();
+        track.tracktitle = "Trick".to_owned();
+        assert_eq!(track_of(&templates.source.track, &track, None), "02. Trick.m4a");
+        assert_eq!(
+            track_of(&templates.playlists, &track, Some("4")),
+            "4. Unknown Artists - Trick.m4a"
+        );
+
+        // The disc number is written for a release of several discs, and the guests of the track.
+        let mut release = empty_release();
+        release.disctotal = 2;
+        let mut track = empty_track(release);
+        track.discnumber = "4".to_owned();
+        track.tracknumber = "2".to_owned();
+        track.tracktitle = "Trick".to_owned();
+        track.trackartists = ArtistMapping {
+            main: artists(&["Main"]),
+            guest: artists(&["Hi", "High", "Hye"]),
+            ..Default::default()
+        };
+        assert_eq!(
+            track_of(&templates.source.track, &track, None),
+            "04-02. Trick (feat. Hi, High & Hye).m4a"
+        );
+        assert_eq!(
+            track_of(&templates.playlists, &track, Some("4")),
+            "4. Main (feat. Hi, High & Hye) - Trick.m4a"
+        );
+    }
+
+    /// A complicated template for classical music.
+    #[test]
+    fn test_classical() {
+        let template = PathTemplate::new(
+            "
+            {% if new %}{{ '{N}' }}{% endif %}
+            {{ releaseartists.composer | map(attribute='name') | map('sortorder') | arrayfmt }} -
+            {% if compositiondate %}{{ compositiondate }}.{% endif %}
+            {{ releasetitle }}
+            performed by {{ releaseartists | artistsfmt(omit=[\"composer\"]) }}
+            {% if releasedate %}({{ releasedate }}){% endif %}
+            ",
+        );
+        assert_eq!(
+            evaluate_release_template(&template, &debussy().0, None, None).as_deref(),
+            Ok("Debussy, Claude - 1907. Images performed by Cleveland Orchestra under Pierre Boulez (1992)")
+        );
+    }
+
+    const DATE_TEMPLATE: &str = "
+        {{ releasetitle }}
+        {% if DATE %}
+        [{{ DATE }}]
+        {{ DATE.year }}
+        {% if DATE.end %}
+        {{ DATE.start }} to {{ DATE.end }}
+        ({{ DATE.start.year }}-{{ DATE.end.year }})
+        {% else %}
+        (single)
+        {% endif %}
+        {% else %}
+        Unknown
+        {% endif %}
+        ";
+
+    #[test]
+    fn test_compositiondate() {
+        let template = PathTemplate::new(DATE_TEMPLATE.replace("DATE", "compositiondate"));
+        let eval = |r: &Release| evaluate_release_template(&template, r, None, None).unwrap();
+        let (mut release, mut track) = debussy();
+
+        // Only a range has a start and an end.
+        assert_eq!(eval(&release), "Images [1907] 1907 (single)");
+
+        release.compositiondate = range(MusicDate::from_year(1905), MusicDate::from_year(1912));
+        assert_eq!(eval(&release), "Images [1905-1912] 1905 1905 to 1912 (1905-1912)");
+        track.release = Arc::new(release.clone());
+        assert_eq!(
+            evaluate_track_template(&template, &track, None, None).as_deref(),
+            Ok("Images [1905-1912] 1905 1905 to 1912 (1905-1912).opus")
+        );
+
+        release.compositiondate = range(MusicDate::new(1905, Some(10), Some(1)), MusicDate::from_year(1912));
+        assert_eq!(
+            eval(&release),
+            "Images [1905-10-01/1912] 1905 1905-10-01 to 1912 (1905-1912)"
+        );
+
+        release.compositiondate = None;
+        assert_eq!(eval(&release), "Images Unknown");
+    }
+
+    #[test]
+    fn test_recordingdate() {
+        let template = PathTemplate::new(DATE_TEMPLATE.replace("DATE", "recordingdate"));
+        let eval = |r: &Release| evaluate_release_template(&template, r, None, None).unwrap();
+        let (mut release, track) = debussy();
+
+        // The recording date is available in release and track templates, and can be a range.
+        assert_eq!(eval(&release), "Images [1990-1991] 1990 1990 to 1991 (1990-1991)");
+        assert_eq!(
+            evaluate_track_template(&template, &track, None, None).as_deref(),
+            Ok("Images [1990-1991] 1990 1990 to 1991 (1990-1991).opus")
+        );
+
+        release.recordingdate = range(
+            MusicDate::new(1955, Some(6), Some(10)),
+            MusicDate::new(1955, Some(6), Some(16)),
+        );
+        assert_eq!(
+            eval(&release),
+            "Images [1955-06-10/1955-06-16] 1955 1955-06-10 to 1955-06-16 (1955-1955)"
+        );
+
+        // Only a range has a start and an end.
+        release.recordingdate = Some(MusicDate::new(1981, Some(4), Some(22)).into());
+        assert_eq!(eval(&release), "Images [1981-04-22] 1981 (single)");
+        // It does not change the composition date.
+        assert_eq!(
+            render("{{ compositiondate }} {{ recordingdate }}", &release).as_deref(),
+            Ok("1907 1981-04-22")
+        );
+
+        // Most releases do not have one.
+        assert_eq!(eval(&kimlip().0), "Kim Lip Unknown");
+    }
+
+    #[test]
+    fn test_evaluate_release_template() {
+        let (release, _) = kimlip();
+        let cases = [
+            ("{{ descriptors[:2] }}", "['Female Vocalist', 'Mellow']"),
+            ("{{ new }}|{{ favorite }}|{{ disctotal > 1 }}", "True|False|False"),
+            ("{{ none }}|{{ true }}|{{ false }}", "None|True|False"),
+            (
+                "{{ 1.0 }}|{{ 1.5 }}|{{ 10 / 4 }}|{{ 10 // 4 }}|{{ 2 ** 3 }}|{{ 7 % 3 }}",
+                "1.0|1.5|2.5|2|8|1",
+            ),
+            (
+                "{{ disctotal }}|{{ catalognumber }}|{{ releasetype }}",
+                "1|CMCC11088|single",
+            ),
+            ("{{ added_at }}|{{ added_at[:10] }}", "2023-04-20:23:45Z|2023-04-20"),
+            ("{{ releasedate }}|{{ originaldate }}", "2017-05-23|2017-05-23"),
+            ("{{ releasedate or 'x' }}|{{ compositiondate or 'x' }}", "2017-05-23|x"),
+            // Only a range has a start and an end.
+            ("[{{ releasedate.start }}{{ compositiondate.end }}]", "[]"),
+            (
+                "{{ releaseartists.main | map(attribute='name') | list }}",
+                "['Kim Lip']",
+            ),
+            (
+                "{{ releaseartists }}",
+                "ArtistMapping(main=[Artist(name='Kim Lip', alias=False)], guest=[], remixer=[], producer=[], \
+                 composer=[], conductor=[], djmixer=[])",
+            ),
+            ("{{ 'ep' | releasetypefmt }}", "EP"),
+            // The builtins of Jinja.
+            (
+                "{{ genres | map('lower') | list }}",
+                "['k-pop', 'dance-pop', 'contemporary r&b']",
+            ),
+            (
+                "{{ genres | length }}|{{ genres | first }}|{{ genres | join('; ') }}",
+                "3|K-Pop|K-Pop; Dance-Pop; Contemporary R&B",
+            ),
+            (
+                "{{ releasetitle | upper }}|{{ releasetitle | replace('i', 'y') }}|{{ edition | default('x') }}",
+                "KIM LIP|Kym Lyp|None",
+            ),
+            (
+                "{% for g in genres %}{{ loop.index }}:{{ g }} {% endfor %}",
+                "1:K-Pop 2:Dance-Pop 3:Contemporary R&B",
+            ),
+            ("{{ 'K-Pop' in genres }}|{{ 'x' not in genres }}", "True|True"),
+            // An undefined variable is empty, and so is a variable of tracks in a release template.
+            (
+                "[{{ undefinedvar }}{{ tracktitle }}]{% if undefinedvar %}a{% else %}b{% endif %}",
+                "[]b",
+            ),
+            // Whitespace is collapsed and stripped. A zero-width space is not whitespace.
+            (
+                "  a\n\n  b\t\tc\x1cd \x0b e\u{a0}f\u{3000}g\u{200b}h  ",
+                "a b c d e f g\u{200b}h",
+            ),
+            ("  {{ releasetitle }}\n", "Kim Lip"),
+            ("", ""),
+        ];
+        for (template, expected) in cases {
+            assert_eq!(
+                render(template, &release).as_deref(),
+                Ok(expected),
+                "rendering {template:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_evaluate_track_template() {
+        let (_, track) = debussy();
+        let template = PathTemplate::new(
+            "{{ tracknumber }}|{{ tracktotal }}|{{ discnumber }}|{{ disctotal }}|{{ duration_seconds }}|\
+             {{ trackartists | artistsfmt }}|{{ tracktitle }}|{{ releasetitle }}|{{ compositiondate.year }}|\
+             [{{ context.genre }}]|{{ position }}",
+        );
+        // Without a context and a position. The extension of the track's file is appended.
+        assert_eq!(
+            evaluate_track_template(&template, &track, None, None).as_deref(),
+            Ok(
+                "1|6|1|2|444|Claude Debussy performed by Cleveland Orchestra under Pierre Boulez|Gigues: Modéré|Images|\
+                 1907|[]|None.opus"
+            )
+        );
+        let context = PathContext {
+            genre: Some("K-Pop".to_owned()),
+            ..Default::default()
+        };
+        let with_context = evaluate_track_template(&template, &track, Some(&context), Some("3")).unwrap();
+        assert!(with_context.ends_with("|[K-Pop]|3.opus"), "{with_context}");
+    }
+
+    #[test]
+    fn test_artistsfmt_filter() {
+        let (mut release, _) = kimlip();
+        let mut fmt = |mapping: ArtistMapping, template: &str| {
+            release.releaseartists = mapping;
+            render(template, &release).unwrap()
+        };
+        let plain = "{{ releaseartists | artistsfmt }}";
+        let of = |names: &[&str]| artists(names);
+        let alias = Artist {
+            name: "Alias".to_owned(),
+            alias: true,
+        };
+        assert_eq!(fmt(ArtistMapping::default(), plain), "Unknown Artists");
+        let main = |names: &[&str]| ArtistMapping {
+            main: of(names),
+            ..Default::default()
+        };
+        assert_eq!(fmt(main(&["A", "B"]), plain), "A & B");
+        assert_eq!(fmt(main(&["A", "B", "C"]), plain), "A, B & C");
+        assert_eq!(fmt(main(&["A", "B", "C", "D"]), plain), "A et al.");
+        // Aliases are not written.
+        let mut aliased = main(&["A"]);
+        aliased.main.extend([alias.clone(), Artist::new("B")]);
+        assert_eq!(fmt(aliased, plain), "A & B");
+        let only_alias = ArtistMapping {
+            main: vec![alias],
+            ..Default::default()
+        };
+        assert_eq!(fmt(only_alias, plain), "Unknown Artists");
+        let mapping = ArtistMapping {
+            main: of(&["A"]),
+            djmixer: of(&["B"]),
+            composer: of(&["C"]),
+            ..Default::default()
+        };
+        assert_eq!(fmt(mapping, plain), "B pres. A");
+        let mapping = ArtistMapping {
+            main: of(&["A"]),
+            composer: of(&["C"]),
+            conductor: of(&["D"]),
+            ..Default::default()
+        };
+        assert_eq!(fmt(mapping, plain), "C performed by A under D");
+        let mapping = ArtistMapping {
+            main: of(&["A"]),
+            guest: of(&["B"]),
+            producer: of(&["C"]),
+            remixer: of(&["D"]),
+            ..Default::default()
+        };
+        assert_eq!(fmt(mapping, plain), "A (feat. B) (prod. C)");
+        // The path is stripped, so only guests render without the space before them.
+        let mapping = ArtistMapping {
+            guest: of(&["B"]),
+            ..Default::default()
+        };
+        assert_eq!(fmt(mapping, plain), "(feat. B)");
+        let everyone = ArtistMapping {
+            main: of(&["A"]),
+            djmixer: of(&["B"]),
+            composer: of(&["C"]),
+            conductor: of(&["D"]),
+            guest: of(&["B"]),
+            producer: of(&["C"]),
+            ..Default::default()
+        };
+        assert_eq!(fmt(everyone.clone(), plain), "B pres. A under D (feat. B) (prod. C)");
+        // Omitting the DJ mixer reveals the composer.
+        assert_eq!(
+            fmt(everyone.clone(), "{{ releaseartists | artistsfmt(omit=['djmixer']) }}"),
+            "C performed by A under D (feat. B) (prod. C)"
+        );
+        assert_eq!(
+            fmt(
+                everyone,
+                "{{ releaseartists | artistsfmt(omit=['djmixer', 'composer', 'conductor', 'guest', 'producer']) }}"
+            ),
+            "A"
+        );
+    }
+
+    /// A template that fails to render is an error for a track too, instead of a bogus path.
+    #[test]
+    fn test_evaluate_template_render_error() {
+        let (release, track) = kimlip();
+        for template in [
+            "{{ undefinedvar.attr }}",
+            "{{ releasedate.year.nope.nope }}",
+            "{{ 1 + 'a' }}",
+            "{{ 1 / 0 }}",
+            "{{ releasetitle | int | arrayfmt }}",
+            "{{ releasetitle | artistsfmt }}",
+            "{{ '5' | rjust(3, 'ab') }}",
+            // The documented differences from Jinja2. MiniJinja has no methods of Python values and
+            // no % formatting, and not every builtin filter of Jinja2 is a builtin filter of it.
+            "{{ releasetitle.upper() }}",
+            "{{ tracknumber.rjust(2, '0') }}",
+            "{{ '%02d' % 5 }}",
+            "{{ releasetitle | wordcount }}",
+        ] {
+            let e = render(template, &release).unwrap_err();
+            assert_eq!(e.key, "", "{template:?}");
+            let e = evaluate_track_template(&PathTemplate::new(template), &track, None, None).unwrap_err();
+            assert_eq!(e.key, "", "{template:?}");
+        }
+    }
+
+    /// Syntax errors and unknown filters and tests are reported for every template of the
+    /// configuration, with the key of the template.
+    #[test]
+    fn test_path_template_parse_invalid() {
+        let valid = PathTemplate::new("{{ releasetitle }}");
+        let valid_triad = PathTemplateTriad {
+            release: valid.clone(),
+            track: valid.clone(),
+            all_tracks: valid,
+        };
+        for invalid in [
+            "{% if %}",
+            "{{ releasetitle",
+            "{% for x in genres %}",
+            "{{ releasetitle | nope }}",
+            "{{ releasetitle is nope }}",
+            // The filters and tests of a branch that is not rendered are validated too.
+            "{% if compositiondate %}{{ releasetitle | nope }}{% endif %}",
+            "{% if releasetitle is nope %}{% endif %}",
+        ] {
+            let invalid = PathTemplate::new(invalid);
+            for key in ["release", "track", "all_tracks"] {
+                let mut triad = valid_triad.clone();
+                match key {
+                    "release" => triad.release = invalid.clone(),
+                    "track" => triad.track = invalid.clone(),
+                    _ => triad.all_tracks = invalid.clone(),
+                }
+                let e = triad.parse().unwrap_err();
+                assert_eq!(e.key, key, "{invalid:?}");
+                assert!(e.message.starts_with("Failed to compile template: "), "{e}");
+            }
+
+            let names: Vec<&str> = PathTemplateConfig::default()
+                .triads()
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            assert_eq!(names.len(), 12);
+            for (i, name) in names.iter().enumerate() {
+                for key in ["release", "track", "all_tracks"] {
+                    let mut triad = valid_triad.clone();
+                    match key {
+                        "release" => triad.release = invalid.clone(),
+                        "track" => triad.track = invalid.clone(),
+                        _ => triad.all_tracks = invalid.clone(),
+                    }
+                    let mut config = PathTemplateConfig::default();
+                    *triad_mut(&mut config, i) = triad;
+                    assert_eq!(config.parse().unwrap_err().key, format!("{name}.{key}"));
+                }
+            }
+        }
+    }
+
+    /// The triad of the configuration at the index of `PathTemplateConfig::triads`.
+    fn triad_mut(config: &mut PathTemplateConfig, index: usize) -> &mut PathTemplateTriad {
+        let PathTemplateConfig {
+            source,
+            releases,
+            releases_favorite,
+            releases_new,
+            releases_added_on,
+            releases_released_on,
+            artists,
+            genres,
+            descriptors,
+            labels,
+            loose_tracks,
+            collages,
+            playlists: _,
+        } = config;
+        [
+            source,
+            releases,
+            releases_favorite,
+            releases_new,
+            releases_added_on,
+            releases_released_on,
+            artists,
+            genres,
+            descriptors,
+            labels,
+            loose_tracks,
+            collages,
+        ]
+        .into_iter()
+        .nth(index)
+        .unwrap()
+    }
+
+    #[test]
+    fn test_path_template_value() {
+        let template = PathTemplate::new("{{ releasetitle }}");
+        assert_eq!(template.text, "{{ releasetitle }}");
+        assert_eq!(template, PathTemplate::new("{{ releasetitle }}"));
+        assert_ne!(template, PathTemplate::new("{{ tracktitle }}"));
+        assert_eq!(template.clone(), template);
+        // A template is not validated until it is parsed or evaluated.
+        assert_eq!(PathTemplate::new("{% if %}").text, "{% if %}");
+    }
+
+    #[test]
+    fn test_get_sample_music() {
+        let source = Path::new("/music");
+        let samples = get_sample_music(source);
+        let titles: Vec<(&str, &str)> = samples
+            .iter()
+            .map(|(r, t)| (r.releasetitle.as_str(), t.tracktitle.as_str()))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("Kim Lip", "Eclipse"),
+                ("Young Forever (花樣年華)", "House of Cards"),
+                ("Images", "Gigues: Modéré"),
+            ]
+        );
+        for (release, track) in &samples {
+            assert_eq!(&*track.release, release);
+            assert_eq!(release.source_path.parent(), Some(source));
+            assert_eq!(track.source_path.parent(), Some(release.source_path.as_path()));
+        }
+        let templates = PathTemplateConfig::default();
+        let releases: Vec<String> = samples
+            .iter()
+            .map(|(r, _)| evaluate_release_template(&templates.source.release, r, None, None).unwrap())
+            .collect();
+        assert_eq!(
+            releases,
+            [
+                "Kim Lip - 2017. Kim Lip - Single [NEW]",
+                "BTS - 2016. Young Forever (花樣年華)",
+                "Claude Debussy performed by Cleveland Orchestra under Pierre Boulez - 1992. Images",
+            ]
+        );
+        let tracks: Vec<String> = samples
+            .iter()
+            .map(|(_, t)| evaluate_track_template(&templates.source.track, t, None, None).unwrap())
+            .collect();
+        assert_eq!(
+            tracks,
+            [
+                "01. Eclipse.opus",
+                "02-05. House of Cards.opus",
+                "01-01. Gigues: Modéré.opus"
+            ]
+        );
+        assert_eq!(
+            evaluate_track_template(&templates.releases_added_on.release, &samples[0].1, None, None).as_deref(),
+            Ok("[2023-04-20] Kim Lip - 2017. Kim Lip - Single [NEW].opus")
+        );
+        assert_eq!(
+            evaluate_release_template(&templates.releases_released_on.release, &samples[1].0, None, None).as_deref(),
+            Ok("[2016] BTS - 2016. Young Forever (花樣年華)")
+        );
+    }
 }
