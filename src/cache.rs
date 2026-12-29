@@ -255,14 +255,8 @@ fn json_string_array(xs: &[String]) -> String {
     format!("[{}]", xs.iter().map(|x| json_string(x)).collect::<Vec<_>>().join(", "))
 }
 
-/// "Migrate" the database. If the schema in the database does not match that on disk, then nuke the
-/// database and recreate it from scratch. Otherwise, no op.
-///
-/// We can do this because the database is just a read cache. It is not source-of-truth for any of
-/// its own data.
-pub fn maybe_invalidate_cache_database(c: &Config) -> Result<()> {
-    let schema_hash = sha256_hex(CACHE_SCHEMA.as_bytes());
-
+/// The hash of the configuration fields that the contents of the cache depend on.
+pub(crate) fn config_hash(c: &Config) -> String {
     // Hash a subset of the config fields to use as the cache hash, which invalidates the cache on
     // change. These are the fields that affect cache population. Invalidating the cache on config
     // change ensures that the cache is consistent with the config.
@@ -280,7 +274,18 @@ pub fn maybe_invalidate_cache_database(c: &Config) -> Result<()> {
         // Whether flushing a track's tags would change the file depends on this.
         c.write_parent_genres,
     );
-    let config_hash = sha256_hex(config_hash_fields.as_bytes());
+    sha256_hex(config_hash_fields.as_bytes())
+}
+
+/// "Migrate" the database. If the schema in the database does not match that on disk, then nuke the
+/// database and recreate it from scratch. Otherwise, no op.
+///
+/// We can do this because the database is just a read cache. It is not source-of-truth for any of
+/// its own data.
+pub fn maybe_invalidate_cache_database(c: &Config) -> Result<()> {
+    let schema_hash = sha256_hex(CACHE_SCHEMA.as_bytes());
+
+    let config_hash = config_hash(c);
 
     debug!("beginning database migration process via cache invalidation schema hashes");
     debug!(

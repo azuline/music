@@ -33,6 +33,14 @@ toml = { version = "1.2", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }
 
+[dev-dependencies]
+# The tests in `tests/` run the `music` binary over the libraries of `src/testing.rs`.
+music = { path = ".", features = ["testing"] }
+
+[features]
+# Builds the test libraries of `src/testing.rs` into the library.
+testing = []
+
 [lints]
 workspace = true
 

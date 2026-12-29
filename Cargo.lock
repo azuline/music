@@ -690,6 +690,7 @@ dependencies = [
  "lofty",
  "log",
  "minijinja",
+ "music",
  "nix",
  "notify",
  "rayon",

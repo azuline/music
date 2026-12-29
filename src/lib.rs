@@ -14,8 +14,8 @@ pub mod releases;
 pub mod rule_parser;
 pub mod rules;
 pub mod templates;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod tracks;
 pub mod virtualfs;
 pub mod watcher;
