@@ -1437,4 +1437,411 @@ mod tests {
             assert!(message.contains(expected_part), "{body:?}: {message}");
         }
     }
+
+    #[test]
+    fn test_config_stored_metadata_rules_boolean_expression() {
+        use crate::rule_parser::{Matcher, Pattern, Tag};
+
+        let dir = TestDir::new();
+        let m = |tag: Tag, needle: &str, case_insensitive: bool| {
+            MatcherExpression::Matcher(Matcher::new([tag], Pattern::new(needle, case_insensitive)))
+        };
+        let not = |x: MatcherExpression| MatcherExpression::Not(Box::new(x));
+
+        // Boolean expressions can be split over multiple lines with multi-line strings. Literal
+        // strings (single quotes) keep double quotes and backslashes as they are, basic strings
+        // (double quotes) need them escaped.
+        let c = dir
+            .parse(
+                r#"
+[[stored_metadata_rules]]
+matcher = """
+(genre:^K-Pop$ or "genre:^Dream Pop$")
+and not label:"^SM Entertainment$"
+"""
+actions = ["genre/add:Pop"]
+ignore = ["""
+releasetitle:Live
+or not releasetype:^album$
+"""]
+
+[[stored_metadata_rules]]
+matcher = '''
+not (
+    tracktitle:"^Intro$" and
+    not 'releaseartist:^Guns N'' Roses$'
+) or
+    tracktitle:'(Live)$':i
+'''
+actions = ["tracktitle/replace:x"]
+
+[[stored_metadata_rules]]
+matcher = "not \"tracktitle:^The \"\"Best\"\" Song$\" and genre:'not'"
+actions = ["genre/replace:Best"]
+"#,
+            )
+            .unwrap();
+        let rules = &c.stored_metadata_rules;
+        let parsed: Vec<_> = rules.iter().map(|r| (r.matcher.clone(), r.ignore.clone())).collect();
+        assert_eq!(
+            parsed,
+            [
+                (
+                    MatcherExpression::And(vec![
+                        MatcherExpression::Or(vec![
+                            m(Tag::Genre, "^K-Pop$", false),
+                            m(Tag::Genre, "^Dream Pop$", false)
+                        ]),
+                        not(m(Tag::Label, "^SM Entertainment$", false)),
+                    ]),
+                    vec![MatcherExpression::Or(vec![
+                        m(Tag::ReleaseTitle, "Live", false),
+                        not(m(Tag::ReleaseType, "^album$", false)),
+                    ])],
+                ),
+                (
+                    MatcherExpression::Or(vec![
+                        not(MatcherExpression::And(vec![
+                            m(Tag::TrackTitle, "^Intro$", false),
+                            not(Matcher::parse("\"releaseartist:^Guns N' Roses$\"", "matcher").unwrap()),
+                        ])),
+                        m(Tag::TrackTitle, "(Live)$", true),
+                    ]),
+                    vec![],
+                ),
+                (
+                    MatcherExpression::And(vec![
+                        not(m(Tag::TrackTitle, "^The \"Best\" Song$", false)),
+                        m(Tag::Genre, "not", false),
+                    ]),
+                    vec![],
+                ),
+            ]
+        );
+        // Stored rules print on a single line, which parses back into the same rule.
+        let printed: Vec<String> = rules.iter().map(|r| r.matcher.to_string()).collect();
+        assert_eq!(
+            printed,
+            [
+                "(genre:^K-Pop$ or \"genre:^Dream Pop$\") and not \"label:^SM Entertainment$\"",
+                "not (tracktitle:^Intro$ and not \"releaseartist:^Guns N' Roses$\") or \"tracktitle:(Live)$:i\"",
+                "not \"tracktitle:^The \"\"Best\"\" Song$\" and genre:not",
+            ]
+        );
+        for (rule, printed) in rules.iter().zip(&printed) {
+            assert_eq!(Matcher::parse(printed, "matcher").unwrap(), rule.matcher);
+        }
+
+        // A syntax error in a multi-line matcher points into the line that it is on.
+        let message = dir.invalid(
+            "[[stored_metadata_rules]]\nmatcher = \"\"\"\ngenre:^K-Pop$\nand (genre:^Dream Pop$ or label:x)\n\"\"\"\nactions = [\"genre/add:Pop\"]\n",
+        );
+        assert_eq!(
+            message.split_once("Failed to parse matcher").unwrap().1,
+            ", invalid syntax:\n\n    and (genre:^Dream Pop$ or label:x)\n                      ^\n                      Expected `and` or `or` between matchers. If this is part of a pattern, wrap the matcher in quotes: matchers with spaces or parentheses must be quoted.\n"
+        );
+        // As does one in an ignore matcher.
+        let message = dir.invalid(
+            "[[stored_metadata_rules]]\nmatcher = \"genre:^K-Pop$\"\nactions = [\"genre/add:Pop\"]\nignore = [\"\"\"\nreleasetitle:Live or\nnot\n\"\"\"]\n",
+        );
+        assert_eq!(
+            message.split_once("Failed to parse ignore").unwrap().1,
+            ", invalid syntax:\n\n    not\n       ^\n       Expected a matcher, found end of string.\n"
+        );
+    }
+
+    /// Names in the configuration file are normalized the same way as the tags.
+    #[test]
+    fn test_config_normalizes_unicode() {
+        use crate::rule_parser::Matcher;
+
+        let (nfc, nfd) = ("Hall\u{e9}", "Halle\u{301}");
+        let dir = TestDir::new();
+        let c = dir
+            .parse(&format!(
+                r#"
+artist_aliases = [{{ artist = "{nfd}", aliases = ["{nfd} 2"] }}]
+label_aliases = [{{ label = "{nfd}", aliases = ["{nfd} 2"] }}]
+vfs.artists_whitelist = ["{nfd}"]
+vfs.labels_blacklist = ["{nfd}"]
+vfs.artists_pinned = ["{nfd}"]
+vfs.views = [{{ name = "{nfd}", entity = "artist", matcher = "artist:{nfd}" }}]
+"#
+            ))
+            .unwrap();
+        let map = |key: &str, value: &str| IndexMap::from([(key.to_string(), vec![value.to_string()])]);
+        let alias = format!("{nfc} 2");
+        assert_eq!(c.artist_aliases_map, map(nfc, &alias));
+        assert_eq!(c.artist_aliases_parents_map, map(&alias, nfc));
+        assert_eq!(c.label_aliases_map, map(nfc, &alias));
+        assert_eq!(c.label_aliases_parents_map, map(&alias, nfc));
+        assert_eq!(c.vfs.artists_whitelist, Some(vec![nfc.to_string()]));
+        assert_eq!(c.vfs.labels_blacklist, Some(vec![nfc.to_string()]));
+        assert_eq!(c.vfs.artists_pinned, [nfc]);
+        assert_eq!(c.vfs.views.len(), 1);
+        assert_eq!(c.vfs.views[0].name, nfc);
+        assert_eq!(
+            c.vfs.views[0].matcher,
+            Some(Matcher::parse(&format!("artist:{nfc}"), "matcher").unwrap())
+        );
+    }
+
+    /// Whitelists and blacklists are mutually exclusive, so the full configuration cannot have both.
+    #[test]
+    fn test_config_whitelist() {
+        let dir = TestDir::new();
+        let c = dir
+            .parse(
+                r#"
+vfs.artists_whitelist = [ "www" ]
+vfs.genres_whitelist = [ "xxx" ]
+vfs.descriptors_whitelist = [ "yyy" ]
+vfs.labels_whitelist = [ "zzz" ]
+"#,
+            )
+            .unwrap();
+        let list = |x: &str| Some(vec![x.to_string()]);
+        assert_eq!(c.vfs.artists_whitelist, list("www"));
+        assert_eq!(c.vfs.genres_whitelist, list("xxx"));
+        assert_eq!(c.vfs.descriptors_whitelist, list("yyy"));
+        assert_eq!(c.vfs.labels_whitelist, list("zzz"));
+        assert_eq!(c.vfs.artists_blacklist, None);
+        assert_eq!(c.vfs.genres_blacklist, None);
+        assert_eq!(c.vfs.descriptors_blacklist, None);
+        assert_eq!(c.vfs.labels_blacklist, None);
+        assert!(c.vfs.artists_pinned.is_empty());
+        assert!(c.vfs.genres_pinned.is_empty());
+        assert!(c.vfs.descriptors_pinned.is_empty());
+        assert!(c.vfs.labels_pinned.is_empty());
+        assert_eq!(c.vfs.pinned_prefix, "!");
+    }
+
+    /// The docs define the default views as a config that users can copy and modify. Keep them in
+    /// sync.
+    #[test]
+    fn test_config_default_views_match_documentation() {
+        let docs =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/VIRTUAL_FILESYSTEM.md")).unwrap();
+        let (_, rest) = docs.split_once("# The default views.\n").unwrap();
+        let (documented, _) = rest.split_once("```").unwrap();
+
+        let dir = TestDir::new();
+        let views = |extra: &str| -> Vec<(String, VirtualViewEntity, String, Vec<String>)> {
+            let c = dir.parse(extra).unwrap();
+            c.validate_path_templates_expensive().unwrap();
+            c.vfs
+                .views
+                .iter()
+                .map(|v| {
+                    let t = &v.path_templates;
+                    let keys = if v.entity == VirtualViewEntity::Playlist {
+                        vec![&t.track]
+                    } else {
+                        vec![&t.release, &t.track, &t.all_tracks]
+                    };
+                    (
+                        v.name.clone(),
+                        v.entity,
+                        v.matcher.as_ref().map(|m| m.to_string()).unwrap_or_default(),
+                        // Whitespace is collapsed when a template is evaluated.
+                        keys.iter()
+                            .map(|x| x.text.split_whitespace().collect::<Vec<_>>().join(" "))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        let defaults = views("");
+        assert!(!defaults.is_empty());
+        assert_eq!(views(documented), defaults);
+    }
+
+    #[test]
+    fn test_config_views_validation() {
+        let dir = TestDir::new();
+        let error = |views: &str| {
+            let message = dir.invalid(views);
+            message
+                .strip_prefix("Invalid value for vfs.views: ")
+                .unwrap_or_else(|| panic!("{message}"))
+                .to_string()
+        };
+        let ok = "[[vfs.views]]\nname = \"x\"\nentity = \"release\"\n";
+        assert_eq!(error("vfs.views = 1"), "Must be a list of views: got <class 'int'>");
+        assert_eq!(
+            error("vfs.views = [1]"),
+            "view 1: Each view must be a table: got <class 'int'>"
+        );
+        assert_eq!(
+            error(&format!("{ok}[[vfs.views]]\nname = \"y\"")),
+            "view 2: Missing key `entity`"
+        );
+        assert_eq!(
+            error(&format!("{ok}{ok}")),
+            "view 2: `name` must be unique: got multiple views named 'x'"
+        );
+        assert_eq!(
+            error("[[vfs.views]]\nname = \"x/y\"\nentity = \"release\""),
+            "view 1: `name` must be a valid directory name: got 'x/y'"
+        );
+        assert_eq!(
+            error("[[vfs.views]]\nname = \"x\"\nentity = \"lalala\""),
+            "view 1: `entity` must be one of release, track, artist, genre, descriptor, label, collage, playlist: got 'lalala'"
+        );
+        assert!(
+            error(&format!("{ok}matcher = \"lalala:x\"")).contains("view 1: Failed to parse matcher, invalid syntax")
+        );
+        for entity in ["collage", "playlist"] {
+            assert_eq!(
+                error(&format!(
+                    "[[vfs.views]]\nname = \"x\"\nentity = \"{entity}\"\nmatcher = \"new:^true$\""
+                )),
+                format!("view 1: `matcher` is not supported for {entity} views")
+            );
+        }
+        assert_eq!(
+            error(&format!("{ok}path_templates.track = 1")),
+            "view 1: `path_templates.track` must be a str: got <class 'int'>"
+        );
+
+        // Templates are only validated on demand.
+        let c = dir.parse(&format!("{ok}path_templates.track = \"{{{{ x\"")).unwrap();
+        let e = c.validate_path_templates_expensive().unwrap_err().to_string();
+        assert!(
+            e.contains("Invalid path template in vfs.views: view 1 (x): template track"),
+            "{e}"
+        );
+
+        // Unrecognized keys are not errors. A track view has no release directories, so it has no
+        // release template.
+        dir.parse("[[vfs.views]]\nname = \"x\"\nentity = \"track\"\nhello = 1\npath_templates.release = \"x\"")
+            .unwrap();
+    }
+
+    #[test]
+    fn test_config_value_validation() {
+        let dir = TestDir::new();
+        // The required keys are validated too.
+        let file_error = |text: &str| dir.parse_file(text).unwrap_err().to_string();
+        let path = dir.config_path();
+        let path = path.display();
+        assert_eq!(
+            file_error("music_source_dir = 123"),
+            format!("Invalid value for music_source_dir in configuration file ({path}): must be a path")
+        );
+        assert_eq!(
+            file_error("music_source_dir = '/'\nvfs.mount_dir = '/'\ncache_dir = 123"),
+            format!("Invalid value for cache_dir in configuration file ({path}): must be a path")
+        );
+        assert_eq!(
+            file_error("music_source_dir = '/'\nvfs.mount_dir = 123"),
+            format!("Invalid value for vfs.mount_dir in configuration file ({path}): must be a path")
+        );
+
+        const ARTIST_ALIASES: &str =
+            "Invalid value for artist_aliases: must be a list of { artist = str, aliases = list[str] } records";
+        const LABEL_ALIASES: &str =
+            "Invalid value for label_aliases: must be a list of { label = str, aliases = list[str] } records";
+        let cases: &[(&str, &str)] = &[
+            ("artist_aliases = ['lalala']", ARTIST_ALIASES),
+            ("artist_aliases = [['lalala']]", ARTIST_ALIASES),
+            ("artist_aliases = [{artist='lalala', aliases=[123]}]", ARTIST_ALIASES),
+            ("label_aliases = 'lalala'", LABEL_ALIASES),
+            ("label_aliases = ['lalala']", LABEL_ALIASES),
+            ("label_aliases = [['lalala']]", LABEL_ALIASES),
+            ("label_aliases = [{label='lalala', aliases='lalala'}]", LABEL_ALIASES),
+            (
+                "cover_art_stems = [123]",
+                "Invalid value for cover_art_stems: Each cover art stem must be of type str: got <class 'int'>",
+            ),
+            (
+                "valid_art_exts = 'lalala'",
+                "Invalid value for valid_art_exts: Must be a list[str]: got <class 'str'>",
+            ),
+            (
+                "valid_art_exts = [123]",
+                "Invalid value for valid_art_exts: Each art extension must be of type str: got <class 'int'>",
+            ),
+            (
+                "max_filename_bytes = 'lalala'",
+                "Invalid value for max_filename_bytes: Must be an int: got <class 'str'>",
+            ),
+            (
+                "ignore_release_directories = 'lalala'",
+                "Invalid value for ignore_release_directories: Must be a list[str]: got <class 'str'>",
+            ),
+            (
+                "ignore_release_directories = [123]",
+                "Invalid value for ignore_release_directories: Each release directory must be of type str: got <class 'int'>",
+            ),
+            (
+                "stored_metadata_rules = [{ matcher = 'tracktitle:hi', actions = ['delete:hi'] }]",
+                "Failed to parse stored_metadata_rules: rule {'matcher': 'tracktitle:hi', 'actions': ['delete:hi']}: Failed to parse action 1, invalid syntax:\n\n    delete:hi\n           ^\n           Found another section after the action kind, but the delete action has no parameters. Please remove this section.\n",
+            ),
+            (
+                "stored_metadata_rules = [{ matcher = 'tracktitle:hi', actions = ['delete'], ignore = ['tracktitle:bye:'] }]",
+                "Failed to parse stored_metadata_rules: rule {'matcher': 'tracktitle:hi', 'actions': ['delete'], 'ignore': ['tracktitle:bye:']}: Failed to parse ignore, invalid syntax:\n\n    tracktitle:bye:\n                   ^\n                   No flags specified: Please remove this section (by deleting the colon) or specify one of the supported flags: `i` (case insensitive).\n",
+            ),
+            (
+                "rename_source_files = 'lalala'",
+                "Invalid value for rename_source_files: Must be a bool: got <class 'str'>",
+            ),
+            (
+                "extract_embedded_cover_arts = 'lalala'",
+                "Invalid value for extract_embedded_cover_arts: Must be a bool: got <class 'str'>",
+            ),
+            (
+                "vfs.pinned_prefix = 123",
+                "Invalid value for vfs.pinned_prefix: Must be a string: got <class 'int'>",
+            ),
+            (
+                "vfs.pinned_prefix = \"a\\u0000\"",
+                "Invalid value for vfs.pinned_prefix: Must not contain characters that are illegal in filenames: got 'a\\x00'",
+            ),
+            (
+                "vfs.genres_whitelist = ['a']\nvfs.genres_blacklist = ['b']",
+                "Cannot specify both vfs.genres_whitelist and vfs.genres_blacklist: must specify only one or the other",
+            ),
+            (
+                "vfs.labels_whitelist = ['a']\nvfs.labels_blacklist = ['b']",
+                "Cannot specify both vfs.labels_whitelist and vfs.labels_blacklist: must specify only one or the other",
+            ),
+            (
+                "vfs.hide_genres_with_only_new_releases = 'lalala'",
+                "Invalid value for vfs.hide_genres_with_only_new_releases: Must be a bool: got <class 'str'>",
+            ),
+            (
+                "vfs.hide_descriptors_with_only_new_releases = 'lalala'",
+                "Invalid value for vfs.hide_descriptors_with_only_new_releases: Must be a bool: got <class 'str'>",
+            ),
+        ];
+        for (extra, expected) in cases {
+            assert_eq!(dir.invalid(extra), *expected, "parsing {extra:?}");
+        }
+
+        // Every list of names of the virtual filesystem is a list of strings.
+        for (key, noun) in [
+            ("artists_whitelist", "artist"),
+            ("genres_whitelist", "genre"),
+            ("descriptors_whitelist", "descriptor"),
+            ("labels_whitelist", "label"),
+            ("artists_blacklist", "artist"),
+            ("genres_blacklist", "genre"),
+            ("descriptors_blacklist", "descriptor"),
+            ("labels_blacklist", "label"),
+            ("artists_pinned", "artist"),
+            ("genres_pinned", "genre"),
+            ("descriptors_pinned", "descriptor"),
+            ("labels_pinned", "label"),
+        ] {
+            assert_eq!(
+                dir.invalid(&format!("vfs.{key} = 'lalala'")),
+                format!("Invalid value for vfs.{key}: Must be a list[str]: got <class 'str'>")
+            );
+            assert_eq!(
+                dir.invalid(&format!("vfs.{key} = [123]")),
+                format!("Invalid value for vfs.{key}: Each {noun} must be of type str: got <class 'int'>")
+            );
+        }
+    }
 }
