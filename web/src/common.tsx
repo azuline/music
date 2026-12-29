@@ -73,7 +73,8 @@ export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boo
   const search = useSearch();
   const url = useMemo<Url>(() => {
     const params = new URLSearchParams(search);
-    const view = path.startsWith("/v/") ? decodeURIComponent(path.slice(3)) : null;
+    // The path of the router is already decoded in part, so a name with a percent sign is read from the address itself.
+    const view = path.startsWith("/v/") ? decodeURIComponent(location.pathname.slice(3)) : null;
     return {
       view,
       search: path === "/search",

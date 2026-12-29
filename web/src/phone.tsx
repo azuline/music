@@ -271,6 +271,10 @@ function Screens() {
     />
   );
 
+  // A release, from a list or from the search.
+  if (url.selected !== null && releases.has(url.selected)) {
+    return <ReleaseScreen id={url.selected} back={searching ? "Search" : (url.facet ?? data.view?.name ?? "Library")} collage={collage} />;
+  }
   // The library: the views.
   if (!searching && url.view === null) {
     return (
@@ -293,10 +297,6 @@ function Screens() {
         <div className="pad" />
       </section>
     );
-  }
-  // A release, from a list or from the search.
-  if (url.selected !== null && releases.has(url.selected)) {
-    return <ReleaseScreen id={url.selected} back={searching ? "Search" : (url.facet ?? data.view?.name ?? "Library")} collage={collage} />;
   }
   if (searching) {
     const rows: (Release | Track)[] = [...(releaseRows ?? []), ...(trackRows ?? [])];
