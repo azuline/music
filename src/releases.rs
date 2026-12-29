@@ -2313,38 +2313,40 @@ mod tests {
         assert_eq!(track_states(&release_dir)[1], states[1]);
     }
 
+    /// Tracks that an older version flushed have empty tags for the unset fields, and no tag for a
+    /// field that did not exist yet. Neither is a reason to rewrite a track.
     #[test]
     fn test_reflush_releases_ignores_empty_and_missing_tags() {
-        const EDITION: &str = "----:net.sunsetglow.rose:EDITION";
-        const CATALOGNUMBER: &str = "----:com.apple.iTunes:CATALOGNUMBER";
-        const MEDIA: &str = "----:com.apple.iTunes:MEDIA";
-        let (library, release_dir, _) = single_release_library();
+        // Lofty does not write an empty value: the tracks of `testdata/EmptyTags/Old Release` have an
+        // empty edition tag, no media tag, and the IDs that a cache update writes.
+        let library = TestLibrary::empty();
         let c = &library.config;
-        reflush_releases(c, None, None, None).unwrap();
-
-        // Make the tracks look like an older version flushed them: empty tags for the unset fields,
-        // and no tag for a field that did not exist yet.
-        for track in ["01.m4a", "02.m4a"] {
-            RawTags::open(&release_dir.join(track))
-                .set(EDITION, &[""])
-                .set(CATALOGNUMBER, &[""])
-                .delete(MEDIA)
-                .save();
-        }
+        let release_dir = library.source_dir().join("Old Release");
+        crate::testing::copy_dir(&crate::testing::testdata().join("EmptyTags/Old Release"), &release_dir);
+        let tracks = ["01.flac", "05.opus"].map(|filename| release_dir.join(filename));
+        // Tracks that have the ID of a release are only read when the release has a datafile.
+        fs::write(release_dir.join(".rose.oldrelease.toml"), "").unwrap();
         update_cache(c, false, false).unwrap();
-        let states = track_states(&release_dir);
+        assert_eq!(cached_track_paths(c), tracks);
+        let state = |path: &PathBuf| (fs::read(path).unwrap(), fs::metadata(path).unwrap().modified().unwrap());
+        let states = tracks.each_ref().map(state);
+        for path in &tracks {
+            assert_eq!(RawTags::read(path, "edition"), Some(vec![String::new()]));
+            assert_eq!(RawTags::read(path, "media"), None);
+        }
         reflush_releases(c, None, None, None).unwrap();
-        assert_eq!(track_states(&release_dir), states);
+        assert_eq!(tracks.each_ref().map(state), states);
 
         // A track that is rewritten for another reason loses its empty tags.
-        let first = release_dir.join("01.m4a");
-        write_noncanonical_artist(&first);
+        RawTags::open(&tracks[0]).set("artist", &["Artist A / JISOO"]).save();
         reflush_releases(c, None, None, None).unwrap();
-        assert_eq!(RawTags::read(&first, "©ART"), Some(vec!["BLACKPINK;JISOO".to_owned()]));
-        for key in [EDITION, CATALOGNUMBER, MEDIA] {
-            assert_eq!(RawTags::read(&first, key), None, "{key}");
-        }
-        assert_eq!(track_states(&release_dir)[1], states[1]);
+        assert_eq!(
+            RawTags::read(&tracks[0], "artist"),
+            Some(vec!["Artist A;JISOO".to_owned()])
+        );
+        assert_eq!(RawTags::read(&tracks[0], "edition"), None);
+        assert_eq!(RawTags::read(&tracks[0], "media"), None);
+        assert_eq!(state(&tracks[1]), states[1]);
     }
 
     /// The names of the entries of a directory that end in `.m4a`, sorted.
@@ -3005,5 +3007,166 @@ mod tests {
             assert!(found.contains(&"r1".to_owned()), "{genre}");
         }
         assert!(list_tag_entities_of_releases(&c, TagEntity::Artist, &[]).is_empty());
+    }
+
+    /// The edits of a date that accepts a range, on the first test release.
+    struct DateEdit<'a> {
+        library: &'a TestLibrary,
+        id: String,
+        /// The key of the date in the edited TOML.
+        key: &'static str,
+        /// The MP4 atom of the date.
+        atom: &'static str,
+        read: fn(&AudioTags) -> Option<MusicDateOrRange>,
+        cached: fn(&Release) -> Option<MusicDateOrRange>,
+    }
+
+    impl DateEdit<'_> {
+        /// The date as the edited TOML shows it.
+        fn shown(&self) -> String {
+            let toml = serialize_release_metadata(&self.library.config, &self.id, None).unwrap();
+            let data: toml::Table = toml.parse().unwrap();
+            data[self.key].as_str().unwrap().to_owned()
+        }
+
+        /// Replace the line of the date in the edited TOML, and apply the edit.
+        fn replace(&self, line: &str) {
+            let c = &self.library.config;
+            let toml = serialize_release_metadata(c, &self.id, None).unwrap();
+            let current = format!("{} = \"{}\"", self.key, self.shown());
+            assert_eq!(toml.matches(&current).count(), 1);
+            upsert_release_metadata(c, &self.id, &toml.replace(&current, line), None, None).unwrap();
+        }
+
+        /// Set the date in an edit, and return the date that the next edit shows.
+        fn edit(&self, value: &str) -> String {
+            self.replace(&format!("{} = \"{value}\"", self.key));
+            self.shown()
+        }
+
+        /// The date in the cache and in the tags of both tracks.
+        fn read_everywhere(&self) -> Vec<Option<MusicDateOrRange>> {
+            let release = get_release(&self.library.config, &self.id).unwrap().unwrap();
+            let mut dates = vec![(self.cached)(&release)];
+            dates.extend(self.library.tags("Test Release 1").iter().map(self.read));
+            dates
+        }
+
+        fn raw(&self) -> Vec<Option<Vec<String>>> {
+            ["01.m4a", "02.m4a"]
+                .iter()
+                .map(|track| {
+                    let path = self.library.source_dir().join("Test Release 1").join(track);
+                    RawTags::read(&path, self.atom)
+                })
+                .collect()
+        }
+
+        /// Walk the date through the edits that both dates share. The range of years
+        /// `first`-`last` is set, and its end is changed to `moved`. The date ends unset.
+        fn check(&self, first: i32, last: i32, moved: i32) {
+            let date = |year: i32, month: Option<u8>, day: Option<u8>| MusicDate::new(year, month, day);
+            let range = |start: MusicDate, end: MusicDate| Some(MusicDateOrRange::Range(MusicDateRange { start, end }));
+            let single = |year: i32| Some(MusicDateOrRange::Date(date(year, None, None)));
+            let everywhere = |value: Option<MusicDateOrRange>| vec![value; 3];
+            assert_eq!(self.shown(), "");
+
+            // A range is written to every track and to the cache, and shows up in the next edit.
+            let span = format!("{first}-{last}");
+            assert_eq!(self.edit(&span), span);
+            assert_eq!(
+                self.read_everywhere(),
+                everywhere(range(date(first, None, None), date(last, None, None)))
+            );
+            // The range is normalized into its canonical format.
+            assert_eq!(
+                self.edit(&format!("{first} \u{2013} {moved}")),
+                format!("{first}-{moved}")
+            );
+            assert_eq!(
+                self.read_everywhere(),
+                everywhere(range(date(first, None, None), date(moved, None, None)))
+            );
+            let full = format!("{first}-03-01/{last}");
+            assert_eq!(self.edit(&full), full);
+            assert_eq!(
+                self.read_everywhere(),
+                everywhere(range(date(first, Some(3), Some(1)), date(last, None, None)))
+            );
+
+            // A range can be narrowed back to a date, and cleared.
+            assert_eq!(self.edit(&last.to_string()), last.to_string());
+            assert_eq!(self.read_everywhere(), everywhere(single(last)));
+            assert_eq!(self.edit(&span), span);
+            // A year does not need to be quoted.
+            self.replace(&format!("{} = {moved}", self.key));
+            assert_eq!(self.read_everywhere(), everywhere(single(moved)));
+            assert_eq!(self.edit(""), "");
+            assert_eq!(self.read_everywhere(), everywhere(None));
+            // The cleared date leaves no tag behind in the files.
+            assert_eq!(self.raw(), [None, None]);
+        }
+    }
+
+    #[test]
+    fn test_edit_release_compositiondate_range() {
+        let library = TestLibrary::new();
+        let edit = DateEdit {
+            library: &library,
+            id: library.release_id("Test Release 1"),
+            key: "compositiondate",
+            atom: "----:net.sunsetglow.rose:COMPOSITIONDATE",
+            read: |tags| tags.compositiondate.clone(),
+            cached: |release| release.compositiondate.clone(),
+        };
+        edit.check(1804, 1808, 1810);
+    }
+
+    #[test]
+    fn test_edit_release_recordingdate() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let edit = DateEdit {
+            library: &library,
+            id: library.release_id("Test Release 1"),
+            key: "recordingdate",
+            atom: "----:net.sunsetglow.rose:RECORDINGDATE",
+            read: |tags| tags.recordingdate.clone(),
+            cached: |release| release.recordingdate.clone(),
+        };
+        edit.check(1955, 1959, 1961);
+
+        // A recording date that another tagger wrote in a format that we cannot read is not shown
+        // in the edit, and is left in the files when the edit changes something else.
+        for tags in library.tags("Test Release 1") {
+            RawTags::open(&tags.path).set(edit.atom, &["June 1955"]).save();
+        }
+        update_cache(c, false, false).unwrap();
+        assert_eq!(edit.shown(), "");
+        let toml = serialize_release_metadata(c, &edit.id, None).unwrap();
+        assert_eq!(toml.matches("title = \"I Love Blackpink\"").count(), 1);
+        let changed = toml.replace("title = \"I Love Blackpink\"", "title = \"Changed\"");
+        upsert_release_metadata(c, &edit.id, &changed, None, None).unwrap();
+        let unreadable = Some(vec!["June 1955".to_owned()]);
+        assert_eq!(edit.raw(), [unreadable.clone(), unreadable]);
+        for tags in library.tags("Test Release 1") {
+            assert_eq!(tags.releasetitle.as_deref(), Some("Changed"));
+        }
+        assert_eq!(edit.read_everywhere(), [None, None, None]);
+
+        // Setting the recording date in the edit replaces it.
+        let week = "1955-06-10/1955-06-16";
+        assert_eq!(edit.edit(week), week);
+        let range = Some(MusicDateOrRange::Range(MusicDateRange {
+            start: MusicDate::new(1955, Some(6), Some(10)),
+            end: MusicDate::new(1955, Some(6), Some(16)),
+        }));
+        assert_eq!(edit.read_everywhere(), [range.clone(), range.clone(), range]);
+        let written = Some(vec![week.to_owned()]);
+        assert_eq!(edit.raw(), [written.clone(), written]);
+
+        // The composition date is a separate field.
+        let toml: toml::Table = serialize_release_metadata(c, &edit.id, None).unwrap().parse().unwrap();
+        assert_eq!(toml["compositiondate"].as_str(), Some(""));
     }
 }
