@@ -76,6 +76,9 @@ class Player {
     for (const listener of [...this.timeListeners]) listener();
   }
 
+  /** The tracks of the queue that the shuffle has played. */
+  private shuffled = new Set<number>();
+
   private load(index: number, play: boolean): void {
     this.set({ index });
     const id = this.current;
@@ -99,6 +102,7 @@ class Player {
   /** Play a list of tracks, starting at one of them. */
   play(queue: readonly string[], index: number, source: string): void {
     this.set({ queue, source });
+    this.shuffled.clear();
     this.load(index, true);
   }
 
@@ -112,9 +116,15 @@ class Player {
     const { queue, index, shuffle, repeat } = this.state;
     if (!queue.length) return;
     if (shuffle && queue.length > 1) {
-      let next = index;
-      while (next === index) next = Math.floor(Math.random() * queue.length);
-      return this.load(next, true);
+      this.shuffled.add(index);
+      let rest = queue.map((_, i) => i).filter((i) => !this.shuffled.has(i));
+      if (!rest.length) {
+        // Every track has played: the queue is over, unless it repeats or the user asked for more.
+        if (ended && !repeat) return;
+        this.shuffled = new Set([index]);
+        rest = queue.map((_, i) => i).filter((i) => i !== index);
+      }
+      return this.load(rest[Math.floor(Math.random() * rest.length)] as number, true);
     }
     if (index + 1 < queue.length) return this.load(index + 1, true);
     if (repeat || !ended) return this.load(0, repeat || this.state.playing);
