@@ -1,0 +1,282 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+overrides:
+  aria-hidden: file:vendor/aria-hidden-1.2.6.tgz
+  client-only: file:vendor/client-only-0.0.1.tgz
+  clsx: file:vendor/clsx-2.1.1.tgz
+  csstype: file:vendor/csstype-3.2.4.tgz
+  '@internationalized/date': file:vendor/internationalized-date-3.12.4.tgz
+  '@internationalized/number': file:vendor/internationalized-number-3.6.10.tgz
+  '@internationalized/string': file:vendor/internationalized-string-3.2.10.tgz
+  react: file:vendor/react-19.3.1.tgz
+  react-aria: file:vendor/react-aria-3.54.0.tgz
+  react-aria-components: file:vendor/react-aria-components-1.23.0.tgz
+  react-dom: file:vendor/react-dom-19.3.1.tgz
+  react-stately: file:vendor/react-stately-3.52.0.tgz
+  '@react-types/shared': file:vendor/react-types-shared-3.37.1.tgz
+  regexparam: file:vendor/regexparam-3.0.0.tgz
+  scheduler: file:vendor/scheduler-0.28.0.tgz
+  '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+  tslib: file:vendor/tslib-2.9.1.tgz
+  '@types/react': file:vendor/types-react-19.3.4.tgz
+  '@types/react-dom': file:vendor/types-react-dom-19.3.0.tgz
+  use-sync-external-store: file:vendor/use-sync-external-store-1.7.0.tgz
+  wouter: file:vendor/wouter-3.13.0.tgz
+
+importers:
+
+  .:
+    dependencies:
+      react:
+        specifier: file:vendor/react-19.3.1.tgz
+        version: file:vendor/react-19.3.1.tgz
+      react-aria-components:
+        specifier: file:vendor/react-aria-components-1.23.0.tgz
+        version: file:vendor/react-aria-components-1.23.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz))(react@file:vendor/react-19.3.1.tgz)
+      react-dom:
+        specifier: file:vendor/react-dom-19.3.1.tgz
+        version: file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz)
+      wouter:
+        specifier: file:vendor/wouter-3.13.0.tgz
+        version: file:vendor/wouter-3.13.0.tgz(react@file:vendor/react-19.3.1.tgz)
+    devDependencies:
+      '@types/react':
+        specifier: file:vendor/types-react-19.3.4.tgz
+        version: file:vendor/types-react-19.3.4.tgz
+      '@types/react-dom':
+        specifier: file:vendor/types-react-dom-19.3.0.tgz
+        version: file:vendor/types-react-dom-19.3.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)
+
+packages:
+
+  '@internationalized/date@file:vendor/internationalized-date-3.12.4.tgz':
+    resolution: {integrity: sha512-M1dEn4c1U1HsSlaVR8upZtSqvXrTkHDfv18H01uCSJyjVLDxnBR38v/fMxecmlwXKR4i9HeZcmgQAPE6A+aGJQ==, tarball: file:vendor/internationalized-date-3.12.4.tgz}
+    version: 3.12.4
+
+  '@internationalized/number@file:vendor/internationalized-number-3.6.10.tgz':
+    resolution: {integrity: sha512-3O/Lxb+GVotSWoHnDdAAMk1EZGvONa7hAKr+YCCMsSjpfbCg0Z7Yx1QrQueTCfJR+unaIBQ+yJqrN53WNPwyfA==, tarball: file:vendor/internationalized-number-3.6.10.tgz}
+    version: 3.6.10
+
+  '@internationalized/string@file:vendor/internationalized-string-3.2.10.tgz':
+    resolution: {integrity: sha512-PDx6//vHSpRnHfxqMqto11zQvhsaU74O3mKv2F/0eicGZcl9NLjQmGlbHz/LsJh5tLKp4A4L7ZVTzN1/MmMTvA==, tarball: file:vendor/internationalized-string-3.2.10.tgz}
+    version: 3.2.10
+
+  '@react-types/shared@file:vendor/react-types-shared-3.37.1.tgz':
+    resolution: {integrity: sha512-DLNmpRSXx9+D9c76yvwSiGKvQhFSpC+jKpDW1Eb6MSB9iyNKYVYMFPhjV4vRV6s84hHxjx/CMhSVeg0Z8ql7NA==, tarball: file:vendor/react-types-shared-3.37.1.tgz}
+    version: 3.37.1
+    peerDependencies:
+      '@types/react': ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+      react: ^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@swc/helpers@file:vendor/swc-helpers-0.5.24.tgz':
+    resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==, tarball: file:vendor/swc-helpers-0.5.24.tgz}
+    version: 0.5.24
+
+  '@types/react-dom@file:vendor/types-react-dom-19.3.0.tgz':
+    resolution: {integrity: sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==, tarball: file:vendor/types-react-dom-19.3.0.tgz}
+    version: 19.3.0
+    peerDependencies:
+      '@types/react': ^19.3.0
+
+  '@types/react@file:vendor/types-react-19.3.4.tgz':
+    resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==, tarball: file:vendor/types-react-19.3.4.tgz}
+    version: 19.3.4
+
+  aria-hidden@file:vendor/aria-hidden-1.2.6.tgz:
+    resolution: {integrity: sha512-ik3ZgC9dY/lYVVM++OISsaYDeg1tb0VtP5uL3ouh1koGOaUMDPpbFIei4JkFimWUFPn90sbMNMXQAIVOlnYKJA==, tarball: file:vendor/aria-hidden-1.2.6.tgz}
+    version: 1.2.6
+    engines: {node: '>=10'}
+
+  client-only@file:vendor/client-only-0.0.1.tgz:
+    resolution: {integrity: sha512-IV3Ou0jSMzZrd3pZ48nLkT9DA7Ag1pnPzaiQhpW7c3RbcqqzvzzVu+L8gfqMp/8IM2MQtSiqaCxrrcfu8I8rMA==, tarball: file:vendor/client-only-0.0.1.tgz}
+    version: 0.0.1
+
+  clsx@file:vendor/clsx-2.1.1.tgz:
+    resolution: {integrity: sha512-eYm0QWBtUrBWZWG0d386OGAw16Z995PiOVo2B7bjWSbHedGl5e0ZWaq65kOGgUSNesEIDkB9ISbTg/JK9dhCZA==, tarball: file:vendor/clsx-2.1.1.tgz}
+    version: 2.1.1
+    engines: {node: '>=6'}
+
+  csstype@file:vendor/csstype-3.2.4.tgz:
+    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==, tarball: file:vendor/csstype-3.2.4.tgz}
+    version: 3.2.4
+
+  react-aria-components@file:vendor/react-aria-components-1.23.0.tgz:
+    resolution: {integrity: sha512-l/GI0pZalvQd2c6CwiTHU0JeTg+3LWAOUmj76cU+AsuX0su1ACts9N8JDhMNoK9Jigo5ShK2pradxNwoTnTWVg==, tarball: file:vendor/react-aria-components-1.23.0.tgz}
+    version: 1.23.0
+    peerDependencies:
+      '@types/react': ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+      react: ^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1
+      react-dom: ^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  react-aria@file:vendor/react-aria-3.54.0.tgz:
+    resolution: {integrity: sha512-i87UGNJbmto2Zz2ZNxWqnU1ajuR33K4FixxaYGl/BbkluBlllj0xRhz4S6F0+N5846NTbONquF0OytIaBeGQJA==, tarball: file:vendor/react-aria-3.54.0.tgz}
+    version: 3.54.0
+    peerDependencies:
+      '@types/react': ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+      react: ^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1
+      react-dom: ^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  react-dom@file:vendor/react-dom-19.3.1.tgz:
+    resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==, tarball: file:vendor/react-dom-19.3.1.tgz}
+    version: 19.3.1
+    peerDependencies:
+      react: ^19.3.1
+
+  react-stately@file:vendor/react-stately-3.52.0.tgz:
+    resolution: {integrity: sha512-Qubi31XB+08TlfpHY3H9U7SSGTOcCixvXcm2FsMhJzZdYgJDkVoEAOGPrVqgp+PX3Ohk2h3WWaTySX7HyhjW5Q==, tarball: file:vendor/react-stately-3.52.0.tgz}
+    version: 3.52.0
+    peerDependencies:
+      '@types/react': ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+      react: ^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  react@file:vendor/react-19.3.1.tgz:
+    resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==, tarball: file:vendor/react-19.3.1.tgz}
+    version: 19.3.1
+    engines: {node: '>=0.10.0'}
+
+  regexparam@file:vendor/regexparam-3.0.0.tgz:
+    resolution: {integrity: sha512-RSYAtP31mvYLkAHrOlh25pCNQ5hWnT106VukGaaFfuJrZFkGRX5GhUAdPqpSDXxOhA2c4akmRuplv1mRqnBn6Q==, tarball: file:vendor/regexparam-3.0.0.tgz}
+    version: 3.0.0
+    engines: {node: '>=8'}
+
+  scheduler@file:vendor/scheduler-0.28.0.tgz:
+    resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==, tarball: file:vendor/scheduler-0.28.0.tgz}
+    version: 0.28.0
+
+  tslib@file:vendor/tslib-2.9.1.tgz:
+    resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==, tarball: file:vendor/tslib-2.9.1.tgz}
+    version: 2.9.1
+
+  use-sync-external-store@file:vendor/use-sync-external-store-1.7.0.tgz:
+    resolution: {integrity: sha512-6L+EeigHMQhdaIPNIFUKwfWJSwWFQ8gJbJ2DLOs5sDIegTwR9fRxvnM3uciHKjIZhFz+KAv2emhWMRvDmMcY8A==, tarball: file:vendor/use-sync-external-store-1.7.0.tgz}
+    version: 1.7.0
+    peerDependencies:
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+
+  wouter@file:vendor/wouter-3.13.0.tgz:
+    resolution: {integrity: sha512-p1RoCuVyxwb3X5jLjDdkwDzlXj+/UGZqZb+806uaJOVEHvNfGkjET0KiQ/CGiDKC90rLsALMgMj4onNVKxgNdQ==, tarball: file:vendor/wouter-3.13.0.tgz}
+    version: 3.13.0
+    peerDependencies:
+      react: '>=16.8.0'
+
+snapshots:
+
+  '@internationalized/date@file:vendor/internationalized-date-3.12.4.tgz':
+    dependencies:
+      '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+
+  '@internationalized/number@file:vendor/internationalized-number-3.6.10.tgz':
+    dependencies:
+      '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+
+  '@internationalized/string@file:vendor/internationalized-string-3.2.10.tgz':
+    dependencies:
+      '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+
+  '@react-types/shared@file:vendor/react-types-shared-3.37.1.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz)':
+    dependencies:
+      react: file:vendor/react-19.3.1.tgz
+    optionalDependencies:
+      '@types/react': file:vendor/types-react-19.3.4.tgz
+
+  '@swc/helpers@file:vendor/swc-helpers-0.5.24.tgz': {}
+
+  '@types/react-dom@file:vendor/types-react-dom-19.3.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)':
+    dependencies:
+      '@types/react': file:vendor/types-react-19.3.4.tgz
+
+  '@types/react@file:vendor/types-react-19.3.4.tgz':
+    dependencies:
+      csstype: file:vendor/csstype-3.2.4.tgz
+
+  aria-hidden@file:vendor/aria-hidden-1.2.6.tgz:
+    dependencies:
+      tslib: file:vendor/tslib-2.9.1.tgz
+
+  client-only@file:vendor/client-only-0.0.1.tgz: {}
+
+  clsx@file:vendor/clsx-2.1.1.tgz: {}
+
+  csstype@file:vendor/csstype-3.2.4.tgz: {}
+
+  react-aria-components@file:vendor/react-aria-components-1.23.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz))(react@file:vendor/react-19.3.1.tgz):
+    dependencies:
+      '@internationalized/date': file:vendor/internationalized-date-3.12.4.tgz
+      '@internationalized/string': file:vendor/internationalized-string-3.2.10.tgz
+      '@react-types/shared': file:vendor/react-types-shared-3.37.1.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz)
+      '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+      client-only: file:vendor/client-only-0.0.1.tgz
+      react: file:vendor/react-19.3.1.tgz
+      react-aria: file:vendor/react-aria-3.54.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz))(react@file:vendor/react-19.3.1.tgz)
+      react-dom: file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz)
+      react-stately: file:vendor/react-stately-3.52.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz)
+      use-sync-external-store: file:vendor/use-sync-external-store-1.7.0.tgz(react@file:vendor/react-19.3.1.tgz)
+    optionalDependencies:
+      '@types/react': file:vendor/types-react-19.3.4.tgz
+
+  react-aria@file:vendor/react-aria-3.54.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz))(react@file:vendor/react-19.3.1.tgz):
+    dependencies:
+      '@internationalized/date': file:vendor/internationalized-date-3.12.4.tgz
+      '@internationalized/number': file:vendor/internationalized-number-3.6.10.tgz
+      '@internationalized/string': file:vendor/internationalized-string-3.2.10.tgz
+      '@react-types/shared': file:vendor/react-types-shared-3.37.1.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz)
+      '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+      aria-hidden: file:vendor/aria-hidden-1.2.6.tgz
+      clsx: file:vendor/clsx-2.1.1.tgz
+      react: file:vendor/react-19.3.1.tgz
+      react-dom: file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz)
+      react-stately: file:vendor/react-stately-3.52.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz)
+      use-sync-external-store: file:vendor/use-sync-external-store-1.7.0.tgz(react@file:vendor/react-19.3.1.tgz)
+    optionalDependencies:
+      '@types/react': file:vendor/types-react-19.3.4.tgz
+
+  react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz):
+    dependencies:
+      react: file:vendor/react-19.3.1.tgz
+      scheduler: file:vendor/scheduler-0.28.0.tgz
+
+  react-stately@file:vendor/react-stately-3.52.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz):
+    dependencies:
+      '@internationalized/date': file:vendor/internationalized-date-3.12.4.tgz
+      '@internationalized/number': file:vendor/internationalized-number-3.6.10.tgz
+      '@internationalized/string': file:vendor/internationalized-string-3.2.10.tgz
+      '@react-types/shared': file:vendor/react-types-shared-3.37.1.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react@file:vendor/react-19.3.1.tgz)
+      '@swc/helpers': file:vendor/swc-helpers-0.5.24.tgz
+      react: file:vendor/react-19.3.1.tgz
+      use-sync-external-store: file:vendor/use-sync-external-store-1.7.0.tgz(react@file:vendor/react-19.3.1.tgz)
+    optionalDependencies:
+      '@types/react': file:vendor/types-react-19.3.4.tgz
+
+  react@file:vendor/react-19.3.1.tgz: {}
+
+  regexparam@file:vendor/regexparam-3.0.0.tgz: {}
+
+  scheduler@file:vendor/scheduler-0.28.0.tgz: {}
+
+  tslib@file:vendor/tslib-2.9.1.tgz: {}
+
+  use-sync-external-store@file:vendor/use-sync-external-store-1.7.0.tgz(react@file:vendor/react-19.3.1.tgz):
+    dependencies:
+      react: file:vendor/react-19.3.1.tgz
+
+  wouter@file:vendor/wouter-3.13.0.tgz(react@file:vendor/react-19.3.1.tgz):
+    dependencies:
+      react: file:vendor/react-19.3.1.tgz
+      regexparam: file:vendor/regexparam-3.0.0.tgz
+      use-sync-external-store: file:vendor/use-sync-external-store-1.7.0.tgz(react@file:vendor/react-19.3.1.tgz)
