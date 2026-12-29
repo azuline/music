@@ -1,9 +1,9 @@
-//! Bindings for `music_core::config`.
+//! Bindings for `music::config`.
 
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
-use music_core::config::{self, ConfigError};
+use music::config::{self, ConfigError};
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -40,7 +40,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         &py.get_type::<MissingConfigKeyError>(),
         invalid_config_value_error(py)?,
     ] {
-        set_python_module(class, "music.config")?;
+        set_python_module(class, "music")?;
     }
     Ok(())
 }
@@ -66,7 +66,7 @@ fn aliases_to_py<'py>(py: Python<'py>, aliases: &IndexMap<String, Vec<String>>) 
     Ok(dict)
 }
 
-// The configuration stays Python dataclasses, which the configuration that `music_core` parses is
+// The configuration stays Python dataclasses, which the configuration that the `music` crate parses is
 // converted to.
 
 fn virtual_view_config_to_py<'py>(
@@ -132,8 +132,8 @@ fn virtual_fs_config_to_py<'py>(
 
 fn config_to_py<'py>(class: &Bound<'py, PyType>, c: &config::Config) -> PyResult<Bound<'py, PyAny>> {
     let py = class.py();
-    let module = py.import("music.config")?;
-    let rule_parser = py.import("music.rule_parser")?;
+    let module = py.import("music._types")?;
+    let rule_parser = py.import("music._types")?;
     let stored_metadata_rules = c
         .stored_metadata_rules
         .iter()

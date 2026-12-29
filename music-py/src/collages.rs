@@ -1,9 +1,9 @@
-//! Bindings for `music_core::collages`.
+//! Bindings for `music::collages`.
 
 use std::path::PathBuf;
 
-use music_core::collages::{self, CollagesError};
-use music_core::config::Config;
+use music::collages::{self, CollagesError};
+use music::config::Config;
 use pyo3::create_exception;
 use pyo3::prelude::*;
 
@@ -23,7 +23,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<CollageDoesNotExistError>(),
         py.get_type::<CollageAlreadyExistsError>(),
     ] {
-        set_python_module(&class, "music.collages")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }

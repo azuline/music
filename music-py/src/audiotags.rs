@@ -1,6 +1,6 @@
-//! Bindings for `music_core::audiotags`.
+//! Bindings for `music::audiotags`.
 
-use music_core::audiotags::{self, MusicDateOrRange};
+use music::audiotags::{self, MusicDateOrRange};
 use pyo3::create_exception;
 use std::path::PathBuf;
 
@@ -20,7 +20,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<MusicDate>(),
         py.get_type::<MusicDateRange>(),
     ] {
-        set_python_module(&class, "music.audiotags")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }
@@ -255,7 +255,7 @@ impl MusicDateRange {
 }
 
 // `AudioTags` and `AudioFileState` stay Python dataclasses, as the rest of the Python library
-// modifies their fields in place. They are converted to and from the types of `music_core` wherever
+// modifies their fields in place. They are converted to and from the types of the `music` crate wherever
 // a ported function takes or returns them.
 
 pub fn audio_tags_error(e: audiotags::AudioTagsError) -> PyErr {
@@ -388,7 +388,7 @@ pub fn read_audio_file_state<'py>(c: &Bound<'py, PyAny>, p: &Bound<'py, PyAny>) 
     let state = py
         .detach(|| audiotags::read_audio_file_state(write_parent_genres, &path))
         .map_err(audio_tags_error)?;
-    let module = py.import("music.audiotags")?;
+    let module = py.import("music._types")?;
     let tags = audio_tags_to_py(&module.getattr("AudioTags")?, &state.tags, p)?;
     module
         .getattr("AudioFileState")?

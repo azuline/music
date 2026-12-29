@@ -1,16 +1,16 @@
-//! Bindings for `music_core::cache`.
+//! Bindings for `music::cache`.
 //!
 //! The dataclasses of `music.cache` stay Python dataclasses, as the rest of the Python library
 //! constructs them and modifies their fields in place. They are converted to and from the types of
-//! `music_core` wherever a ported function takes or returns them.
+//! the `music` crate wherever a ported function takes or returns them.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use music_core::cache::{self, CacheError, CaseVariantEntity, Release, ReleaseFilter, Track, TrackFilter};
-use music_core::config::{Config, VirtualFSConfig};
+use music::cache::{self, CacheError, CaseVariantEntity, Release, ReleaseFilter, Track, TrackFilter};
+use music::config::{Config, VirtualFSConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -108,7 +108,7 @@ pub fn config_with_rules_from_py(c: &Bound<'_, PyAny>) -> PyResult<Config> {
     Ok(config)
 }
 
-fn optional_date_from_py(date: &Bound<'_, PyAny>) -> PyResult<Option<music_core::audiotags::MusicDate>> {
+fn optional_date_from_py(date: &Bound<'_, PyAny>) -> PyResult<Option<music::audiotags::MusicDate>> {
     Ok(if date.is_none() {
         None
     } else {
@@ -197,7 +197,7 @@ pub fn release_to_py<'py>(py: Python<'py>, release: &Release) -> PyResult<Bound<
     kwargs.set_item("labels", &release.labels)?;
     kwargs.set_item("releaseartists", artist_mapping_to_py(py, &release.releaseartists)?)?;
     kwargs.set_item("metahash", &release.metahash)?;
-    py.import("music.cache")?.getattr("Release")?.call((), Some(&kwargs))
+    py.import("music._types")?.getattr("Release")?.call((), Some(&kwargs))
 }
 
 /// `release` is the Python object of the track's release.
@@ -214,23 +214,25 @@ pub fn track_to_py<'py>(py: Python<'py>, track: &Track, release: &Bound<'py, PyA
     kwargs.set_item("trackartists", artist_mapping_to_py(py, &track.trackartists)?)?;
     kwargs.set_item("metahash", &track.metahash)?;
     kwargs.set_item("release", release)?;
-    py.import("music.cache")?.getattr("Track")?.call((), Some(&kwargs))
+    py.import("music._types")?.getattr("Track")?.call((), Some(&kwargs))
 }
 
-fn optional_date(date: Option<music_core::audiotags::MusicDate>) -> Option<MusicDate> {
+fn optional_date(date: Option<music::audiotags::MusicDate>) -> Option<MusicDate> {
     date.map(MusicDate)
 }
 
 fn collage_to_py<'py>(py: Python<'py>, collage: &cache::Collage) -> PyResult<Bound<'py, PyAny>> {
-    py.import("music.cache")?
+    py.import("music._types")?
         .getattr("Collage")?
         .call1((&collage.name, &collage.source_mtime))
 }
 
 fn playlist_to_py<'py>(py: Python<'py>, playlist: &cache::Playlist) -> PyResult<Bound<'py, PyAny>> {
-    py.import("music.cache")?
-        .getattr("Playlist")?
-        .call1((&playlist.name, &playlist.source_mtime, &playlist.cover_path))
+    py.import("music._types")?.getattr("Playlist")?.call1((
+        &playlist.name,
+        &playlist.source_mtime,
+        &playlist.cover_path,
+    ))
 }
 
 pub fn releases_to_py<'py>(py: Python<'py>, releases: &[Release]) -> PyResult<Vec<Bound<'py, PyAny>>> {
@@ -265,7 +267,7 @@ pub fn maybe_invalidate_cache_database(c: &Bound<'_, PyAny>) -> PyResult<()> {
 }
 
 /// The context manager that `write_lock` returns. The lock is taken on entry and released on exit.
-#[pyclass(module = "music.cache")]
+#[pyclass(module = "music._rust")]
 pub struct WriteLock {
     c: Config,
     held: Option<cache::WriteLock>,
@@ -687,7 +689,7 @@ fn entries_to_py<'py>(
     class: &str,
     entries: impl Iterator<Item = (String, bool)>,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let class = py.import("music.cache")?.getattr(class)?;
+    let class = py.import("music._types")?.getattr(class)?;
     entries.map(|entry| class.call1(entry)).collect()
 }
 

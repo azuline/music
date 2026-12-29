@@ -1,6 +1,6 @@
-//! Bindings for `music_core::genre_hierarchy`.
+//! Bindings for `music::genre_hierarchy`.
 
-use music_core::genre_hierarchy;
+use music::genre_hierarchy;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 

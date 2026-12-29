@@ -1,8 +1,0 @@
-[run]
-branch = True
-source = .
-omit =
-    **/snapshots/*.py
-    result/*
-    /nix/store/*
-# Multiprocessing/multithreading is borked; I give up.

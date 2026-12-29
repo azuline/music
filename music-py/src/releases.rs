@@ -1,9 +1,9 @@
-//! Bindings for `music_core::releases`.
+//! Bindings for `music::releases`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use music_core::releases::{self, ReleasesError, SingleReleaseType, TagEntity};
+use music::releases::{self, ReleasesError, SingleReleaseType, TagEntity};
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -29,7 +29,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<UnknownArtistRoleError>(),
         py.get_type::<InvalidRatingValueError>(),
     ] {
-        set_python_module(&class, "music.releases")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }
@@ -52,7 +52,7 @@ fn releases_error(py: Python<'_>, e: ReleasesError) -> PyErr {
 /// multiple threads, all of which log through the interpreter.
 fn run<T: Send>(
     c: &Bound<'_, PyAny>,
-    f: impl FnOnce(&music_core::config::Config) -> Result<T, ReleasesError> + Send,
+    f: impl FnOnce(&music::config::Config) -> Result<T, ReleasesError> + Send,
 ) -> PyResult<T> {
     let py = c.py();
     let c = config_from_py(c)?;

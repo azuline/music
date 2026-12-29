@@ -5,9 +5,6 @@
 , py-deps
 }:
 
-let
-  crate = dir: lib.fileset.fileFilter (file: file.hasExt "rs" || file.name == "Cargo.toml") dir;
-in
 python-pin.pkgs.buildPythonPackage {
   pname = "music";
   version = version;
@@ -17,11 +14,8 @@ python-pin.pkgs.buildPythonPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
-      ../music-core
+      ../src
       ./.
-      (crate ../music-cli)
-      (crate ../music-vfs)
-      (crate ../music-watch)
     ];
   };
   pyproject = true;

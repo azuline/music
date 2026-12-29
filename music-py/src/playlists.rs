@@ -1,9 +1,9 @@
-//! Bindings for `music_core::playlists`.
+//! Bindings for `music::playlists`.
 
 use std::path::PathBuf;
 
-use music_core::config::Config;
-use music_core::playlists::{self, PlaylistsError};
+use music::config::Config;
+use music::playlists::{self, PlaylistsError};
 use pyo3::create_exception;
 use pyo3::prelude::*;
 
@@ -23,7 +23,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<PlaylistDoesNotExistError>(),
         py.get_type::<PlaylistAlreadyExistsError>(),
     ] {
-        set_python_module(&class, "music.playlists")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }

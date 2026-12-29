@@ -7,10 +7,10 @@ message="$2"
 [ -z "$message" ] && echo "Must specify a message." && exit 1
 
 # Fail if the branch is dirty.
-git diff --exit-code
+git diff --exit-code || exit 1
 
-fd -u '^.version$' | xargs -I{} sh -c "echo $version > "'"$1"' -- {}
-# The Cargo workspace version, and the versions of its crates in the lockfile.
+# The version of the Cargo workspace is the version of the project: the packages, the Nix
+# derivations, and the Python package read it. Update it, and the lockfile with it.
 sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
 cargo update --workspace --offline || exit 1
 git add .

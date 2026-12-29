@@ -1,8 +1,8 @@
-//! Bindings for `music_core::rule_parser`.
+//! Bindings for `music::rule_parser`.
 //!
-//! The rules stay Python dataclasses, which are converted to and from the rules of `music_core`.
+//! The rules stay Python dataclasses, which are converted to and from the rules of the `music` crate.
 
-use music_core::rule_parser::{
+use music::rule_parser::{
     self, Action, ActionBehavior, AddAction, CopyAction, Matcher, MatcherExpression, Pattern, ReplaceAction, Rule,
     SedAction, SedPattern, SplitAction, Tag,
 };
@@ -16,11 +16,11 @@ use crate::common::{MusicExpectedError, set_python_module};
 create_exception!(_rust, InvalidRuleError, MusicExpectedError);
 
 pub fn init(py: Python<'_>) -> PyResult<()> {
-    set_python_module(&py.get_type::<InvalidRuleError>(), "music.rule_parser")
+    set_python_module(&py.get_type::<InvalidRuleError>(), "music")
 }
 
 fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
-    py.import("music.rule_parser")
+    py.import("music._types")
 }
 
 pub fn invalid_rule_error(py: Python<'_>, e: rule_parser::InvalidRuleError) -> PyErr {

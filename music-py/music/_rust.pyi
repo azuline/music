@@ -11,16 +11,32 @@ from multiprocessing.synchronize import Event
 from pathlib import Path
 from typing import Any, Final, Literal, Self, final
 
-from music.audiotags import AudioFileState, AudioTags
-from music.cache import Collage, DescriptorEntry, GenreEntry, LabelEntry, Playlist, Release, Track
-from music.common import ArtistMapping
-from music.config import Config
-from music.releases import TagEntity
-from music.rule_parser import Action, Matcher, MatcherExpression, Pattern, Rule
-from music.rules import ChangesConfirmer, ChangesPreviewer
-from music.templates import PathContext, PathTemplateConfig, PathTemplateTriad
+from music._types import (
+    Action,
+    ArtistMapping,
+    AudioFileState,
+    AudioTags,
+    ChangesConfirmer,
+    ChangesPreviewer,
+    Collage,
+    Config,
+    DescriptorEntry,
+    GenreEntry,
+    LabelEntry,
+    Matcher,
+    MatcherExpression,
+    PathContext,
+    PathTemplateConfig,
+    PathTemplateTriad,
+    Pattern,
+    Playlist,
+    Release,
+    Rule,
+    TagEntity,
+    Track,
+)
 
-# music-vfs (virtual filesystem crate)
+# The virtual filesystem.
 
 class FUSEError(Exception):
     errno: int
@@ -62,7 +78,7 @@ def validate_virtualfs_config(c: Config) -> None: ...
 def reload_virtualfs(c: Config) -> list[int]: ...
 def unmount_virtualfs(c: Config) -> None: ...
 
-# music-watch (watcher crate)
+# The watcher.
 
 def start_watchdog(c: Config, ready: Event | None = None) -> None: ...
 

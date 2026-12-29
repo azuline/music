@@ -162,7 +162,7 @@ def rust_table(name: str, doc: str, table: dict[str, list[str]]) -> str:
     return f"/// {doc}\n#[rustfmt::skip]\npub static {name}: &[(&str, &[&str])] = &[\n{rows}];\n"
 
 
-OUT_PATH_RUST = Path(os.environ["MUSIC_ROOT"]) / "music-core" / "src" / "genre_hierarchy.rs"
+OUT_PATH_RUST = Path(os.environ["MUSIC_ROOT"]) / "src" / "genre_hierarchy.rs"
 with OUT_PATH_RUST.open("w") as fp:
     fp.write(f"""\
 //! The genre hierarchy of RateYourMusic: the parents and the children of every genre.
