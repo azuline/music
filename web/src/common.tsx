@@ -171,7 +171,7 @@ export function VirtualList<T>(props: {
       aria-label={props.label}
     >
       {props.header}
-      <div className="vl" style={{ height: rows.length * rowHeight }}>
+      <div className="vl" style={{ position: "relative", height: rows.length * rowHeight }}>
         {visible}
       </div>
       {props.footer}
