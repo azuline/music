@@ -6,4 +6,5 @@ mod common;
 
 mod arguments;
 mod dump;
+mod e2e;
 mod templates;
