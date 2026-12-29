@@ -50,7 +50,7 @@ fn test_parse_release_from_path() {
     for path in [releases.join("lalala"), releases, release.join("01. Track 1.m4a")] {
         assert_eq!(
             error(&library, &["releases", "print", path.to_str().unwrap()]),
-            "music_cli.cli.InvalidReleaseArgError",
+            "music.cli.InvalidReleaseArgError",
             "{path:?}"
         );
     }
@@ -72,12 +72,12 @@ fn test_parse_release_from_ignored_duplicate_path() {
     let duplicate_arg = duplicate.to_str().unwrap();
     assert_eq!(
         error(&library, &["releases", "print", duplicate_arg]),
-        "music_cli.cli.DuplicateReleaseArgError"
+        "music.cli.DuplicateReleaseArgError"
     );
     // Deleting by the path of the duplicate fails and leaves both directories alone.
     assert_eq!(
         error(&library, &["releases", "delete", duplicate_arg]),
-        "music_cli.cli.DuplicateReleaseArgError"
+        "music.cli.DuplicateReleaseArgError"
     );
     assert!(retained.is_dir());
     assert!(duplicate.is_dir());
@@ -91,7 +91,7 @@ fn test_parse_release_from_ignored_duplicate_path() {
     update_cache(c, false, false).unwrap();
     assert_eq!(
         error(&library, &["releases", "print", link.to_str().unwrap()]),
-        "music_cli.cli.DuplicateReleaseArgError"
+        "music.cli.DuplicateReleaseArgError"
     );
     assert_eq!(get_release(c, &release_id).unwrap().as_ref(), Some(&release));
 
@@ -121,7 +121,7 @@ fn test_parse_track_id_from_path() {
     ] {
         assert_eq!(
             error(&library, &["tracks", "print", path.to_str().unwrap()]),
-            "music_cli.cli.InvalidTrackArgError",
+            "music.cli.InvalidTrackArgError",
             "{path:?}"
         );
     }
@@ -245,7 +245,7 @@ fn test_edit_collage_and_playlist_print_and_apply() {
             &library,
             &["collages", "edit", "--print", "--apply", editfile, "Rose Gold"]
         ),
-        "music_cli.cli.InvalidEditOptionsError"
+        "music.cli.InvalidEditOptionsError"
     );
 
     let playlist = library.source_dir().join("!playlists/Lala Lisa.toml");

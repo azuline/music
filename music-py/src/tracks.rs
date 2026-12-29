@@ -14,7 +14,7 @@ use crate::rules::{Execution, rules_error};
 create_exception!(_rust, TrackDoesNotExistError, MusicExpectedError);
 
 pub fn init(py: Python<'_>) -> PyResult<()> {
-    set_python_module(&py.get_type::<TrackDoesNotExistError>(), "music.tracks")
+    set_python_module(&py.get_type::<TrackDoesNotExistError>(), "music")
 }
 
 fn tracks_error(py: Python<'_>, e: TracksError) -> PyErr {
@@ -40,7 +40,7 @@ pub fn expand_case_insensitive_matcher<'py>(
     let matchers = py
         .detach(|| tracks::expand_case_insensitive_matcher(&config, &matcher))
         .map_err(|e| rules_error(py, e))?;
-    let module = py.import("music.rule_parser")?;
+    let module = py.import("music._types")?;
     matchers
         .into_iter()
         .map(|x| matcher_expression_to_py(&module, &MatcherExpression::Matcher(x)))

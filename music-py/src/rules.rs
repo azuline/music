@@ -26,7 +26,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<MissingConfirmerError>(),
         py.get_type::<InvalidReplacementValueError>(),
     ] {
-        set_python_module(&class, "music.rules")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }
@@ -74,8 +74,8 @@ fn changes_to_py(py: Python<'_>, changes: &[Change]) -> PyResult<Vec<PyChange>> 
 
 /// Convert a plan to the dataclasses of `music.rules`, which the previewer takes.
 fn plan_to_py<'py>(py: Python<'py>, plan: &MetadataMutationPlan) -> PyResult<Bound<'py, PyAny>> {
-    let module = py.import("music.rules")?;
-    let audio_tags = py.import("music.audiotags")?.getattr("AudioTags")?;
+    let module = py.import("music._types")?;
+    let audio_tags = py.import("music._types")?.getattr("AudioTags")?;
     let tags_to_py = |tags: &music::audiotags::AudioTags| -> PyResult<Bound<'py, PyAny>> {
         audio_tags_to_py(&audio_tags, tags, tags.path.as_path().into_pyobject(py)?.as_any())
     };

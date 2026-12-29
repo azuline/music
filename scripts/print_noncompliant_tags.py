@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from music import Config, MusicError, Release, list_releases
-from music.genre_hierarchy import TRANSITIVE_PARENT_GENRES
+from music._types import TRANSITIVE_PARENT_GENRES
 
 FIELDS = ["genre", "secondary genre", "descriptor"]
 

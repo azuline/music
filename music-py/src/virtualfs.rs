@@ -26,7 +26,7 @@ create_exception!(
 );
 
 pub fn init(py: Python<'_>) -> PyResult<()> {
-    set_python_module(&py.get_type::<FUSEError>(), "music_vfs.virtualfs")
+    set_python_module(&py.get_type::<FUSEError>(), "music._rust")
 }
 
 /// Convert a configuration, including the virtual filesystem configuration.
@@ -84,7 +84,7 @@ fn fuse_error(py: Python<'_>, e: FsError) -> PyErr {
 }
 
 /// The attributes of a file, with the names of `llfuse.EntryAttributes`.
-#[pyclass(module = "music_vfs.virtualfs", get_all, frozen)]
+#[pyclass(module = "music._rust", get_all, frozen)]
 pub struct EntryAttributes {
     st_ino: u64,
     st_size: u64,
@@ -101,7 +101,7 @@ impl From<virtualfs::EntryAttributes> for EntryAttributes {
     }
 }
 
-#[pyclass(module = "music_vfs.virtualfs", unsendable)]
+#[pyclass(module = "music._rust", unsendable)]
 pub struct VirtualFS {
     fs: virtualfs::VirtualFS,
 }

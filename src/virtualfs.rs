@@ -703,7 +703,7 @@ impl TempDir {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let name = format!(
-            "music-vfs-{}-{}-{nanos}",
+            "music-virtualfs-{}-{}-{nanos}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );

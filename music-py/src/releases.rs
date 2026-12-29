@@ -29,7 +29,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<UnknownArtistRoleError>(),
         py.get_type::<InvalidRatingValueError>(),
     ] {
-        set_python_module(&class, "music.releases")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }

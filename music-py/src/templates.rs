@@ -12,7 +12,7 @@ use crate::common::{MusicExpectedError, set_python_module};
 
 pub fn init(py: Python<'_>) -> PyResult<()> {
     for class in [py.get_type::<InvalidPathTemplateError>(), py.get_type::<PathTemplate>()] {
-        set_python_module(&class, "music.templates")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }
@@ -98,7 +98,7 @@ impl PathTemplate {
 }
 
 // The dataclasses that hold templates are not ported yet. They are converted to and from the types
-// of `music_core` wherever a ported function takes or returns them.
+// of the `music` crate wherever a ported function takes or returns them.
 
 fn path_template_from_py(template: &Bound<'_, PyAny>) -> PyResult<templates::PathTemplate> {
     Ok(template.cast::<PathTemplate>()?.get().0.clone())
@@ -120,7 +120,7 @@ pub fn path_template_triad_to_py<'py>(
     kwargs.set_item("release", PathTemplate(triad.release.clone()))?;
     kwargs.set_item("track", PathTemplate(triad.track.clone()))?;
     kwargs.set_item("all_tracks", PathTemplate(triad.all_tracks.clone()))?;
-    py.import("music.templates")?
+    py.import("music._types")?
         .getattr("PathTemplateTriad")?
         .call((), Some(&kwargs))
 }
@@ -153,7 +153,7 @@ pub fn path_template_config_to_py<'py>(
         kwargs.set_item(name, path_template_triad_to_py(py, triad)?)?;
     }
     kwargs.set_item("playlists", PathTemplate(config.playlists.clone()))?;
-    py.import("music.templates")?
+    py.import("music._types")?
         .getattr("PathTemplateConfig")?
         .call((), Some(&kwargs))
 }

@@ -372,7 +372,7 @@ impl ApplyFrom {
 fn edit_text(text: &str, options: &EditOptions, extension: &str) -> Result<Option<String>> {
     if options.print_only && options.apply_from.is_some() {
         return Err(CliError::expected(
-            "music_cli.cli.InvalidEditOptionsError",
+            "music.cli.InvalidEditOptionsError",
             "--print and --apply are mutually exclusive",
         ));
     }
@@ -966,7 +966,7 @@ fn daemonize(ctx: &Context, daemonized: bool, pid_path: Option<&Path>) -> Result
             // Signal 0 does nothing, but errors if the process doesn't exist.
             Ok(existing_pid) if kill(Pid::from_raw(existing_pid), None).is_ok() => {
                 return Err(CliError::expected(
-                    "music_cli.cli.DaemonAlreadyRunningError",
+                    "music.cli.DaemonAlreadyRunningError",
                     format!("Daemon is already running in process {existing_pid}"),
                 ));
             }
@@ -1310,7 +1310,7 @@ pub fn parse_release_argument(r: &str, c: Option<&Config>) -> Result<String> {
             && resolve(&release.source_path) != p
         {
             return Err(CliError::expected(
-                "music_cli.cli.DuplicateReleaseArgError",
+                "music.cli.DuplicateReleaseArgError",
                 format!(
                     "{r} is a duplicate of the release at {}: both have the release ID {release_id}, and Music \
                      ignores this one. Pass the other path, or remove one of the two directories.",
@@ -1321,7 +1321,7 @@ pub fn parse_release_argument(r: &str, c: Option<&Config>) -> Result<String> {
         return Ok(release_id.to_owned());
     }
     Err(CliError::expected(
-        "music_cli.cli.InvalidReleaseArgError",
+        "music.cli.InvalidReleaseArgError",
         format!(
             "{r} is not a valid release argument.
 
@@ -1353,7 +1353,7 @@ pub fn parse_track_argument(t: &str) -> Result<String> {
         }
     }
     Err(CliError::expected(
-        "music_cli.cli.InvalidTrackArgError",
+        "music.cli.InvalidTrackArgError",
         format!(
             "{t} is not a valid track argument.
 

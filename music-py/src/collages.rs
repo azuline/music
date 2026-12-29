@@ -23,7 +23,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<CollageDoesNotExistError>(),
         py.get_type::<CollageAlreadyExistsError>(),
     ] {
-        set_python_module(&class, "music.collages")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }

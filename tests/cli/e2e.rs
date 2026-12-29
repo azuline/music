@@ -1065,7 +1065,7 @@ fn test_argument_resolution() {
     ] {
         assert!(
             stdout(&["releases", "print", arg]).starts_with(&format!(
-                "music_cli.cli.InvalidReleaseArgError: {arg} is not a valid release argument."
+                "music.cli.InvalidReleaseArgError: {arg} is not a valid release argument."
             )),
             "{arg}"
         );
@@ -1082,7 +1082,7 @@ fn test_argument_resolution() {
     run(&library, &["cache", "update"]);
     assert!(
         stdout(&["releases", "print", copy.to_str().unwrap()]).starts_with(&format!(
-            "music_cli.cli.DuplicateReleaseArgError: {} is a duplicate of the release at",
+            "music.cli.DuplicateReleaseArgError: {} is a duplicate of the release at",
             copy.display()
         ))
     );
@@ -1104,7 +1104,7 @@ fn test_argument_resolution() {
     ] {
         assert!(
             stdout(&["tracks", "print", arg]).starts_with(&format!(
-                "music_cli.cli.InvalidTrackArgError: {arg} is not a valid track argument."
+                "music.cli.InvalidTrackArgError: {arg} is not a valid track argument."
             )),
             "{arg}"
         );

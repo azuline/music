@@ -56,7 +56,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<DescriptorDoesNotExistError>(),
         py.get_type::<ArtistDoesNotExistError>(),
     ] {
-        set_python_module(&class, "music.common")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }
@@ -68,7 +68,7 @@ pub fn set_python_module(class: &Bound<'_, PyType>, module: &str) -> PyResult<()
 }
 
 // The dataclasses of `music.common` are not ported yet. They are converted to and from the types of
-// `music_core` wherever a ported function takes or returns them.
+// the `music` crate wherever a ported function takes or returns them.
 
 fn artists_from_py(artists: &Bound<'_, PyAny>) -> PyResult<Vec<Artist>> {
     artists
@@ -96,7 +96,7 @@ pub fn artist_mapping_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<ArtistMapp
 }
 
 pub fn artist_mapping_to_py<'py>(py: Python<'py>, mapping: &ArtistMapping) -> PyResult<Bound<'py, PyAny>> {
-    let module = py.import("music.common")?;
+    let module = py.import("music._types")?;
     let artist_class = module.getattr("Artist")?;
     let kwargs = PyDict::new(py);
     for (role, artists) in mapping.items() {

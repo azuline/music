@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn test_resolve() {
-        let dir = std::env::temp_dir().join(format!("music-cli-resolve-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("music-resolve-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("real")).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
         let real = dir.canonicalize().unwrap().join("real");

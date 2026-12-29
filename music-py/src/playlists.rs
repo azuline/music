@@ -23,7 +23,7 @@ pub fn init(py: Python<'_>) -> PyResult<()> {
         py.get_type::<PlaylistDoesNotExistError>(),
         py.get_type::<PlaylistAlreadyExistsError>(),
     ] {
-        set_python_module(&class, "music.playlists")?;
+        set_python_module(&class, "music")?;
     }
     Ok(())
 }
