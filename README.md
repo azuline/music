@@ -183,13 +183,12 @@ And that's it! When you are done, unmount the virtual filesystem with the `music
 Everything that the `music` program does is a function of the library, and the library is available to Python as the `music` package. The package is a thin layer over the Rust library: its functions are the same ones that the `music` program runs, and it is fully typed.
 
 ```python
-from music import Config, Matcher, find_releases_matching_rule, toggle_release_new, update_cache
+from music import Config, Matcher, find_releases_matching_rule, set_release_new, update_cache
 
 c = Config.parse()
 update_cache(c)
 for release in find_releases_matching_rule(c, Matcher.parse("genre:K-Pop")):
-    if release.new:
-        toggle_release_new(c, release.id)
+    set_release_new(c, release.id, False)
 ```
 
 Install the package with `nix profile install github:azuline/music/release#all`, or build its wheel with [maturin](https://www.maturin.rs/) from the `music-py` directory. See [Architecture](./docs/ARCHITECTURE.md) for how the package is put together.

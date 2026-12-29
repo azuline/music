@@ -65,13 +65,13 @@ pub fn delete_release(c: &Bound<'_, PyAny>, release_id: &str) -> PyResult<()> {
 }
 
 #[pyfunction]
-pub fn toggle_release_new(c: &Bound<'_, PyAny>, release_id: &str) -> PyResult<()> {
-    run(c, |c| releases::toggle_release_new(c, release_id))
+pub fn set_release_new(c: &Bound<'_, PyAny>, release_id: &str, new: bool) -> PyResult<()> {
+    run(c, |c| releases::set_release_new(c, release_id, new))
 }
 
 #[pyfunction]
-pub fn toggle_release_favorite(c: &Bound<'_, PyAny>, release_id: &str) -> PyResult<()> {
-    run(c, |c| releases::toggle_release_favorite(c, release_id))
+pub fn set_release_favorite(c: &Bound<'_, PyAny>, release_id: &str, favorite: bool) -> PyResult<()> {
+    run(c, |c| releases::set_release_favorite(c, release_id, favorite))
 }
 
 /// Set the rating of a release, an integer from 1 to 10. Pass None to clear the rating.

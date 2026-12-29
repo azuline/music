@@ -112,7 +112,7 @@ This operation is only supported on the command line.
 $ cd $vfs_mount_dir
 
 $ music releases toggle-new "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP"
-[21:47:52] INFO: Toggled "new"-ness of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to True
+[21:47:52] INFO: Set "new"-ness of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to True
 [21:47:52] INFO: Updating cache for release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
 [21:47:52] INFO: Updating release descriptions for Long Flight
 [21:47:52] INFO: Updating cache for collage Long Flight
@@ -123,7 +123,7 @@ $ tree "1. Releases - New/"
 └── LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP [NEW]/...
 
 $ music releases toggle-new "1. Releases/LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match - EP [NEW]"
-[21:49:36] INFO: Toggled "new"-ness of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to False
+[21:49:36] INFO: Set "new"-ness of release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match to False
 [21:49:36] INFO: Updating cache for release LOOΠΔ ODD EYE CIRCLE - 2017. Mix & Match
 [21:49:36] INFO: Updating release descriptions for Long Flight
 [21:49:36] INFO: Updating cache for collage Long Flight
@@ -141,7 +141,7 @@ This operation is only supported on the command line.
 $ cd $vfs_mount_dir
 
 $ music releases toggle-favorite "1. Releases/NewJeans - 2022. Ditto - Single"
-[21:47:52] INFO: Toggled "favorite"-ness of release NewJeans - 2022. Ditto to True
+[21:47:52] INFO: Set "favorite"-ness of release NewJeans - 2022. Ditto to True
 [21:47:52] INFO: Updating cache for release NewJeans - 2022. Ditto
 
 $ tree "1. Releases - Favorites/"
@@ -149,7 +149,7 @@ $ tree "1. Releases - Favorites/"
 └── NewJeans - 2022. Ditto - Single [FAVORITE]/...
 
 $ music releases toggle-favorite "1. Releases/NewJeans - 2022. Ditto - Single [FAVORITE]"
-[21:49:36] INFO: Toggled "favorite"-ness of release NewJeans - 2022. Ditto to False
+[21:49:36] INFO: Set "favorite"-ness of release NewJeans - 2022. Ditto to False
 [21:49:36] INFO: Updating cache for release NewJeans - 2022. Ditto
 
 $ tree "1. Releases - Favorites/"
@@ -404,7 +404,7 @@ $ cd $vfs_mount_dir
 $ music releases create-single "1. Releases/ITZY - 2022. CHECKMATE/01. SNEAKERS.opus"
 [12:16:06] INFO: Created phony single release ITZY - 2022. SNEAKERS
 [12:16:06] INFO: Updating cache for release ITZY - 2022. SNEAKERS
-[12:16:06] INFO: Toggled "new"-ness of release /home/blissful/.music-source/ITZY - 2022. SNEAKERS to False
+[12:16:06] INFO: Set "new"-ness of release /home/blissful/.music-source/ITZY - 2022. SNEAKERS to False
 [12:16:06] INFO: Updating cache for release ITZY - 2022. SNEAKERS
 
 $ tree "1. Releases/ITZY - 2022. SNEAKERS - Single/"

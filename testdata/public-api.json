@@ -1367,6 +1367,46 @@
       ]
     ]
   ],
+  "set_release_favorite": [
+    "function",
+    [
+      [
+        "c",
+        "POSITIONAL_OR_KEYWORD",
+        false
+      ],
+      [
+        "release_id",
+        "POSITIONAL_OR_KEYWORD",
+        false
+      ],
+      [
+        "favorite",
+        "POSITIONAL_OR_KEYWORD",
+        false
+      ]
+    ]
+  ],
+  "set_release_new": [
+    "function",
+    [
+      [
+        "c",
+        "POSITIONAL_OR_KEYWORD",
+        false
+      ],
+      [
+        "release_id",
+        "POSITIONAL_OR_KEYWORD",
+        false
+      ],
+      [
+        "new",
+        "POSITIONAL_OR_KEYWORD",
+        false
+      ]
+    ]
+  ],
   "set_release_rating": [
     "function",
     [
@@ -1382,36 +1422,6 @@
       ],
       [
         "rating",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ]
-    ]
-  ],
-  "toggle_release_favorite": [
-    "function",
-    [
-      [
-        "c",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ],
-      [
-        "release_id",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ]
-    ]
-  ],
-  "toggle_release_new": [
-    "function",
-    [
-      [
-        "c",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ],
-      [
-        "release_id",
         "POSITIONAL_OR_KEYWORD",
         false
       ]

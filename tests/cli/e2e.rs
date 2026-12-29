@@ -116,9 +116,23 @@ fn test_releases() {
     assert_eq!(blackpink["new"], true);
     run(&library, &["releases", "toggle-new", rpath]);
     assert_eq!(print()["new"], false);
+    run(&library, &["releases", "toggle-new", rid]);
+    assert_eq!(print()["new"], true);
+    run(&library, &["releases", "toggle-new", rid]);
+    assert_eq!(print()["new"], false);
     assert_eq!(blackpink["favorite"], false);
     run(&library, &["releases", "toggle-favorite", rid]);
     assert_eq!(print()["favorite"], true);
+    run(&library, &["releases", "toggle-favorite", rpath]);
+    assert_eq!(print()["favorite"], false);
+    run(&library, &["releases", "toggle-favorite", rid]);
+    assert_eq!(print()["favorite"], true);
+    // A toggle reads the flag of the release first, so a release that is not there is an error.
+    let missing = "018b268e-ff1e-7a0c-9ac8-7bbb282761f2";
+    for command in ["toggle-new", "toggle-favorite"] {
+        let output = music(&library, &["releases", command, missing]).exits(1).run();
+        assert!(output.stdout.contains(&format!("Release {missing} does not exist")));
+    }
     run(&library, &["releases", "set-rating", rid, "80"]);
     assert_eq!(print()["rating"], 80);
     run(&library, &["releases", "set-rating", rid, "--clear"]);

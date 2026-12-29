@@ -153,24 +153,22 @@ fn python_bool(x: bool) -> &'static str {
     if x { "True" } else { "False" }
 }
 
-fn toggle(data: &mut Table, key: &str) -> bool {
-    let new = !data.get(key).and_then(Value::as_bool).unwrap_or(false);
-    data.insert(key.to_string(), Value::Boolean(new));
-    new
-}
-
-pub fn toggle_release_new(c: &Config, release_id: &str) -> Result<()> {
+/// Set whether a release is flagged as new. Setting the value that the release already has leaves
+/// the release as it is.
+pub fn set_release_new(c: &Config, release_id: &str, new: bool) -> Result<()> {
     edit_release_datafile(c, release_id, |data, logtext| {
-        let new = toggle(data, "new");
-        format!("Toggled \"new\"-ness of release {logtext} to {}", python_bool(new))
+        data.insert("new".to_string(), Value::Boolean(new));
+        format!("Set \"new\"-ness of release {logtext} to {}", python_bool(new))
     })
 }
 
-pub fn toggle_release_favorite(c: &Config, release_id: &str) -> Result<()> {
+/// Set whether a release is a favorite. Setting the value that the release already has leaves the
+/// release as it is.
+pub fn set_release_favorite(c: &Config, release_id: &str, favorite: bool) -> Result<()> {
     edit_release_datafile(c, release_id, |data, logtext| {
-        let favorite = toggle(data, "favorite");
+        data.insert("favorite".to_string(), Value::Boolean(favorite));
         format!(
-            "Toggled \"favorite\"-ness of release {logtext} to {}",
+            "Set \"favorite\"-ness of release {logtext} to {}",
             python_bool(favorite)
         )
     })
@@ -904,10 +902,10 @@ fn apply_release_metadata(
     }
 
     if release_meta.new != release.new {
-        toggle_release_new(c, &release.id)?;
+        set_release_new(c, &release.id, release_meta.new)?;
     }
     if release_meta.favorite != release.favorite {
-        toggle_release_favorite(c, &release.id)?;
+        set_release_favorite(c, &release.id, release_meta.favorite)?;
     }
     if release_meta.rating != release.rating {
         set_release_rating(c, &release.id, release_meta.rating)?;
@@ -1473,7 +1471,7 @@ pub fn create_single_release(
                 source_path.display()
             ))
         })?;
-    toggle_release_new(c, &release_id)?;
+    set_release_new(c, &release_id, false)?;
     // Step 6: If update_references is set, update all playlist references from the old track to
     // the new track. Read the new track ID after cache update, since the cache assigns IDs.
     if update_references
@@ -1565,9 +1563,9 @@ mod tests {
         let release = || get_release(c, &id).unwrap().unwrap();
 
         assert!(release().new);
-        toggle_release_new(c, &id).unwrap();
+        set_release_new(c, &id, false).unwrap();
         assert!(!release().new);
-        toggle_release_favorite(c, &id).unwrap();
+        set_release_favorite(c, &id, true).unwrap();
         assert!(release().favorite);
 
         set_release_rating(c, &id, Some(80)).unwrap();
@@ -1582,7 +1580,11 @@ mod tests {
         assert_eq!(release().rating, None);
 
         assert!(matches!(
-            toggle_release_new(c, "nope"),
+            set_release_new(c, "nope", true),
+            Err(ReleasesError::ReleaseDoesNotExist(_))
+        ));
+        assert!(matches!(
+            set_release_favorite(c, "nope", true),
             Err(ReleasesError::ReleaseDoesNotExist(_))
         ));
     }
@@ -1683,7 +1685,7 @@ mod tests {
     }
 
     #[test]
-    fn test_toggle_release_new_and_favorite() {
+    fn test_set_release_new_and_favorite() {
         let (library, release_dir, id) = single_release_library();
         let c = &library.config;
         // The flags of the datafile and of the cache.
@@ -1693,19 +1695,32 @@ mod tests {
             (datafile(&release_dir, &id)[key].as_bool().unwrap(), cached)
         };
 
-        // A release starts as new and not as a favorite. A toggle is written to the datafile and to
-        // the cache.
+        // A release starts as new and not as a favorite. A flag is written to the datafile and to
+        // the cache, and setting it to the value that it has changes nothing.
         assert_eq!(flags("new"), (true, true));
-        toggle_release_new(c, &id).unwrap();
+        set_release_new(c, &id, true).unwrap();
+        assert_eq!(flags("new"), (true, true));
+        set_release_new(c, &id, false).unwrap();
         assert_eq!(flags("new"), (false, false));
-        toggle_release_new(c, &id).unwrap();
+        set_release_new(c, &id, false).unwrap();
+        assert_eq!(flags("new"), (false, false));
+        set_release_new(c, &id, true).unwrap();
         assert_eq!(flags("new"), (true, true));
 
         assert_eq!(flags("favorite"), (false, false));
-        toggle_release_favorite(c, &id).unwrap();
-        assert_eq!(flags("favorite"), (true, true));
-        toggle_release_favorite(c, &id).unwrap();
+        set_release_favorite(c, &id, false).unwrap();
         assert_eq!(flags("favorite"), (false, false));
+        set_release_favorite(c, &id, true).unwrap();
+        assert_eq!(flags("favorite"), (true, true));
+        set_release_favorite(c, &id, true).unwrap();
+        assert_eq!(flags("favorite"), (true, true));
+        set_release_favorite(c, &id, false).unwrap();
+        assert_eq!(flags("favorite"), (false, false));
+
+        // Neither flag touches the other.
+        set_release_favorite(c, &id, true).unwrap();
+        set_release_new(c, &id, false).unwrap();
+        assert_eq!((flags("new"), flags("favorite")), ((false, false), (true, true)));
     }
 
     #[test]
