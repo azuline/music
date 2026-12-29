@@ -307,7 +307,10 @@ mod tests {
         let mut stmt = conn
             .prepare("SELECT release_id FROM collages_releases WHERE collage_name = ?1 ORDER BY position")
             .unwrap();
-        stmt.query_map([collage], |row| row.get(0)).unwrap().map(|x| x.unwrap()).collect()
+        stmt.query_map([collage], |row| row.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect()
     }
 
     /// The IDs of the releases in the file of a collage, in order.
@@ -501,11 +504,21 @@ missing = true
 
         // Adding another release works.
         add_release_to_collage(c, "Black Pink", "ilovenewjeans").unwrap();
-        assert_eq!(file_release_ids(c, "Black Pink"), ["ilovecarly", "ghost", "ilovenewjeans"]);
+        assert_eq!(
+            file_release_ids(c, "Black Pink"),
+            ["ilovecarly", "ghost", "ilovenewjeans"]
+        );
         assert_eq!(ghost_is_missing(), Some(true));
-        assert_eq!(cached_release_ids(c, "Black Pink"), ["ilovecarly", "ghost", "ilovenewjeans"]);
+        assert_eq!(
+            cached_release_ids(c, "Black Pink"),
+            ["ilovecarly", "ghost", "ilovenewjeans"]
+        );
         // The missing release is not among the releases of the collage.
-        let present: Vec<String> = get_collage_releases(c, "Black Pink").unwrap().into_iter().map(|r| r.id).collect();
+        let present: Vec<String> = get_collage_releases(c, "Black Pink")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
         assert_eq!(present, ["ilovecarly", "ilovenewjeans"]);
 
         // Delete that release.

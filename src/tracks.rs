@@ -218,3 +218,200 @@ pub fn run_actions_on_track(
     let audiotag = AudioTags::from_file(&track.source_path)?;
     Ok(execute_metadata_actions(c, actions, vec![audiotag], options)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::testing::TestLibrary;
+
+    fn ids(found: &[&str]) -> BTreeSet<String> {
+        found.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// The IDs of the tracks that a matcher finds, optionally among only some of the tracks.
+    fn find(c: &Config, matcher: &str, track_ids: Option<&[&str]>) -> BTreeSet<String> {
+        let matcher = Matcher::parse(matcher, "matcher").unwrap();
+        let track_ids: Option<Vec<String>> = track_ids.map(|ids| ids.iter().map(|x| x.to_string()).collect());
+        find_tracks_matching_rule(c, &matcher, track_ids.as_deref())
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    fn aliases(pairs: &[(&str, &str)]) -> indexmap::IndexMap<String, Vec<String>> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
+            .collect()
+    }
+
+    #[test]
+    fn test_run_action_on_track() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let action = Action::parse("tracktitle/replace:Bop", None, None).unwrap();
+        let id = library.tags("Test Release 2")[0].id.clone().unwrap();
+        run_actions_on_track(c, &id, &[action.clone()], &mut ExecuteOptions::default()).unwrap();
+        assert_eq!(library.tags("Test Release 2")[0].tracktitle.as_deref(), Some("Bop"));
+        assert_eq!(get_track(c, &id).unwrap().unwrap().tracktitle, "Bop");
+
+        assert!(matches!(
+            run_actions_on_track(c, "nope", &[action], &mut ExecuteOptions::default()),
+            Err(TracksError::TrackDoesNotExist(_))
+        ));
+    }
+
+    #[test]
+    fn test_find_matching_tracks() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        assert_eq!(find(c, "'releasetitle:Release 2'", None), ids(&["t3"]));
+        assert_eq!(find(c, "'tracktitle:Track 2'", None), ids(&["t2"]));
+        assert_eq!(find(c, "'artist:^Techno Man$'", None), ids(&["t1", "t2"]));
+        assert_eq!(find(c, "'artist:Techno Man'", None), ids(&["t1", "t2"]));
+        assert_eq!(find(c, "'genre:^Deep House$'", None), ids(&["t1", "t2"]));
+        assert_eq!(find(c, "'genre:Deep House'", None), ids(&["t1", "t2"]));
+        assert_eq!(find(c, "descriptor:^Wet$", None), ids(&["t3"]));
+        assert_eq!(find(c, "descriptor:Wet", None), ids(&["t3"]));
+        assert_eq!(find(c, "'label:^Native State$'", None), ids(&["t3"]));
+        assert_eq!(find(c, "'label:Native State'", None), ids(&["t3"]));
+        assert_eq!(find(c, "'releaseartist:^Techno Man$'", None), ids(&["t1", "t2"]));
+        // The search can be limited to some of the tracks.
+        for matcher in [
+            "'releaseartist:^Techno Man$'",
+            "'releaseartist:Techno Man'",
+            "edition:^$",
+        ] {
+            assert_eq!(find(c, matcher, Some(&["t2", "t3"])), ids(&["t2"]), "{matcher}");
+        }
+        // Limiting the search does not find more: other matchers do not match aliases.
+        let mut aliased = c.clone();
+        aliased.artist_aliases_map = aliases(&[("Abakus", "Techno Man")]);
+        aliased.artist_aliases_parents_map = aliases(&[("Techno Man", "Abakus")]);
+        assert_eq!(find(&aliased, "artist:Abak", None), ids(&[]));
+        assert_eq!(find(&aliased, "artist:Abak", Some(&["t1", "t2"])), ids(&[]));
+        // Strict matchers respect case insensitivity, and do not treat an empty needle as no filter.
+        assert_eq!(find(c, "'label:^native state$:i'", None), ids(&["t3"]));
+        // They also match child genres and aliases, like the case sensitive ones do.
+        let mut aliased = c.clone();
+        aliased.artist_aliases_map = aliases(&[("Abakus", "Techno Man")]);
+        aliased.label_aliases_map = aliases(&[("Group", "Native State")]);
+        for (matcher, found) in [
+            ("genre:^electronic$", ["t1", "t2"].as_slice()),
+            ("artist:^abakus$", &["t1", "t2"]),
+            ("trackartist:^abakus$", &["t1", "t2"]),
+            ("releaseartist:^abakus$", &["t1", "t2"]),
+            ("label:^group$", &["t3"]),
+        ] {
+            assert_eq!(find(&aliased, matcher, None), ids(&[]), "{matcher}");
+            assert_eq!(find(&aliased, &format!("{matcher}:i"), None), ids(found), "{matcher}");
+        }
+        assert_eq!(find(c, "genre:^electronic$:i", Some(&["t2", "t3"])), ids(&["t2"]));
+        assert_eq!(find(c, "'label:^native state$'", None), ids(&[]));
+        assert_eq!(find(c, "label:^$", None), ids(&[]));
+    }
+
+    #[test]
+    fn test_find_matching_tracks_boolean_expression() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        let find_all = |matcher: &str| find(c, matcher, None);
+        let everything: BTreeSet<String> = list_tracks(c, None).unwrap().into_iter().map(|t| t.id).collect();
+        let except = |excluded: &[&str]| -> BTreeSet<String> {
+            everything
+                .iter()
+                .filter(|id| !excluded.contains(&id.as_str()))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(everything, ids(&["t1", "t2", "t3", "t4", "t5"]));
+        assert_eq!(find_all("'artist:^Techno Man$'"), ids(&["t1", "t2"]));
+        assert_eq!(find_all("descriptor:^Wet$"), ids(&["t3"]));
+
+        assert_eq!(find_all("'artist:^Techno Man$' and 'tracktitle:Track 2'"), ids(&["t2"]));
+        assert_eq!(find_all("'artist:^Techno Man$' and descriptor:^Wet$"), ids(&[]));
+        assert_eq!(find_all("'tracktitle:Track 2' or descriptor:^Wet$"), ids(&["t2", "t3"]));
+        assert_eq!(find_all("not 'artist:^Techno Man$'"), except(&["t1", "t2"]));
+        assert_eq!(
+            find_all("not ('artist:^Techno Man$' or descriptor:^Wet$)"),
+            except(&["t1", "t2", "t3"])
+        );
+        assert_eq!(
+            find_all("'artist:^Techno Man$' and not 'tracktitle:Track 2'"),
+            ids(&["t1"])
+        );
+        assert_eq!(find_all("not not descriptor:^Wet$"), ids(&["t3"]));
+        assert_eq!(find_all("not not not descriptor:^Wet$"), except(&["t3"]));
+        // De Morgan: negating a group is the same as negating its matchers and swapping the operator.
+        assert_eq!(
+            find_all("not ('artist:^Techno Man$' and 'tracktitle:Track 2')"),
+            except(&["t2"])
+        );
+        assert_eq!(
+            find_all("not 'artist:^Techno Man$' or not 'tracktitle:Track 2'"),
+            except(&["t2"])
+        );
+        assert_eq!(
+            find_all("not 'artist:^Techno Man$' and not descriptor:^Wet$"),
+            except(&["t1", "t2", "t3"])
+        );
+        assert_eq!(
+            find_all("not (not 'artist:^Techno Man$' or not 'tracktitle:Track 2')"),
+            ids(&["t2"])
+        );
+        assert_eq!(
+            find_all("not (not 'artist:^Techno Man$' and not descriptor:^Wet$)"),
+            ids(&["t1", "t2", "t3"])
+        );
+        assert_eq!(
+            find_all("not ('artist:^Techno Man$' and not 'tracktitle:Track 2')"),
+            except(&["t1"])
+        );
+        // A contradiction matches nothing and a tautology matches everything.
+        assert_eq!(find_all("descriptor:^Wet$ and not descriptor:^Wet$"), ids(&[]));
+        assert_eq!(find_all("descriptor:^Wet$ or not descriptor:^Wet$"), everything);
+        assert_eq!(find_all("not tracktitle:lalala"), everything);
+        assert_eq!(find_all("not tracktitle:"), ids(&[]));
+        // `and` binds tighter than `or`, unless parentheses say otherwise.
+        assert_eq!(
+            find_all("descriptor:Wet or 'artist:Techno Man' and 'tracktitle:Track 2'"),
+            ids(&["t2", "t3"])
+        );
+        assert_eq!(
+            find_all("(descriptor:Wet or 'artist:Techno Man') and 'tracktitle:Track 2'"),
+            ids(&["t2"])
+        );
+        // The search can be limited to some of the tracks.
+        let limited: &[&str] = &["t2", "t3"];
+        assert_eq!(
+            find(c, "'artist:^Techno Man$' or descriptor:^Wet$", Some(limited)),
+            ids(&["t2", "t3"])
+        );
+        assert_eq!(find(c, "not descriptor:^Wet$", Some(limited)), ids(&["t2"]));
+        assert_eq!(
+            find(c, "not ('artist:^Techno Man$' and 'tracktitle:Track 2')", Some(limited)),
+            ids(&["t3"])
+        );
+        assert_eq!(
+            find(c, "not ('artist:^Techno Man$' or descriptor:^Wet$)", Some(limited)),
+            ids(&[])
+        );
+        assert_eq!(find(c, "not not descriptor:^Wet$", Some(&["t1", "t2"])), ids(&[]));
+        assert_eq!(find(c, "not tracktitle:lalala", Some(&[])), ids(&[]));
+        assert_eq!(
+            find(c, "'artist:^Techno Man$' and not 'tracktitle:Track 2'", Some(limited)),
+            ids(&[])
+        );
+        // A matcher matches the same aliases inside of an expression as it does on its own.
+        let mut aliased = c.clone();
+        aliased.artist_aliases_map = aliases(&[("Abakus", "Techno Man")]);
+        aliased.artist_aliases_parents_map = aliases(&[("Techno Man", "Abakus")]);
+        assert_eq!(
+            find(&aliased, "artist:^Abakus$ and not 'tracktitle:Track 2'", None),
+            ids(&["t1"])
+        );
+    }
+}

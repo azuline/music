@@ -318,11 +318,34 @@ pub fn playlist_path(c: &Config, name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::cache::{get_playlist, get_playlist_tracks, list_playlists};
-    use crate::testing::TestLibrary;
+    use unicode_normalization::UnicodeNormalization;
 
-    fn track_ids(c: &Config, playlist: &str) -> Vec<String> {
+    use super::*;
+    use crate::cache::{connect, get_playlist, get_playlist_tracks, list_playlists, update_cache};
+    use crate::testing::{TestLibrary, copy_dir, testdata};
+
+    /// The IDs of the tracks of a playlist in the read cache, in order.
+    fn cached_track_ids(c: &Config, playlist: &str) -> Vec<String> {
+        let conn = connect(c).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT track_id FROM playlists_tracks WHERE playlist_name = ?1 ORDER BY position")
+            .unwrap();
+        stmt.query_map([playlist], |row| row.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect()
+    }
+
+    /// The IDs of the tracks in the file of a playlist, in order.
+    fn file_track_ids(c: &Config, playlist: &str) -> Vec<String> {
+        entries(&read_toml(&playlist_path(c, playlist)).unwrap(), "tracks")
+            .iter()
+            .map(|t| entry_str(t, "uuid").to_string())
+            .collect()
+    }
+
+    /// The IDs of the tracks of a playlist that are in the library, in order.
+    fn present_track_ids(c: &Config, playlist: &str) -> Vec<String> {
         get_playlist_tracks(c, playlist)
             .unwrap()
             .into_iter()
@@ -330,97 +353,371 @@ mod tests {
             .collect()
     }
 
+    fn playlist_is_cached(c: &Config, playlist: &str) -> bool {
+        get_playlist(c, playlist).unwrap().is_some()
+    }
+
+    fn cover_path(c: &Config, playlist: &str) -> Option<PathBuf> {
+        get_playlist(c, playlist).unwrap().unwrap().cover_path
+    }
+
+    /// The names of the files of a directory, sorted.
+    fn filenames(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn test_remove_track_from_playlist() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        remove_track_from_playlist(c, "Lala Lisa", "iloveloona").unwrap();
+        assert_eq!(file_track_ids(c, "Lala Lisa"), ["ilovetwice"]);
+        assert_eq!(cached_track_ids(c, "Lala Lisa"), ["ilovetwice"]);
+    }
+
     #[test]
     fn test_playlist_lifecycle() {
         let library = TestLibrary::new();
         let c = &library.config;
-        let tracks = library.track_ids();
-        // "Track 1" of two releases: the two have the same description.
-        let first = tracks[0].1.clone();
-        let second = tracks[2].1.clone();
+        let filepath = library.source_dir().join("!playlists/You & Me.toml");
 
-        create_playlist(c, "Mixed").unwrap();
-        assert!(playlist_path(c, "Mixed").is_file());
-        assert_eq!(list_playlists(c).unwrap(), vec!["Mixed".to_string()]);
+        // Create playlist.
+        assert!(!filepath.exists());
+        create_playlist(c, "You & Me").unwrap();
+        assert!(filepath.is_file());
+        assert!(playlist_is_cached(c, "You & Me"));
+
+        // Add one track.
+        add_track_to_playlist(c, "You & Me", "iloveloona").unwrap();
+        assert_eq!(file_track_ids(c, "You & Me"), ["iloveloona"]);
+        assert_eq!(cached_track_ids(c, "You & Me"), ["iloveloona"]);
+
+        // Add another track.
+        add_track_to_playlist(c, "You & Me", "ilovetwice").unwrap();
+        assert_eq!(file_track_ids(c, "You & Me"), ["iloveloona", "ilovetwice"]);
+        assert_eq!(cached_track_ids(c, "You & Me"), ["iloveloona", "ilovetwice"]);
+
+        // Delete one track.
+        remove_track_from_playlist(c, "You & Me", "ilovetwice").unwrap();
+        assert_eq!(file_track_ids(c, "You & Me"), ["iloveloona"]);
+        assert_eq!(cached_track_ids(c, "You & Me"), ["iloveloona"]);
+
+        // And delete the playlist.
+        delete_playlist(c, "You & Me").unwrap();
+        assert!(!filepath.exists());
+        assert!(!playlist_is_cached(c, "You & Me"));
+    }
+
+    #[test]
+    fn test_playlist_errors() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let source = library.source_dir();
         assert!(matches!(
-            create_playlist(c, "Mixed"),
+            create_playlist(c, "Lala Lisa"),
             Err(PlaylistsError::PlaylistAlreadyExists(_))
         ));
-
-        // Adding a track is idempotent, and the tracks keep the order that they were added in.
-        add_track_to_playlist(c, "Mixed", &first).unwrap();
-        add_track_to_playlist(c, "Mixed", &second).unwrap();
-        add_track_to_playlist(c, "Mixed", &first).unwrap();
-        assert_eq!(track_ids(c, "Mixed"), vec![first.clone(), second.clone()]);
         assert!(matches!(
-            add_track_to_playlist(c, "Mixed", "nope"),
+            add_track_to_playlist(c, "Lala Lisa", "nope"),
             Err(PlaylistsError::TrackDoesNotExist(_))
         ));
         assert!(matches!(
-            add_track_to_playlist(c, "Nope", &first),
+            add_track_to_playlist(c, "Nope", "iloveloona"),
             Err(PlaylistsError::PlaylistDoesNotExist(_))
         ));
-
-        // An edit reorders and removes the tracks by their descriptions.
-        let descriptions = serialize_playlist(c, "Mixed").unwrap();
-        let lines: Vec<&str> = descriptions.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert_ne!(lines[0], lines[1]);
-        upsert_playlist(c, "Mixed", &format!("{}\n{}", lines[1], lines[0]), Some(&descriptions)).unwrap();
-        assert_eq!(track_ids(c, "Mixed"), vec![second.clone(), first.clone()]);
         assert!(matches!(
-            upsert_playlist(c, "Mixed", "Not a track", None),
+            remove_track_from_playlist(c, "Nope", "iloveloona"),
+            Err(PlaylistsError::PlaylistDoesNotExist(_))
+        ));
+        assert!(matches!(
+            upsert_playlist(c, "Lala Lisa", "Not a track", None),
             Err(PlaylistsError::DescriptionMismatch(_))
         ));
-        // An edit of a playlist that changed since it was serialized is rejected.
+        create_playlist(c, "Other").unwrap();
         assert!(matches!(
-            upsert_playlist(c, "Mixed", lines[0], Some(&descriptions)),
-            Err(PlaylistsError::PlaylistModifiedDuringEdit(_))
+            rename_playlist(c, "Lala Lisa", "Other"),
+            Err(PlaylistsError::PlaylistAlreadyExists(_))
         ));
-
-        remove_track_from_playlist(c, "Mixed", &second).unwrap();
-        assert_eq!(track_ids(c, "Mixed"), vec![first.clone()]);
-
-        // The cover art is a file beside the playlist, which replaces the previous cover art.
-        let source = library.source_dir();
-        std::fs::write(source.join("art.jpg"), b"jpg").unwrap();
-        std::fs::write(source.join("art.png"), b"png").unwrap();
-        std::fs::write(source.join("art.txt"), b"txt").unwrap();
-        set_playlist_cover_art(c, "Mixed", &source.join("art.jpg")).unwrap();
-        set_playlist_cover_art(c, "Mixed", &source.join("art.png")).unwrap();
-        let cover = source.join("!playlists").join("Mixed.png");
-        assert!(cover.is_file());
-        assert!(!source.join("!playlists").join("Mixed.jpg").exists());
-        assert_eq!(
-            get_playlist(c, "Mixed").unwrap().unwrap().cover_path,
-            Some(cover.clone())
-        );
         assert!(matches!(
-            set_playlist_cover_art(c, "Mixed", &source.join("art.txt")),
-            Err(PlaylistsError::InvalidCoverArtFile(_))
-        ));
-
-        // Renaming moves the file, the cover art, and the cached playlist.
-        rename_playlist(c, "Mixed", "Renamed").unwrap();
-        assert!(!playlist_path(c, "Mixed").exists());
-        assert!(!cover.exists());
-        let cover = source.join("!playlists").join("Renamed.png");
-        assert_eq!(
-            get_playlist(c, "Renamed").unwrap().unwrap().cover_path,
-            Some(cover.clone())
-        );
-        assert_eq!(track_ids(c, "Renamed"), vec![first]);
-
-        delete_playlist_cover_art(c, "Renamed").unwrap();
-        assert!(!cover.exists());
-        assert_eq!(get_playlist(c, "Renamed").unwrap().unwrap().cover_path, None);
-
-        delete_playlist(c, "Renamed").unwrap();
-        assert!(!playlist_path(c, "Renamed").exists());
-        assert!(list_playlists(c).unwrap().is_empty());
-        assert!(matches!(
-            delete_playlist(c, "Renamed"),
+            rename_playlist(c, "Nope", "Another"),
             Err(PlaylistsError::PlaylistDoesNotExist(_))
         ));
+        assert!(matches!(
+            delete_playlist(c, "Nope"),
+            Err(PlaylistsError::PlaylistDoesNotExist(_))
+        ));
+        fs::write(source.join("art.txt"), "txt").unwrap();
+        assert!(matches!(
+            set_playlist_cover_art(c, "Lala Lisa", &source.join("art.txt")),
+            Err(PlaylistsError::InvalidCoverArtFile(_))
+        ));
+        // None of the failures changed the library.
+        assert_eq!(list_playlists(c).unwrap(), ["Lala Lisa", "Other"]);
+        assert_eq!(file_track_ids(c, "Lala Lisa"), ["iloveloona", "ilovetwice"]);
+        assert_eq!(cached_track_ids(c, "Lala Lisa"), ["iloveloona", "ilovetwice"]);
+        assert_eq!(
+            cover_path(c, "Lala Lisa"),
+            Some(source.join("!playlists/Lala Lisa.jpg"))
+        );
+    }
+
+    #[test]
+    fn test_playlist_add_duplicate() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        create_playlist(c, "You & Me").unwrap();
+        add_track_to_playlist(c, "You & Me", "ilovetwice").unwrap();
+        add_track_to_playlist(c, "You & Me", "ilovetwice").unwrap();
+        assert_eq!(file_track_ids(c, "You & Me"), ["ilovetwice"]);
+        assert_eq!(cached_track_ids(c, "You & Me"), ["ilovetwice"]);
+    }
+
+    #[test]
+    fn test_rename_playlist() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let playlists = library.source_dir().join("!playlists");
+        // The files that are adjacent to the playlist are renamed with it, such as its cover art.
+        assert_eq!(filenames(&playlists), ["Lala Lisa.jpg", "Lala Lisa.toml"]);
+
+        rename_playlist(c, "Lala Lisa", "Turtle Rabbit").unwrap();
+        assert_eq!(filenames(&playlists), ["Turtle Rabbit.jpg", "Turtle Rabbit.toml"]);
+        assert!(!playlist_is_cached(c, "Lala Lisa"));
+        assert_eq!(
+            cover_path(c, "Turtle Rabbit"),
+            Some(playlists.join("Turtle Rabbit.jpg"))
+        );
+        assert_eq!(cached_track_ids(c, "Turtle Rabbit"), ["iloveloona", "ilovetwice"]);
+    }
+
+    #[test]
+    fn test_edit_playlists_ordering() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let original = serialize_playlist(c, "Lala Lisa").unwrap();
+        let reversed: Vec<&str> = original.split('\n').rev().collect();
+        upsert_playlist(c, "Lala Lisa", &reversed.join("\n"), None).unwrap();
+        assert_eq!(file_track_ids(c, "Lala Lisa"), ["ilovetwice", "iloveloona"]);
+        assert_eq!(cached_track_ids(c, "Lala Lisa"), ["ilovetwice", "iloveloona"]);
+    }
+
+    #[test]
+    fn test_edit_playlists_modified_during_edit() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let original = serialize_playlist(c, "Lala Lisa").unwrap();
+        // A track is removed from the playlist while the edit is in progress.
+        remove_track_from_playlist(c, "Lala Lisa", "iloveloona").unwrap();
+        let edited = original.split('\n').next().unwrap();
+        assert!(matches!(
+            upsert_playlist(c, "Lala Lisa", edited, Some(&original)),
+            Err(PlaylistsError::PlaylistModifiedDuringEdit(_))
+        ));
+        assert_eq!(file_track_ids(c, "Lala Lisa"), ["ilovetwice"]);
+    }
+
+    #[test]
+    fn test_edit_playlists_remove_track() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let original = serialize_playlist(c, "Lala Lisa").unwrap();
+        upsert_playlist(c, "Lala Lisa", original.split('\n').next().unwrap(), None).unwrap();
+        assert_eq!(file_track_ids(c, "Lala Lisa"), ["iloveloona"]);
+        assert_eq!(cached_track_ids(c, "Lala Lisa"), ["iloveloona"]);
+    }
+
+    /// Tracks with the same description are told apart by their IDs, which the descriptions end
+    /// with. Two copies of a release in the library make such tracks.
+    #[test]
+    fn test_edit_playlists_duplicate_track_name() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        copy_dir(&testdata().join("Test Release 1"), &library.source_dir().join("a"));
+        copy_dir(&testdata().join("Test Release 1"), &library.source_dir().join("b"));
+        update_cache(c, false, false).unwrap();
+        // The first track of each release.
+        let track_ids: Vec<String> = ["a", "b"]
+            .iter()
+            .map(|d| library.tags(d)[0].id.clone().unwrap())
+            .collect();
+
+        create_playlist(c, "You & Me").unwrap();
+        for id in &track_ids {
+            add_track_to_playlist(c, "You & Me", id).unwrap();
+        }
+        let seen = serialize_playlist(c, "You & Me").unwrap();
+        assert_eq!(
+            seen,
+            format!(
+                "[1990-02-05] BLACKPINK - Track 1 [{}]\n[1990-02-05] BLACKPINK - Track 1 [{}]",
+                track_ids[0], track_ids[1]
+            )
+        );
+
+        let reversed: Vec<&str> = seen.split('\n').rev().collect();
+        upsert_playlist(c, "You & Me", &reversed.join("\n"), None).unwrap();
+        assert_eq!(
+            file_track_ids(c, "You & Me"),
+            [track_ids[1].clone(), track_ids[0].clone()]
+        );
+    }
+
+    /// The lifecycle of the playlist remains unimpeded despite a missing track.
+    #[test]
+    fn test_playlist_handle_missing_track() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let filepath = library.source_dir().join("!playlists/You & Me.toml");
+        fs::write(
+            &filepath,
+            r#"[[tracks]]
+uuid = "iloveloona"
+description_meta = "lalala"
+[[tracks]]
+uuid = "ghost"
+description_meta = "lalala {MISSING}"
+missing = true
+"#,
+        )
+        .unwrap();
+        update_cache(c, false, false).unwrap();
+        let ghost_is_missing = || {
+            entries(&read_toml(&filepath).unwrap(), "tracks")
+                .iter()
+                .find(|t| entry_str(t, "uuid") == "ghost")
+                .and_then(|t| t.get("missing"))
+                .and_then(Value::as_bool)
+        };
+
+        // Adding another track works.
+        add_track_to_playlist(c, "You & Me", "ilovetwice").unwrap();
+        assert_eq!(file_track_ids(c, "You & Me"), ["iloveloona", "ghost", "ilovetwice"]);
+        assert_eq!(ghost_is_missing(), Some(true));
+        assert_eq!(cached_track_ids(c, "You & Me"), ["iloveloona", "ghost", "ilovetwice"]);
+        // The missing track is not among the tracks of the playlist.
+        assert_eq!(present_track_ids(c, "You & Me"), ["iloveloona", "ilovetwice"]);
+
+        // Delete that track.
+        remove_track_from_playlist(c, "You & Me", "ilovetwice").unwrap();
+        assert_eq!(file_track_ids(c, "You & Me"), ["iloveloona", "ghost"]);
+        assert_eq!(ghost_is_missing(), Some(true));
+        assert_eq!(cached_track_ids(c, "You & Me"), ["iloveloona", "ghost"]);
+
+        // And delete the playlist.
+        delete_playlist(c, "You & Me").unwrap();
+        assert!(!filepath.exists());
+        assert!(!playlist_is_cached(c, "You & Me"));
+    }
+
+    #[test]
+    fn test_set_playlist_cover_art() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let imagepath = library.dir().join("folder.png");
+        fs::write(&imagepath, "lalala").unwrap();
+        let playlists = library.source_dir().join("!playlists");
+        copy_dir(&testdata().join("Playlist 1"), &playlists);
+        for name in ["Lala Lisa.txt", "Turtle Rabbit.toml", "Turtle Rabbit.jpg"] {
+            fs::write(playlists.join(name), "").unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        assert_eq!(cover_path(c, "Lala Lisa"), Some(playlists.join("Lala Lisa.jpg")));
+
+        // The new cover art replaces the cover art of the playlist, and nothing else.
+        set_playlist_cover_art(c, "Lala Lisa", &imagepath).unwrap();
+        assert_eq!(
+            filenames(&playlists),
+            [
+                "Lala Lisa.png",
+                "Lala Lisa.toml",
+                "Lala Lisa.txt",
+                "Turtle Rabbit.jpg",
+                "Turtle Rabbit.toml"
+            ]
+        );
+        assert_eq!(fs::read_to_string(playlists.join("Lala Lisa.png")).unwrap(), "lalala");
+        assert_eq!(cover_path(c, "Lala Lisa"), Some(playlists.join("Lala Lisa.png")));
+        assert_eq!(
+            cover_path(c, "Turtle Rabbit"),
+            Some(playlists.join("Turtle Rabbit.jpg"))
+        );
+    }
+
+    #[test]
+    fn test_remove_playlist_cover_art() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let playlists = library.source_dir().join("!playlists");
+        fs::create_dir(&playlists).unwrap();
+        fs::write(playlists.join("Turtle Rabbit.toml"), "").unwrap();
+        fs::write(playlists.join("Turtle Rabbit.jpg"), "").unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            cover_path(c, "Turtle Rabbit"),
+            Some(playlists.join("Turtle Rabbit.jpg"))
+        );
+
+        delete_playlist_cover_art(c, "Turtle Rabbit").unwrap();
+        assert_eq!(filenames(&playlists), ["Turtle Rabbit.toml"]);
+        assert_eq!(cover_path(c, "Turtle Rabbit"), None);
+        // Deleting the cover art of a playlist that has none does nothing.
+        delete_playlist_cover_art(c, "Turtle Rabbit").unwrap();
+        assert_eq!(filenames(&playlists), ["Turtle Rabbit.toml"]);
+    }
+
+    /// One of two playlists with the same normalized name is used, and the other is left alone.
+    /// The filesystems of macOS cannot store both files.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn test_playlists_with_names_differing_in_unicode_normalization() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let playlists = library.source_dir().join("!playlists");
+        let nfc = "Café";
+        let nfd: String = nfc.nfd().collect();
+        assert_ne!(nfc, nfd);
+        let imagepath = library.source_dir().join("folder.png");
+        fs::write(&imagepath, "new").unwrap();
+        for (name, track_id) in [(nfc, "iloveloona"), (nfd.as_str(), "ilovetwice")] {
+            fs::write(
+                playlists.join(format!("{name}.toml")),
+                format!("[[tracks]]\nuuid = \"{track_id}\"\ndescription_meta = \"x\"\n"),
+            )
+            .unwrap();
+            fs::write(playlists.join(format!("{name}.jpg")), track_id).unwrap();
+        }
+        let read_nfd =
+            || ["toml", "jpg"].map(|ext| fs::read_to_string(playlists.join(format!("{nfd}.{ext}"))).unwrap());
+        let ignored = read_nfd();
+        update_cache(c, false, false).unwrap();
+
+        // The NFC file is the one that is used, and changing it does not touch the NFD one.
+        assert_eq!(list_playlists(c).unwrap(), [nfc, "Lala Lisa"]);
+        assert_eq!(present_track_ids(c, nfc), ["iloveloona"]);
+        set_playlist_cover_art(c, nfc, &imagepath).unwrap();
+        assert_eq!(cover_path(c, nfc), Some(playlists.join(format!("{nfc}.png"))));
+        assert_eq!(read_nfd(), ignored);
+        // The NFD one takes over the name once the NFC one is gone.
+        rename_playlist(c, nfc, "Thé").unwrap();
+        assert!(playlists.join("Thé.toml").is_file());
+        assert!(playlists.join("Thé.png").is_file());
+        assert_eq!(
+            fs::read_to_string(playlists.join(format!("{nfd}.jpg"))).unwrap(),
+            "ilovetwice"
+        );
+        assert_eq!(present_track_ids(c, "Thé"), ["iloveloona"]);
+        assert_eq!(present_track_ids(c, nfc), ["ilovetwice"]);
+        // An exact name takes precedence, so a command can still address the ignored file.
+        fs::write(playlists.join(format!("{nfc}.toml")), "").unwrap();
+        update_cache(c, false, false).unwrap();
+        delete_playlist(c, &nfd).unwrap();
+        assert!(playlists.join(format!("{nfc}.toml")).is_file());
+        assert!(!playlists.join(format!("{nfd}.toml")).exists());
+        assert_eq!(present_track_ids(c, nfc), Vec::<String>::new());
     }
 }
