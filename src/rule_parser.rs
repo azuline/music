@@ -2334,4 +2334,402 @@ mod tests {
         let e = rule("genre:a or label:b", &["matched:^x/replace:c"], &[]).unwrap_err();
         assert!(e.to_string().contains("Cannot use `matched` in this context"), "{e}");
     }
+
+    const INVALID_ACTION_TAG: &str = "Invalid tag: must be one of {tracktitle, trackartist, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, discnumber, releasetitle, releaseartist, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, recordingdate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating, artist}. The next character after a tag must be ':' or ','.";
+    const INVALID_ACTION_KIND: &str = "Invalid action kind: must be one of {replace, sed, split, add, delete, copy}.";
+
+    fn pattern(needle: &str) -> Pattern {
+        Pattern {
+            needle: needle.to_string(),
+            strict_start: false,
+            strict_end: false,
+            case_insensitive: false,
+        }
+    }
+
+    fn replace(replacement: &str) -> ActionBehavior {
+        ActionBehavior::Replace(ReplaceAction {
+            replacement: replacement.to_string(),
+        })
+    }
+
+    fn sed(src: &str, dst: &str) -> SedAction {
+        SedAction {
+            src: SedPattern::compile(src).unwrap(),
+            dst: dst.to_string(),
+        }
+    }
+
+    /// Assert that the action fails to parse, with the caret under the character at `index` of the
+    /// action and the feedback under the caret.
+    #[track_caller]
+    fn assert_action_error(raw: &str, matcher: Option<&MatcherExpression>, index: usize, feedback: &str) {
+        let Err(InvalidRuleError::Syntax(e)) = Action::parse(raw, Some(1), matcher) else {
+            panic!("expected a syntax error for {raw}");
+        };
+        let indent = " ".repeat(index);
+        assert_eq!(
+            e.to_string(),
+            format!("Failed to parse action 1, invalid syntax:\n\n    {raw}\n    {indent}^\n    {indent}{feedback}\n")
+        );
+    }
+
+    #[test]
+    fn test_rule_parse_action() {
+        let title_haha = m([Tag::TrackTitle], "haha");
+        let genre_haha = m([Tag::Genre], "haha");
+        let action = |raw: &str, matcher: Option<&MatcherExpression>| {
+            Action::parse(raw, None, matcher).unwrap_or_else(|e| panic!("{raw}: {e}"))
+        };
+        let expected = |tags: &[Tag], behavior: ActionBehavior, pattern: Option<Pattern>| Action {
+            tags: tags.to_vec(),
+            behavior,
+            pattern,
+        };
+
+        assert_eq!(
+            action("replace:lalala", Some(&title_haha)),
+            expected(&[Tag::TrackTitle], replace("lalala"), Some(pattern("haha")))
+        );
+        assert_eq!(
+            action("genre/replace:lalala", None),
+            expected(&[Tag::Genre], replace("lalala"), None)
+        );
+        assert_eq!(
+            action("tracknumber,genre/replace:lalala", None),
+            expected(&[Tag::TrackNumber, Tag::Genre], replace("lalala"), None)
+        );
+        assert_eq!(
+            action("genre:lala/replace:lalala", None),
+            expected(&[Tag::Genre], replace("lalala"), Some(pattern("lala")))
+        );
+        assert_eq!(
+            action("genre:lala:i/replace:lalala", None),
+            expected(
+                &[Tag::Genre],
+                replace("lalala"),
+                Some(Pattern {
+                    case_insensitive: true,
+                    ..pattern("lala")
+                })
+            )
+        );
+        // `matched` stands for the tags of the matcher, with a pattern of the action's own.
+        assert_eq!(
+            action("matched:^x/replace:lalala", Some(&title_haha)),
+            expected(
+                &[Tag::TrackTitle],
+                replace("lalala"),
+                Some(Pattern {
+                    strict_start: true,
+                    ..pattern("x")
+                })
+            )
+        );
+        // Case insensitivity is inherited from the matcher.
+        let insensitive = MatcherExpression::Matcher(Matcher::new([Tag::TrackTitle], Pattern::new("haha", true)));
+        assert_eq!(
+            action("replace:lalala", Some(&insensitive)),
+            expected(
+                &[Tag::TrackTitle],
+                replace("lalala"),
+                Some(Pattern {
+                    case_insensitive: true,
+                    ..pattern("haha")
+                })
+            )
+        );
+        // The action excludes the immutable *total tags.
+        let numbers = m(
+            [Tag::TrackNumber, Tag::TrackTotal, Tag::DiscNumber, Tag::DiscTotal],
+            "1",
+        );
+        assert_eq!(
+            action("replace:5", Some(&numbers)),
+            expected(&[Tag::TrackNumber, Tag::DiscNumber], replace("5"), Some(pattern("1")))
+        );
+
+        assert_eq!(
+            action("sed:lalala:hahaha", Some(&genre_haha)),
+            expected(
+                &[Tag::Genre],
+                ActionBehavior::Sed(sed("lalala", "hahaha")),
+                Some(pattern("haha"))
+            )
+        );
+        assert_eq!(
+            action("split:::", Some(&genre_haha)),
+            expected(
+                &[Tag::Genre],
+                ActionBehavior::Split(SplitAction {
+                    delimiter: ":".to_string()
+                }),
+                Some(pattern("haha"))
+            )
+        );
+        assert_eq!(
+            action("add:cute", Some(&genre_haha)),
+            expected(
+                &[Tag::Genre],
+                ActionBehavior::Add(AddAction {
+                    value: "cute".to_string()
+                }),
+                Some(pattern("haha"))
+            )
+        );
+        assert_eq!(
+            action("delete:", Some(&genre_haha)),
+            expected(&[Tag::Genre], ActionBehavior::Delete, Some(pattern("haha")))
+        );
+
+        // Copy action: source only.
+        let copy = |source, sed| ActionBehavior::Copy(CopyAction { source, sed });
+        assert_eq!(
+            action("edition/copy:releasetitle", None),
+            expected(&[Tag::Edition], copy(Tag::ReleaseTitle, None), None)
+        );
+        // Copy action: source with sed transform.
+        assert_eq!(
+            action("genre/copy:label:sed:lala:haha", None),
+            expected(&[Tag::Genre], copy(Tag::Label, Some(sed("lala", "haha"))), None)
+        );
+        // Copy action: inherits the matched tags and pattern.
+        assert_eq!(
+            action("copy:releasetitle", Some(&m([Tag::Edition], "haha"))),
+            expected(&[Tag::Edition], copy(Tag::ReleaseTitle, None), Some(pattern("haha")))
+        );
+        // Copy action: source may be a non-modifiable tag, since we only read it.
+        assert_eq!(
+            action("edition/copy:tracktotal", None),
+            expected(&[Tag::Edition], copy(Tag::TrackTotal, None), None)
+        );
+
+        let g = Some(&genre_haha);
+        assert_action_error("tracktitle:hello/:delete", None, 17, INVALID_ACTION_KIND);
+        assert_action_error("haha/delete", None, 0, INVALID_ACTION_TAG);
+        assert_action_error("tracktitler/delete", None, 0, INVALID_ACTION_TAG);
+        assert_action_error(
+            "tracktitle:haha:delete",
+            g,
+            0,
+            &format!(
+                "{INVALID_ACTION_KIND} If this is pointing at your pattern, you forgot to put a `/` between the matcher section and the action section."
+            ),
+        );
+        assert_action_error(
+            "tracktitle:haha:sed/hi:bye",
+            None,
+            16,
+            "Unrecognized flag: Either you forgot a colon here (to end the matcher), or this is an invalid matcher flag. The only supported flag is `i` (case insensitive).",
+        );
+        assert_action_error("hahaha", g, 0, INVALID_ACTION_KIND);
+        assert_action_error(
+            "replace",
+            g,
+            7,
+            "Replacement not found: must specify a non-empty replacement. Use the delete action to remove a value.",
+        );
+        assert_action_error(
+            "replace:haha:",
+            g,
+            12,
+            "Found another section after the replacement, but the replacement must be the last section. Perhaps you meant to escape this colon?",
+        );
+        assert_action_error(
+            "sed",
+            g,
+            3,
+            "Empty sed pattern found: must specify a non-empty pattern. Example: sed:pattern:replacement",
+        );
+        assert_action_error(
+            "sed:hihi",
+            g,
+            8,
+            "Sed replacement not found: must specify a sed replacement section. Example: sed:hihi:replacement.",
+        );
+        // The reason that a regex is invalid is worded by the regex engine.
+        let Err(InvalidRuleError::Syntax(e)) = Action::parse("sed:invalid[", Some(1), g) else {
+            panic!("expected a syntax error");
+        };
+        assert_eq!(
+            (e.rule_name.as_str(), e.rule.as_str(), e.index),
+            ("action 1", "sed:invalid[", 4)
+        );
+        assert!(
+            e.feedback
+                .starts_with("Failed to compile the sed pattern regex: invalid pattern: "),
+            "{}",
+            e.feedback
+        );
+        assert_action_error(
+            "sed:hihi:byebye:",
+            g,
+            15,
+            "Found another section after the sed replacement, but the sed replacement must be the last section. Perhaps you meant to escape this colon?",
+        );
+        const NO_DELIMITER: &str = "Delimiter not found: must specify a non-empty delimiter to split on.";
+        assert_action_error("split", g, 5, NO_DELIMITER);
+        assert_action_error(
+            "split:hi:",
+            g,
+            8,
+            "Found another section after the delimiter, but the delimiter must be the last section. Perhaps you meant to escape this colon?",
+        );
+        assert_action_error("split:", g, 6, NO_DELIMITER);
+        const NO_VALUE: &str = "Value not found: must specify a non-empty value to add.";
+        assert_action_error("add", g, 3, NO_VALUE);
+        assert_action_error(
+            "add:hi:",
+            g,
+            6,
+            "Found another section after the value, but the value must be the last section. Perhaps you meant to escape this colon?",
+        );
+        assert_action_error("add:", g, 4, NO_VALUE);
+        assert_action_error(
+            "delete:h",
+            g,
+            7,
+            "Found another section after the action kind, but the delete action has no parameters. Please remove this section.",
+        );
+        assert_action_error(
+            "delete",
+            None,
+            0,
+            "Tags/pattern section not found. Must specify tags to modify, since there is no matcher to default to. Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where `:{pattern}` is optional)",
+        );
+        assert_action_error(
+            "genre/copy",
+            None,
+            10,
+            "Source tag not found: must specify a tag to copy from. Example: copy:tracktitle",
+        );
+        assert_action_error(
+            "genre/copy:bogus",
+            None,
+            16,
+            "Invalid source tag: must be one of {tracktitle, trackartist[main], trackartist[guest], trackartist[remixer], trackartist[producer], trackartist[composer], trackartist[conductor], trackartist[djmixer], tracknumber, tracktotal, discnumber, disctotal, releasetitle, releaseartist[main], releaseartist[guest], releaseartist[remixer], releaseartist[producer], releaseartist[composer], releaseartist[conductor], releaseartist[djmixer], releasetype, releasedate, originaldate, compositiondate, recordingdate, edition, catalognumber, media, genre, secondarygenre, descriptor, label, new, favorite, rating}.",
+        );
+        assert_action_error(
+            "genre/copy:label:foo",
+            None,
+            17,
+            "Unsupported transform: the only transform supported after the source tag is `sed`. Example: copy:tracktitle:sed:pattern:replacement",
+        );
+        assert_action_error(
+            "genre/copy:label:sed:foo",
+            None,
+            24,
+            "Sed replacement not found: must specify a sed replacement section. Example: genre/copy:label:sed:foo:replacement.",
+        );
+        assert_action_error(
+            "tracktotal/replace:1",
+            None,
+            0,
+            "Invalid tag: tracktotal is not modifiable.",
+        );
+        assert_action_error(
+            "disctotal/replace:1",
+            None,
+            0,
+            "Invalid tag: disctotal is not modifiable.",
+        );
+    }
+
+    fn rule(matcher: &str, actions: &[&str]) -> Result<Rule> {
+        let actions: Vec<String> = actions.iter().map(|x| x.to_string()).collect();
+        Rule::parse(matcher, &actions, &[])
+    }
+
+    #[test]
+    fn test_rule_parsing_end_to_end() {
+        let printed = |matcher: &str, action: &str| rule(matcher, &[action]).unwrap().to_string();
+        // An action without tags prints with the matcher that it defaulted to.
+        assert_eq!(
+            printed("tracktitle:Track", "delete"),
+            "matcher=tracktitle:Track action=tracktitle:Track/delete"
+        );
+        // Escaped anchors are printed back escaped, and quoted for the shell.
+        for matcher in [r"tracktitle:\^Track", r"tracktitle:Track\$", r"tracktitle:\^Track\$"] {
+            assert_eq!(
+                printed(matcher, "delete"),
+                format!("matcher='{matcher}' action='{matcher}/delete'")
+            );
+        }
+        // An action with tags prints as it was written.
+        for (matcher, action) in [
+            ("tracktitle:Track", "genre:lala/replace:lalala"),
+            ("tracktitle,genre,trackartist:Track", "tracktitle,genre,artist/delete"),
+            ("tracktitle:Track", "edition/copy:releasetitle"),
+            ("tracktitle:Track", "genre/copy:label:sed:lala:haha"),
+            ("tracktitle:Track", "genre/copy:label:sed:l//a:h::a"),
+        ] {
+            assert_eq!(printed(matcher, action), format!("matcher={matcher} action={action}"));
+        }
+    }
+
+    #[test]
+    fn test_rule_parsing_validation() {
+        let error = |matcher: &str, actions: &[&str]| rule(matcher, actions).unwrap_err().to_string();
+
+        // A multi-value action cannot act on a single-valued tag, wherever the tag comes from.
+        for (matcher, actions) in [
+            ("tracktitle:h", &["split:x"][..]),
+            ("genre:h", &["tracktitle/split:x"]),
+            ("genre:h", &["split:y", "tracktitle/split:x"]),
+        ] {
+            assert_eq!(
+                error(matcher, actions),
+                "Single valued tags tracktitle cannot be modified by multi-value action split"
+            );
+        }
+
+        // A multi-valued source cannot be copied into a single-valued destination.
+        assert_eq!(
+            error("edition:h", &["copy:genre"]),
+            "Cannot copy multi-valued source tag genre into single-valued tag(s) edition"
+        );
+        assert_eq!(
+            error("genre:h", &["edition/copy:label"]),
+            "Cannot copy multi-valued source tag label into single-valued tag(s) edition"
+        );
+        // A single-valued source may be copied into a multi-valued destination.
+        rule("genre:h", &["copy:releasetitle"]).unwrap();
+
+        // Collages and playlists can be matched on, but not acted on.
+        assert_eq!(parse("collage,playlist:x"), m([Tag::Collage, Tag::Playlist], "x"));
+        assert!(error("genre:x", &["collage/replace:y"]).contains("Invalid tag: collage is not modifiable"));
+        assert!(error("genre:x", &["genre/copy:playlist"]).contains("Invalid source tag"));
+        for action in ["replace:y", "matched:/replace:y"] {
+            let e = error("collage,playlist:x", &[action]);
+            assert!(
+                e.contains("No tags to modify: collage, playlist can only be matched on"),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_rule_parsing_defaults() {
+        let needle = |action: &str| {
+            let rule = rule("tracktitle:Track", &[action]).unwrap();
+            rule.actions[0].pattern.clone().unwrap().needle
+        };
+        assert_eq!(needle("replace:hi"), "Track");
+        assert_eq!(needle("tracktitle/replace:hi"), "Track");
+        assert_eq!(needle("tracktitle:Lack/replace:hi"), "Lack");
+    }
+
+    /// A doubled delimiter is an escaped delimiter, which is part of the section that it is in.
+    #[test]
+    fn test_parser_escapes() {
+        let needle = |raw: &str| parse(raw).as_matcher().unwrap().pattern.needle.clone();
+        assert_eq!(needle("tracktitle:hello"), "hello");
+        assert_eq!(needle("tracktitle:hello:i"), "hello");
+        assert_eq!(needle("tracktitle:h::lo:i"), "h:lo");
+        assert_eq!(needle("tracktitle:h:://lo:i"), "h:/lo");
+
+        let action_needle = |raw: &str| Action::parse(raw, None, None).unwrap().pattern.unwrap().needle;
+        assert_eq!(action_needle("tracktitle:h::lo/replace:hi"), "h:lo");
+        assert_eq!(action_needle("tracktitle:h:://lo/replace:hi"), "h:/lo");
+    }
 }
