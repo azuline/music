@@ -10,6 +10,9 @@ message="$2"
 git diff --exit-code
 
 fd -u '^.version$' | xargs -I{} sh -c "echo $version > "'"$1"' -- {}
+# The Cargo workspace version, and the versions of its crates in the lockfile.
+sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+cargo update --workspace --offline || exit 1
 git add .
 git commit -am "[Release] v$version - $message"
 git tag "v$version" HEAD -m "v$version"

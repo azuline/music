@@ -163,6 +163,7 @@ Descriptors
         Buzzy::mood
         Chaotic::mood
         Clanging::mood
+        Clicking::mood
         Complex::mood
         Crackly::mood
         Dense::mood
@@ -208,6 +209,7 @@ Descriptors
         Warbly::mood
     Technique
         Blast beats::mood
+        Breakbeats::mood
         Composition
             Aleatory::mood
             Call and response::mood
@@ -679,8 +681,8 @@ Genres
         Pìobaireachd::genre
         South Asian Classical Music
             South Asian Classical Music::genre
-            Carnatic Classical Music
-                Carnatic Classical Music::genre
+            Carnatic Music
+                Carnatic Music::genre
                 Konnakol::genre
             Hindustani Classical Music
                 Hindustani Classical Music::genre
@@ -2180,7 +2182,7 @@ Genres
                         Bentonia School::genre
                     Hill Country Blues::genre
                     Piedmont Blues::genre
-                Field Hollers::genre
+                Field Holler::genre
                 Fife and Drum Blues::genre
                 Jug Band::genre
                 Pennsylvania Dutch Folk Music::genre
@@ -2754,13 +2756,14 @@ Genres
                     Uzun Hava
                         Uzun Hava::genre
                         Bozlak::genre
+                        Maya::genre
                     Zeybek::genre
             Work Song
                 Work Song::genre
                 Aboio
                     Aboio::genre
                     Aboio cantado::genre
-                Field Hollers::genre
+                Field Holler::genre
                 Haozi::genre
                 Military Cadence::genre
                 Òrain luaidh::genre
@@ -4330,8 +4333,8 @@ Genres
                 Sindhi Music::genre
                 South Asian Classical Music
                     South Asian Classical Music::genre
-                    Carnatic Classical Music
-                        Carnatic Classical Music::genre
+                    Carnatic Music
+                        Carnatic Music::genre
                         Konnakol::genre
                     Hindustani Classical Music
                         Hindustani Classical Music::genre
@@ -4674,6 +4677,7 @@ Genres
                         Uzun Hava
                             Uzun Hava::genre
                             Bozlak::genre
+                            Maya::genre
                         Zeybek::genre
                     Turkish Pop::genre
                 West Asian Folk Music
@@ -4707,6 +4711,7 @@ Genres
                         Uzun Hava
                             Uzun Hava::genre
                             Bozlak::genre
+                            Maya::genre
                         Zeybek::genre
                 Yemenite Jewish Diwan::genre
         Austronesian Music
@@ -6018,6 +6023,7 @@ Genres
                 Son de pascua::genre
                 Son nica::genre
                 Tamborera::genre
+                Tobas::genre
                 Tropicanibalismo::genre
                 Vallenato::genre
                 Vals venezolano::genre
@@ -6215,7 +6221,7 @@ Genres
                         Bentonia School::genre
                     Hill Country Blues::genre
                     Piedmont Blues::genre
-                Field Hollers::genre
+                Field Holler::genre
                 Fife and Drum Blues::genre
                 Jug Band::genre
                 Pennsylvania Dutch Folk Music::genre
@@ -6791,6 +6797,7 @@ Genres
             Saya::genre
             Taquirari::genre
             Tecnomerengue::genre
+            Tobas::genre
             Vallenato::genre
             Vals venezolano::genre
             Yaraví::genre
@@ -6850,7 +6857,7 @@ Genres
                         Bentonia School::genre
                     Hill Country Blues::genre
                     Piedmont Blues::genre
-                Field Hollers::genre
+                Field Holler::genre
                 Fife and Drum Blues::genre
                 Jug Band::genre
                 Pennsylvania Dutch Folk Music::genre
@@ -7424,13 +7431,14 @@ Genres
                     Uzun Hava
                         Uzun Hava::genre
                         Bozlak::genre
+                        Maya::genre
                     Zeybek::genre
             Work Song
                 Work Song::genre
                 Aboio
                     Aboio::genre
                     Aboio cantado::genre
-                Field Hollers::genre
+                Field Holler::genre
                 Haozi::genre
                 Military Cadence::genre
                 Òrain luaidh::genre
@@ -8294,9 +8302,11 @@ Scenes & Movements
     Mod
         Mod::genre
         Mod Revival::genre
+    Montréal Disco::genre
     Moscow School::genre
     Motswako::genre
     Movida madrileña::genre
+    Mutant Disco::genre
     Nardcore::genre
     Nederbeat::genre
     Neo Rave::genre

@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["music-core", "music-py", "music-cli", "music-vfs", "music-watch"]
+
+[workspace.package]
+# Kept equal to music-py/music/.version by scripts/bump_version.sh.
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["blissful <blissful@sunsetglow.net>"]
+publish = false
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+clap_complete = "4.5"
+fancy-regex = "0.16"
+fuser = "0.23"
+indexmap = "2"
+log = "0.4"
+lofty = "0.26"
+minijinja = "3.1"
+music-core = { path = "music-core" }
+nix = { version = "0.32", features = ["process", "signal", "user"] }
+notify = "9"
+pyo3 = "0.30"
+rayon = "1"
+regex = "1"
+# SQLite is compiled into the library, with FTS5. `array` binds a list to one parameter, so that the
+# number of releases in a query is not capped by the limit on the number of parameters.
+rusqlite = { version = "0.44", features = ["bundled", "array", "functions"] }
+sha2 = "0.10"
+signal-hook = "0.4"
+trash = "5"
+toml = { version = "1.2", features = ["preserve_order"] }
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# The test suite reads and writes audio files with the development build, which unoptimized
+# dependencies make many times slower.
+[profile.dev.package."*"]
+opt-level = 2

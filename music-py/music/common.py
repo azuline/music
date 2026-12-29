@@ -4,51 +4,33 @@ _typically_ a bad idea, we have few enough things in it that it's OK for now.
 """
 
 import dataclasses
-import hashlib
 import logging
 import logging.handlers
 import os
-import os.path
-import re
 import sys
-import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import appdirs
 
+from music._rust import (
+    ArtistDoesNotExistError as ArtistDoesNotExistError,
+    DescriptorDoesNotExistError as DescriptorDoesNotExistError,
+    GenreDoesNotExistError as GenreDoesNotExistError,
+    LabelDoesNotExistError as LabelDoesNotExistError,
+    MusicError as MusicError,
+    MusicExpectedError as MusicExpectedError,
+    normalize_unicode as normalize_unicode,
+    sanitize_dirname as sanitize_dirname,
+    sanitize_filename as sanitize_filename,
+)
+
 if TYPE_CHECKING:
-    from music.config import Config
+    pass
 
 with (Path(__file__).parent / ".version").open("r") as fp:
     VERSION = fp.read().strip()
-
-
-class MusicError(Exception):
-    pass
-
-
-class MusicExpectedError(MusicError):
-    """These errors are printed without traceback."""
-
-    pass
-
-
-class GenreDoesNotExistError(MusicExpectedError):
-    pass
-
-
-class LabelDoesNotExistError(MusicExpectedError):
-    pass
-
-
-class DescriptorDoesNotExistError(MusicExpectedError):
-    pass
-
-
-class ArtistDoesNotExistError(MusicExpectedError):
-    pass
 
 
 @dataclasses.dataclass
@@ -89,13 +71,6 @@ class ArtistMapping:
         yield "djmixer", self.djmixer
 
 
-def flatten[T](xxs: list[list[T]]) -> list[T]:
-    xs: list[T] = []
-    for group in xxs:
-        xs.extend(group)
-    return xs
-
-
 def uniq[T](xs: list[T]) -> list[T]:
     rv: list[T] = []
     seen: set[T] = set()
@@ -104,120 +79,6 @@ def uniq[T](xs: list[T]) -> list[T]:
             rv.append(x)
             seen.add(x)
     return rv
-
-
-def normalize_unicode(x: str) -> str:
-    """
-    Normalize to NFC. Unicode can encode the same text in multiple ways: "é" is one codepoint in NFC
-    and an "e" plus a combining accent in NFD. They look identical but compare unequal, so normalize
-    all text that is compared against metadata.
-    """
-    return unicodedata.normalize("NFC", x)
-
-
-ILLEGAL_FS_CHARS_REGEX = re.compile(r'[:\?<>\\*\|"\/]+')
-
-
-def find_normalized_path(path: Path) -> Path:
-    """
-    Find the file whose name equals the passed in path's name after Unicode normalization. If there are
-    several, prefer the exact name, and then the normalized name. If there is none, return the path with
-    its name normalized.
-
-    Some filesystems (ext4) treat the NFC and NFD forms of a name as two files, and MacOS programs often
-    create files with NFD names, so a file is not always stored under its normalized name.
-    """
-    if path.exists():
-        return path
-    path = path.with_name(normalize_unicode(path.name))
-    if not path.exists() and path.parent.is_dir():
-        for f in path.parent.iterdir():
-            if normalize_unicode(f.name) == path.name:
-                return f
-    return path
-
-
-def is_adjacent_file(f: Path, source_path: Path) -> bool:
-    """
-    Whether a file (e.g. cover art) belongs to the collage/playlist file at source_path, meaning that
-    they have the same stem after Unicode normalization. If another collage/playlist file has the exact
-    stem of the file, then the file belongs to that one instead.
-    """
-    if normalize_unicode(f.stem) != normalize_unicode(source_path.stem):
-        return False
-    owner = f.with_suffix(source_path.suffix)
-    return not owner.exists() or owner.samefile(source_path)
-
-
-def sanitize_dirname(
-    c: "Config",
-    name: str,
-    enforce_maxlen: bool,
-    *,
-    sanitize_diacritics: bool = False,
-) -> str:
-    """
-    Replace illegal characters and truncate. We have 255 bytes in ext4, and we truncate to 240 in
-    order to leave room for any collision numbers.
-
-    enforce_maxlen is for host filesystems, which are sometimes subject to length constraints (e.g.
-    ext4).
-    """
-    name = ILLEGAL_FS_CHARS_REGEX.sub("_", name)
-    if enforce_maxlen:
-        name = name.encode("utf-8")[: c.max_filename_bytes].decode("utf-8", "ignore").strip()
-    if sanitize_diacritics:
-        # Normalize to non-combined characters to strip the combination characters.
-        name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    # Normalize to combined characters for remaining special characters. MacOS programs tend to pass
-    # decomposed names instead, so the virtual filesystem normalizes the names it receives.
-    return normalize_unicode(name)
-
-
-def sanitize_filename(
-    c: "Config",
-    name: str,
-    enforce_maxlen: bool,
-    sanitize_diacritics: bool = False,
-) -> str:
-    """Same as sanitize dirname, except we preserve file extension."""
-    name = ILLEGAL_FS_CHARS_REGEX.sub("_", name)
-    if enforce_maxlen:
-        # Preserve the extension.
-        stem, ext = os.path.splitext(name)
-        # But ignore if the extension is longer than 6 characters; that means it's probably bullshit.
-        if len(ext.encode()) > 6:
-            stem = name
-            ext = ""
-        stem = stem.encode("utf-8")[: c.max_filename_bytes].decode("utf-8", "ignore").strip()
-        name = stem + ext
-    if sanitize_diacritics:
-        # Normalize to non-combined characters to strip the combination characters.
-        name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    # Normalize to combined characters for remaining special characters. MacOS programs tend to pass
-    # decomposed names instead, so the virtual filesystem normalizes the names it receives.
-    return normalize_unicode(name)
-
-
-def sha256_dataclass(dc: Any) -> str:
-    hasher = hashlib.sha256()
-    _rec_sha256_dataclass(hasher, dc)
-    return hasher.hexdigest()
-
-
-def _rec_sha256_dataclass(hasher: Any, value: Any) -> None:
-    if dataclasses.is_dataclass(value):
-        for field in sorted(value.__dataclass_fields__):  # Sort the fields for consistent order
-            _rec_sha256_dataclass(hasher, getattr(value, field))
-    elif isinstance(value, list):
-        for item in value:
-            _rec_sha256_dataclass(hasher, item)
-    elif isinstance(value, dict):
-        for k, v in sorted(value.items()):  # Sort the keys for consistent order
-            hasher.update(str(k).encode())
-            _rec_sha256_dataclass(hasher, v)
-    else:
-        hasher.update(str(value).encode())
 
 
 __logging_initialized: set[str | None] = set()

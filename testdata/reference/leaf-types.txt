@@ -1,0 +1,102 @@
+# Errors
+music.audiotags UnsupportedFiletypeError ['music.audiotags.UnsupportedFiletypeError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.audiotags UnsupportedTagValueTypeError ['music.audiotags.UnsupportedTagValueTypeError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.collages CollageAlreadyExistsError ['music.collages.CollageAlreadyExistsError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.collages CollageDoesNotExistError ['music.collages.CollageDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.collages CollageModifiedDuringEditError ['music.collages.CollageModifiedDuringEditError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message False
+music.collages DescriptionMismatchError ['music.collages.DescriptionMismatchError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.common ArtistDoesNotExistError ['music.common.ArtistDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.common DescriptorDoesNotExistError ['music.common.DescriptorDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.common GenreDoesNotExistError ['music.common.GenreDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.common LabelDoesNotExistError ['music.common.LabelDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.common MusicError ['music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.common MusicExpectedError ['music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.config ConfigDecodeError ['music.config.ConfigDecodeError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.config ConfigNotFoundError ['music.config.ConfigNotFoundError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.config InvalidConfigValueError ['music.config.InvalidConfigValueError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.ValueError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.config MissingConfigKeyError ['music.config.MissingConfigKeyError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.playlists PlaylistAlreadyExistsError ['music.playlists.PlaylistAlreadyExistsError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.playlists PlaylistDoesNotExistError ['music.playlists.PlaylistDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.playlists PlaylistModifiedDuringEditError ['music.playlists.PlaylistModifiedDuringEditError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message False
+music.releases InvalidCoverArtFileError ['music.releases.InvalidCoverArtFileError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.releases InvalidRatingValueError ['music.releases.InvalidRatingValueError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.releases InvalidReleaseEditResumeFileError ['music.releases.InvalidReleaseEditResumeFileError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.releases ReleaseDoesNotExistError ['music.releases.ReleaseDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.releases ReleaseEditFailedError ['music.releases.ReleaseEditFailedError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.releases UnknownArtistRoleError ['music.releases.UnknownArtistRoleError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.rule_parser InvalidRuleError ['music.rule_parser.InvalidRuleError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.rule_parser RuleSyntaxError ['music.rule_parser.RuleSyntaxError', 'music.rule_parser.InvalidRuleError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object']
+music.rules InvalidReplacementValueError ['music.rules.InvalidReplacementValueError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.rules MissingConfirmerError ['music.rules.MissingConfirmerError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message False
+music.rules TrackTagNotAllowedError ['music.rules.TrackTagNotAllowedError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.templates InvalidPathTemplateError ['music.templates.InvalidPathTemplateError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+music.tracks TrackDoesNotExistError ['music.tracks.TrackDoesNotExistError', 'music.common.MusicExpectedError', 'music.common.MusicError', 'builtins.Exception', 'builtins.BaseException', 'builtins.object'] message True message True
+# MusicDate.parse
+'2021' MusicDate(year=2021, month=None, day=None) 2021
+' 2021\n' MusicDate(year=2021, month=None, day=None) 2021
+'+2021' MusicDate(year=2021, month=None, day=None) 2021
+'2_021' MusicDate(year=2021, month=None, day=None) 2021
+'90' MusicDate(year=90, month=None, day=None) 0090
+'-5' MusicDate(year=-5, month=None, day=None) -005
+'２０２１' MusicDate(year=2021, month=None, day=None) 2021
+'2021-07-08' MusicDate(year=2021, month=7, day=8) 2021-07-08
+'2021-07-08T12:34:56Z' MusicDate(year=2021, month=7, day=8) 2021-07-08
+'2021-00-00' MusicDate(year=2021, month=0, day=0) 2021-01-01
+'2021-13-99' MusicDate(year=2021, month=13, day=99) 2021-13-99
+'' None None
+' ' None None
+'hello' None None
+'2021-07' None None
+'2021-7-8' None None
+' 2021-07-08' None None
+'2021.5' None None
+None None None
+'0' MusicDate(year=0, month=None, day=None) 0000
+'0000' MusicDate(year=0, month=None, day=None) 0000
+'12345' MusicDate(year=12345, month=None, day=None) 12345
+'2021-07-08 ' MusicDate(year=2021, month=7, day=8) 2021-07-08
+'2021-07-0a' None None
+'٢٠٢١' MusicDate(year=2021, month=None, day=None) 2021
+# MusicDateRange.parse
+'1907' MusicDate(year=1907, month=None, day=None) 1907
+'1907-05-06' MusicDate(year=1907, month=5, day=6) 1907-05-06
+'1905-1912' MusicDateRange(start=MusicDate(year=1905, month=None, day=None), end=MusicDate(year=1912, month=None, day=None)) 1905-1912
+'1905–1912' MusicDateRange(start=MusicDate(year=1905, month=None, day=None), end=MusicDate(year=1912, month=None, day=None)) 1905-1912
+' 1905 - 1912 ' MusicDateRange(start=MusicDate(year=1905, month=None, day=None), end=MusicDate(year=1912, month=None, day=None)) 1905-1912
+'1905/1912' MusicDateRange(start=MusicDate(year=1905, month=None, day=None), end=MusicDate(year=1912, month=None, day=None)) 1905-1912
+'1905-10-01/1912-03-04' MusicDateRange(start=MusicDate(year=1905, month=10, day=1), end=MusicDate(year=1912, month=3, day=4)) 1905-10-01/1912-03-04
+'1905-10-01 / 1912' MusicDateRange(start=MusicDate(year=1905, month=10, day=1), end=MusicDate(year=1912, month=None, day=None)) 1905-10-01/1912
+'1905/1905-03-04' MusicDateRange(start=MusicDate(year=1905, month=None, day=None), end=MusicDate(year=1905, month=3, day=4)) 1905/1905-03-04
+'1905-1905' MusicDate(year=1905, month=None, day=None) 1905
+'1905-10-01/1905-10-01' MusicDate(year=1905, month=10, day=1) 1905-10-01
+'1912-1905' None None
+'1905-03-04/1905' None None
+'1905-' None None
+'-1912' MusicDate(year=-1912, month=None, day=None) -1912
+'1905/' None None
+'/1912' None None
+'1905/hello' None None
+'1905/1908/1912' None None
+'190-1912' None None
+'1905-10-01-1912-03-04' MusicDate(year=1905, month=10, day=1) 1905-10-01
+'' None None
+None None None
+# Date values
+MusicDate(year=2021, month=None, day=None) 2021 2021 None None True True True True [True, False, False, False, False, False, False, False, False, False]
+MusicDate(year=2021, month=7, day=None) 2021-07-01 2021 7 None True True True True [False, True, False, False, False, False, False, False, False, False]
+MusicDate(year=2021, month=None, day=8) 2021-01-08 2021 None 8 True True True True [False, False, True, False, False, False, False, False, False, False]
+MusicDate(year=2021, month=7, day=8) 2021-07-08 2021 7 8 True True True True [False, False, False, True, False, False, False, False, False, False]
+MusicDate(year=2021, month=0, day=0) 2021-01-01 2021 0 0 True True True True [False, False, False, False, True, False, False, False, False, False]
+MusicDate(year=90, month=None, day=None) 0090 90 None None True True True True [False, False, False, False, False, True, False, False, False, False]
+MusicDate(year=12345, month=None, day=None) 12345 12345 None None True True True True [False, False, False, False, False, False, True, False, False, False]
+MusicDate(year=1, month=2, day=3) 0001-02-03 1 2 3 True True True True [False, False, False, False, False, False, False, True, False, False]
+MusicDateRange(start=MusicDate(year=1905, month=None, day=None), end=MusicDate(year=1912, month=None, day=None)) 1905-1912 1905 None None True True True True [False, False, False, False, False, False, False, False, True, False]
+MusicDateRange(start=MusicDate(year=1905, month=10, day=1), end=MusicDate(year=1912, month=3, day=4)) 1905-10-01/1912-03-04 1905 10 1 True True True True [False, False, False, False, False, False, False, False, False, True]
+10 1
+False True False
+1905-10-01 1912 True False
+# Genres
+TRANSITIVE_PARENT_GENRES 2918 1239fe013d3c0703338b2c45e7bb9128ec2289100cc4d17d6126227a1a40bb0d
+TRANSITIVE_CHILD_GENRES 2918 75a0fd7e266ec7e293e4aba1bdaad78b8cc71bad185ed7b5a1c40d2a28aa19f7
+IMMEDIATE_CHILD_GENRES 2918 5f3e11b342edbd939d634194af86b9856fc1146fd27dcbe11da4902b46dd4fdc
+['Pop'] ['Bubblegum Dance', 'Disco polo', 'Freestyle', 'Funk Melody', 'Romanian Popcorn', 'Tecnorumba', 'Township Bubblegum']

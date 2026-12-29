@@ -490,8 +490,8 @@ which matches all values.
 actions, each of which has _kind-specific args_:
 
 - `replace`: Replaces the tag value. Has one argument: `replacement`.
-- `sed`: Executes a regex substitution (via Python's `re.sub`) on the tag value. Has two arguments:
-  `pattern` and `replacement`.
+- `sed`: Executes a regex substitution on the tag value, with the syntax and the `\1` and
+  `\g<name>` group references of Python's `re.sub`. Has two arguments: `pattern` and `replacement`.
 - `split`: Splits a tag value into multiple values. Has one argument: `delimiter`, which is used to
   split the value. This action is only applicable to multi-value tags.
 - `add`: Adds a value to the tag. Has one argument: `value`. This action is only applicable to

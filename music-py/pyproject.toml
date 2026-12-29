@@ -1,0 +1,21 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "music"
+# The version comes from Cargo.toml.
+dynamic = ["version"]
+requires-python = ">= 3.12"
+authors = [{ name = "blissful", email = "blissful@sunsetglow.net" }]
+license = "Apache-2.0"
+description = "The Python scripting API of music, a thin layer over its Rust library."
+# The library is the `music._rust` extension module. These format the logs and the release metadata
+# on the Python side.
+dependencies = [
+  "appdirs",
+  "tomli-w",
+]
+
+[tool.maturin]
+module-name = "music._rust"
