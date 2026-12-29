@@ -2053,4 +2053,285 @@ mod tests {
             ),
         );
     }
+
+    #[test]
+    fn test_rule_parse_matcher_expression_negation() {
+        let a = m([Tag::Genre], "a");
+        let b = m([Tag::Genre], "b");
+        let c = m([Tag::Label], "c");
+        let d = m([Tag::Label], "d");
+
+        // `not` applies to the matcher or the parenthesized group right after it, and nothing more.
+        assert_eq!(parse("not (genre:a and genre:b)"), not(and([a.clone(), b.clone()])));
+        assert_eq!(parse("not (genre:a or genre:b)"), not(or([a.clone(), b.clone()])));
+        assert_eq!(parse("not genre:a and genre:b"), and([not(a.clone()), b.clone()]));
+        assert_eq!(parse("not genre:a or genre:b"), or([not(a.clone()), b.clone()]));
+        assert_eq!(
+            parse("not genre:a and not genre:b"),
+            and([not(a.clone()), not(b.clone())])
+        );
+        assert_eq!(
+            parse("not genre:a or not genre:b"),
+            or([not(a.clone()), not(b.clone())])
+        );
+        // Negations are kept as written: they are neither collapsed nor distributed.
+        assert_eq!(parse("not not genre:a"), not(not(a.clone())));
+        assert_eq!(parse("not not not genre:a"), not(not(not(a.clone()))));
+        assert_eq!(parse("not(not(genre:a))"), not(not(a.clone())));
+        assert_eq!(parse("not\ngenre:a"), not(a.clone()));
+        let nested = parse("genre:a and not (genre:b or not (label:c and not label:d))");
+        assert_eq!(
+            nested,
+            and([a.clone(), not(or([b.clone(), not(and([c.clone(), not(d.clone())]))]))])
+        );
+        assert_eq!(
+            nested.to_string(),
+            "genre:a and not (genre:b or not (label:c and not label:d))"
+        );
+        assert_eq!(parse("not(not(genre:a))").to_string(), "not not genre:a");
+        assert_eq!(
+            parse("not (genre:a or genre:b) and label:c").to_string(),
+            "not (genre:a or genre:b) and label:c"
+        );
+        assert_eq!(parse("not ((genre:a))").to_string(), "not genre:a");
+
+        // The matchers of an expression are listed in order. A matcher is negated if it is under an
+        // odd number of `not`s, however deeply those are nested.
+        let listed = |expression: &MatcherExpression, include_negated: bool| -> Vec<MatcherExpression> {
+            expression
+                .list_matchers(include_negated)
+                .into_iter()
+                .map(|x| MatcherExpression::Matcher(x.clone()))
+                .collect()
+        };
+        let positive = |raw: &str| listed(&parse(raw), false);
+        assert_eq!(listed(&nested, true), [a.clone(), b.clone(), c.clone(), d.clone()]);
+        assert_eq!(listed(&nested, false), [a.clone(), c.clone()]);
+        assert_eq!(listed(&a, false), [a.clone()]);
+        assert_eq!(positive("not genre:a"), []);
+        assert_eq!(positive("not not genre:a"), [a.clone()]);
+        assert_eq!(positive("not not not genre:a"), []);
+        assert_eq!(positive("not (genre:a and genre:b)"), []);
+        assert_eq!(
+            positive("not (genre:a or not genre:b) or label:c"),
+            [b.clone(), c.clone()]
+        );
+        // The same matcher written twice is two matchers, one of which may be negated.
+        assert_eq!(positive("genre:a and not genre:a"), [a.clone()]);
+
+        // Expressions that are logically equivalent evaluate the same for every combination of
+        // matches of the needles a, b, and c.
+        fn evaluate(expression: &MatcherExpression, matching: &[&str]) -> bool {
+            match expression {
+                MatcherExpression::Matcher(x) => matching.contains(&x.pattern.needle.as_str()),
+                MatcherExpression::And(operands) => operands.iter().all(|x| evaluate(x, matching)),
+                MatcherExpression::Or(operands) => operands.iter().any(|x| evaluate(x, matching)),
+                MatcherExpression::Not(operand) => !evaluate(operand, matching),
+            }
+        }
+        let truth_table = |raw: &str| -> Vec<bool> {
+            let expression = parse(raw);
+            (0..8)
+                .map(|bits| {
+                    let matching: Vec<&str> = ["a", "b", "c"]
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, _)| bits & (1 << i) != 0)
+                        .map(|(_, needle)| needle)
+                        .collect();
+                    evaluate(&expression, &matching)
+                })
+                .collect()
+        };
+        for (left, right) in [
+            // De Morgan.
+            ("not (genre:a and genre:b)", "not genre:a or not genre:b"),
+            ("not (genre:a or genre:b)", "not genre:a and not genre:b"),
+            (
+                "not (genre:a and genre:b and label:c)",
+                "not genre:a or not genre:b or not label:c",
+            ),
+            (
+                "not (genre:a or genre:b or label:c)",
+                "not genre:a and not genre:b and not label:c",
+            ),
+            ("not (genre:a and not genre:b)", "not genre:a or genre:b"),
+            ("not (not genre:a or not genre:b)", "genre:a and genre:b"),
+            (
+                "not (genre:a or genre:b and label:c)",
+                "not genre:a and (not genre:b or not label:c)",
+            ),
+            // Double negation.
+            ("not not genre:a", "genre:a"),
+            ("not not not genre:a", "not genre:a"),
+            ("not not (genre:a or genre:b)", "genre:a or genre:b"),
+            // Precedence: `not` binds tighter than `and`, which binds tighter than `or`.
+            (
+                "not genre:a and genre:b or label:c",
+                "((not genre:a) and genre:b) or label:c",
+            ),
+            (
+                "genre:a or genre:b and not label:c",
+                "genre:a or (genre:b and (not label:c))",
+            ),
+        ] {
+            assert_eq!(truth_table(left), truth_table(right), "{left} and {right}");
+        }
+        assert_eq!(truth_table("genre:a and not genre:a"), [false; 8]);
+        assert_eq!(truth_table("genre:a or not genre:a"), [true; 8]);
+        // And the ones that are not equivalent do not.
+        assert_ne!(
+            truth_table("not (genre:a and genre:b)"),
+            truth_table("not genre:a and not genre:b")
+        );
+        assert_ne!(
+            truth_table("not genre:a and genre:b"),
+            truth_table("not (genre:a and genre:b)")
+        );
+        assert_ne!(
+            truth_table("(genre:a or genre:b) and label:c"),
+            truth_table("genre:a or genre:b and label:c")
+        );
+    }
+
+    #[test]
+    fn test_rule_parse_matcher_expression_errors() {
+        // The displayed line, the index of the caret in it, and the start of the feedback.
+        fn err(raw: &str) -> String {
+            let Err(InvalidRuleError::Syntax(e)) = Matcher::parse(raw, "matcher") else {
+                panic!("expected a syntax error for {raw:?}");
+            };
+            let text = e.to_string();
+            let lines: Vec<&str> = text.split('\n').collect();
+            assert_eq!(lines[0], "Failed to parse matcher, invalid syntax:");
+            assert_eq!(lines[2], format!("    {}", e.rule));
+            // The caret is under the character at its index of the displayed line.
+            assert_eq!(lines[3].chars().position(|c| c == '^'), Some(e.index + 4));
+            let feedback = e.feedback.split('.').next().unwrap().split(':').next().unwrap();
+            format!("{}|{}|{feedback}", e.rule, e.index)
+        }
+        const BETWEEN: &str = "Expected `and` or `or` between matchers";
+
+        // Operators are lowercase words on their own: anything else is a matcher.
+        assert_eq!(err("genre:a AND genre:b"), format!("genre:a AND genre:b|8|{BETWEEN}"));
+        assert_eq!(err("genre:a andgenre:b"), format!("genre:a andgenre:b|8|{BETWEEN}"));
+        assert_eq!(err("notgenre:a"), "notgenre:a|0|Invalid tag");
+        assert_eq!(err("no't' genre:a"), "no't' genre:a|0|Invalid tag");
+        assert_eq!(err("'and'"), "'and'|1|Invalid tag");
+        assert_eq!(parse("genre:and"), m([Tag::Genre], "and"));
+        assert_eq!(parse("genre:a\tor\tgenre:b"), parse("genre:a or genre:b"));
+        // Operators need their operands.
+        assert_eq!(err("not"), "not|3|Expected a matcher, found end of string");
+        assert_eq!(
+            err("genre:a and not"),
+            "genre:a and not|15|Expected a matcher, found end of string"
+        );
+        assert_eq!(
+            err("genre:a or"),
+            "genre:a or|10|Expected a matcher, found end of string"
+        );
+        assert_eq!(
+            err("or genre:a"),
+            "or genre:a|0|Expected a matcher, found the `or` operator"
+        );
+        assert_eq!(
+            err("not and genre:a"),
+            "not and genre:a|4|Expected a matcher, found the `and` operator"
+        );
+        assert_eq!(
+            err("genre:a and not or genre:b"),
+            "genre:a and not or genre:b|16|Expected a matcher, found the `or` operator"
+        );
+        // `not` is not a binary operator, and matchers do not combine without an operator.
+        assert_eq!(err("genre:a not genre:b"), format!("genre:a not genre:b|8|{BETWEEN}"));
+        assert_eq!(err("genre:a (genre:b)"), format!("genre:a (genre:b)|8|{BETWEEN}"));
+        assert_eq!(err("(genre:a) genre:b"), format!("(genre:a) genre:b|10|{BETWEEN}"));
+        // Parentheses are balanced, and unquoted parentheses are never part of a pattern.
+        assert_eq!(err("((genre:a)"), "((genre:a)|0|Unclosed parenthesis");
+        assert_eq!(
+            err("not (genre:a and (genre:b or label:c)"),
+            "not (genre:a and (genre:b or label:c)|4|Unclosed parenthesis"
+        );
+        assert_eq!(err("(genre:a))"), "(genre:a))|9|Unmatched closing parenthesis");
+        assert_eq!(err("tracktitle:a)b"), "tracktitle:a)b|12|Unmatched closing parenthesis");
+        assert_eq!(err("tracktitle:a(b"), format!("tracktitle:a(b|12|{BETWEEN}"));
+        assert_eq!(err("()"), "()|1|Expected a matcher, found a closing parenthesis");
+        // Empty input and empty quotes are not matchers.
+        assert_eq!(err(""), "|0|Invalid tag");
+        assert_eq!(err("   "), "   |0|Invalid tag");
+        assert_eq!(err("genre:a and ''"), "genre:a and ''|14|Invalid tag");
+        assert_eq!(err("genre:a \""), "genre:a \"|8|Unterminated quote");
+        assert_eq!(
+            err("genre:a and 'label:b"),
+            "genre:a and 'label:b|12|Unterminated quote"
+        );
+        // A quote of one kind does not close a quote of the other kind.
+        assert_eq!(err("genre:\"a'"), "genre:\"a'|6|Unterminated quote");
+        // Trailing whitespace is only an error on the last line, after an unquoted matcher.
+        assert_eq!(
+            err("genre:a and genre:b\t"),
+            "genre:a and genre:b\t|19|Trailing whitespace found"
+        );
+        assert_eq!(
+            err("genre:a and genre:b \n"),
+            "genre:a and genre:b |19|Trailing whitespace found"
+        );
+        assert_eq!(parse("genre:a \nand genre:b\n"), parse("genre:a and genre:b"));
+        assert_eq!(parse("(genre:a and genre:b) "), parse("genre:a and genre:b"));
+
+        // In a matcher that spans multiple lines, the line with the error is displayed.
+        assert_eq!(
+            err("genre:a and\n\n"),
+            "genre:a and|11|Expected a matcher, found end of string"
+        );
+        assert_eq!(
+            err("genre:a\nand (label:b\nor label:c\n"),
+            "and (label:b|4|Unclosed parenthesis"
+        );
+        assert_eq!(
+            err("genre:a and\n  genres:b or\nlabel:c"),
+            "  genres:b or|2|Invalid tag"
+        );
+        assert_eq!(
+            err("genre:a and\r\n\"genre:Dream Pop\":z\r\nor label:c"),
+            "\"genre:Dream Pop\":z|18|Unrecognized flag"
+        );
+        let e = Matcher::parse("genre:a and\n(label:b or\nlabel:c label:d)\n", "matcher").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Failed to parse matcher, invalid syntax:\n\n    label:c label:d)\n            ^\n            {MISSING_OPERATOR}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn test_rule_parse_matcher_expression_action_defaults() {
+        let rule = |matcher: &str, actions: &[&str], ignore: &[&str]| {
+            let strings = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            Rule::parse(matcher, &strings(actions), &strings(ignore))
+        };
+        // A lone matcher is still the default of the actions, even in parentheses.
+        assert_eq!(
+            rule("(genre:a)", &["replace:b"], &[]).unwrap().to_string(),
+            "matcher=genre:a action=genre:a/replace:b"
+        );
+        // An expression has no single matcher to default to, so its actions name their tags.
+        let parsed = rule("genre:a or label:b", &["genre/replace:c"], &["not genre:d"]).unwrap();
+        assert_eq!(
+            parsed.to_string(),
+            "matcher='genre:a or label:b' action=genre/replace:c"
+        );
+        assert_eq!(parsed.ignore, [not(m([Tag::Genre], "d"))]);
+        let e = rule("genre:a or label:b", &["replace:c"], &[]).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Failed to parse action 1, invalid syntax:\n\n    replace:c\n    ^\n    Tags/pattern section not found. \
+             Must specify tags to modify, since the matcher combines multiple matchers and has no single set of tags \
+             to default to. Make sure you are formatting your action like {tags}:{pattern}/{kind}:{args} (where \
+             `:{pattern}` is optional)\n"
+        );
+        let e = rule("genre:a or label:b", &["matched:^x/replace:c"], &[]).unwrap_err();
+        assert!(e.to_string().contains("Cannot use `matched` in this context"), "{e}");
+    }
 }
