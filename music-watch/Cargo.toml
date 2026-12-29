@@ -1,0 +1,16 @@
+[package]
+name = "music-watch"
+description = "The source directory watcher frontend."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+music-core.workspace = true
+log.workspace = true
+notify.workspace = true
+
+[lints]
+workspace = true

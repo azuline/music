@@ -17,7 +17,7 @@ jobs:
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
     steps:
       - uses: actions/checkout@v3
-      # llfuse loads the macFUSE library at import, so the tests need it even though they never mount.
+      # The virtual filesystem mounts through macFUSE.
       - name: Install macFUSE
         if: runner.os == 'macOS'
         run: brew install --cask macfuse
@@ -40,3 +40,9 @@ jobs:
       - name: Build
         if: success() || failure()
         run: nix build .#all
+      # The packaged program and the packaged Python library, outside of the development shell.
+      - name: Smoke test
+        if: success() || failure()
+        run: |
+          ./result/bin/music --help
+          ./result/bin/python -c 'import music; print(music.VERSION)'

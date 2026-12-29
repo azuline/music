@@ -10,12 +10,8 @@ __pycache__
 .mypy_cache
 *.egg-info
 
-# Zig
+# Rust
+/target
 *.so
-*.so.o
-zig-cache
-zig-out
-
-music-rs/target/
 # Temporary
 py-impl-reference

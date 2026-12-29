@@ -2,7 +2,7 @@
 
 This project is a music manager for Unix-based systems.
 
-At its core, this project is a Python library that provides an opinionated set of functions for managing a music library. On top of the library are two thin frontends: a command line interface and a virtual filesystem. Adding another frontend is not difficult, but I only have use for these two.
+At its core, this project is a library, written in Rust, that provides an opinionated set of functions for managing a music library. On top of the library are two thin frontends: a command line interface and a virtual filesystem, which ship together as the single `music` program. The library can also be scripted from Python.
 
 The two frontends are meant to be combined with a file manager (like nnn) and a media player (like mpv) to form a complete music system.
 
@@ -49,6 +49,19 @@ $ nix profile install github:azuline/music/release
 > The master branch tracks the unstable version, so its documentation may describe features that are not in the latest release. The documentation of the latest release is [here](https://github.com/azuline/music/blob/release/README.md).
 
 Most users should install the latest release. To install the latest unstable version instead, run `nix profile install github:azuline/music/master`.
+
+The flake has the following packages:
+
+- `music` (the default): the `music` program, which is the command line interface, the virtual filesystem, and the cache watcher.
+- `music-py`: the Python package `music`, for scripting.
+- `all`: the `music` program, and a Python interpreter that has the `music` package.
+
+The virtual filesystem needs FUSE: `fusermount3` on Linux, or [macFUSE](https://macfuse.github.io/) on macOS.
+
+On macOS, enable the file system extension of macFUSE in System Settings > General > Login Items &
+Extensions > File System Extensions. Before macOS 27, macFUSE does not tell a filesystem which user
+makes a request, so the virtual filesystem is mounted for all users of the machine and not only for
+its owner.
 
 # Quickstart
 
@@ -164,6 +177,22 @@ Great! Next, we'll (1) write a configuration file, (2) mount the virtual filesys
    ```
 
 And that's it! When you are done, unmount the virtual filesystem with the `music fs unmount` command.
+
+# Scripting
+
+Everything that the `music` program does is a function of the library, and the library is available to Python as the `music` package. The package is a thin layer over the Rust library: its functions are the same ones that the `music` program runs, and it is fully typed.
+
+```python
+from music import Config, Matcher, find_releases_matching_rule, toggle_release_new, update_cache
+
+c = Config.parse()
+update_cache(c)
+for release in find_releases_matching_rule(c, Matcher.parse("genre:K-Pop")):
+    if release.new:
+        toggle_release_new(c, release.id)
+```
+
+Install the package with `nix profile install github:azuline/music/release#all`, or build its wheel with [maturin](https://www.maturin.rs/) from the `music-py` directory. See [Architecture](./docs/ARCHITECTURE.md) for how the package is put together.
 
 # Learn More
 

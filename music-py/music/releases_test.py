@@ -8,13 +8,12 @@ from pathlib import Path
 import mutagen
 import pytest
 
-from conftest import TEST_RELEASE_1
+from conftest import TEST_RELEASE_1, connect
 from music.audiotags import AudioTags, MusicDate, MusicDateRange, read_embedded_arts, remove_embedded_arts
 from music.audiotags_test import embed_art
 from music.cache import (
     Release,
     Track,
-    connect,
     get_release,
     get_tracks_of_release,
     list_artists,
@@ -1066,6 +1065,8 @@ def test_extract_single_release(config: Config) -> None:
     cover_art_path = config.music_source_dir / TEST_RELEASE_1.name / "cover.jpg"
     cover_art_path.touch()
     update_cache(config)
+    # The single of a read-only track is writable: its tags are rewritten.
+    (config.music_source_dir / TEST_RELEASE_1.name / "02.m4a").chmod(0o444)
     create_single_release(config, config.music_source_dir / TEST_RELEASE_1.name / "02.m4a")
     # Assert nothing happened to the files we "extracted."
     assert (config.music_source_dir / TEST_RELEASE_1.name / "02.m4a").is_file()

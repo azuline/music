@@ -78,7 +78,7 @@ Every template that is not set falls back to the corresponding `default.xxx` tem
 
 {# "Default Default" Track Template #}
 
-{% if disctotal > 1 %}{{ discnumber.rjust(2, '0') }}-{% endif %}{{ tracknumber.rjust(2, '0') }}.
+{% if disctotal > 1 %}{{ discnumber | rjust(2, '0') }}-{% endif %}{{ tracknumber | rjust(2, '0') }}.
 {{ tracktitle }}
 {% if trackartists.guest %}(feat. {{ trackartists.guest | artistsarrayfmt }}){% endif %}
 
@@ -119,6 +119,22 @@ The `releases_new`, `releases_favorite`, `releases_added_on`, `releases_released
 
 Templates are written in the Jinja templating language. See [Jinja's Template Designer
 Documentation](https://jinja.palletsprojects.com/en/3.1.x/templates/).
+
+Templates are rendered by [MiniJinja](https://docs.rs/minijinja/latest/minijinja/), an implementation
+of Jinja in Rust. It supports the syntax of Jinja and renders values in the same format, with these
+differences:
+
+- The methods of Python values are not available. Use a filter instead:
+  `{{ tracknumber | rjust(2, '0') }}` rather than `{{ tracknumber.rjust(2, '0') }}`, and
+  `{{ releasetitle | upper }}` rather than `{{ releasetitle.upper() }}`.
+- The `%` string formatting operator is not available: `{{ '%02d' % x }}` is an error. Use the
+  `rjust` filter to pad a value.
+- The builtin filters and tests are [those of
+  MiniJinja](https://docs.rs/minijinja/latest/minijinja/filters/index.html#functions). Some of the
+  less common filters of Jinja, such as `truncate` and `wordcount`, do not exist.
+
+A template that uses one of these fails to render, and `music config preview-templates` reports it.
+The default templates only use what MiniJinja supports.
 
 After a template is evaluated, every run of whitespace characters (spaces, tabs, newlines, etc.) is
 replaced with a single space. This lets you freely use multiple lines and comments when defining
@@ -254,6 +270,7 @@ artistsfmt: ArtistMapping -> str        # Formats an ArtistMapping; puts guests 
 releasetypefmt: str -> str              # Correctly capitalizes the all-lowercase release type enum value.
 sortorder: str -> str                   # Formats an artist name as Lastname, Firstname.
 lastname: str -> str                    # Formats an artist name as Lastname.
+rjust: (value, width, fillchar=" ") -> str  # Pads the value on the left up to width, e.g. {{ tracknumber | rjust(2, '0') }}.
 ```
 
 # Previewing Templates

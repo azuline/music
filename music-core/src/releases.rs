@@ -1,0 +1,1645 @@
+//! The releases module provides functions for interacting with releases.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+
+use indexmap::IndexMap;
+use log::{debug, error, info, warn};
+use regex::Regex;
+use toml::{Table, Value};
+
+use crate::audiotags::{
+    AudioTags, AudioTagsError, MusicDate, MusicDateOrRange, MusicDateRange, read_embedded_arts, remove_embedded_arts,
+};
+use crate::cache::{
+    CacheError, DEFAULT_LOCK_TIMEOUT, Release, ReleaseFilter, STORED_DATA_FILE_REGEX, Track, filter_releases,
+    find_release_datafile, get_release, get_tracks_of_release, get_tracks_of_releases, list_reflushable_track_ids,
+    list_releases, lock, make_release_logtext, playlist_lock_name, release_lock_name,
+    update_cache_evict_nonexistent_releases, update_cache_for_collages, update_cache_for_playlists,
+    update_cache_for_releases,
+};
+use crate::common::{
+    Artist, ArtistMapping, copyfile, sanitize_dirname, sanitize_filename, splitext, strip, toml_dumps, uniq,
+};
+use crate::config::Config;
+use crate::rule_parser::{Action, MatcherExpression, Tag, shell_quote};
+use crate::rules::{
+    ExecuteOptions, RulesError, execute_metadata_actions, fast_search_for_matching_releases,
+    filter_release_false_positives_using_read_cache,
+};
+use crate::templates::{artistsfmt, evaluate_release_template, evaluate_track_template};
+use crate::tracks::{expand_case_insensitive_matcher, find_tracks_matching_rule, is_exact_pattern, tags_of_alias};
+
+#[derive(Debug)]
+pub enum ReleasesError {
+    InvalidCoverArtFile(String),
+    ReleaseDoesNotExist(String),
+    ReleaseEditFailed(String),
+    InvalidReleaseEditResumeFile(String),
+    UnknownArtistRole(String),
+    InvalidRatingValue(String),
+    Rules(RulesError),
+    Cache(CacheError),
+    /// The library is not in the state that we expect it to be in.
+    Music(String),
+}
+
+impl fmt::Display for ReleasesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCoverArtFile(m)
+            | Self::ReleaseDoesNotExist(m)
+            | Self::ReleaseEditFailed(m)
+            | Self::InvalidReleaseEditResumeFile(m)
+            | Self::UnknownArtistRole(m)
+            | Self::InvalidRatingValue(m)
+            | Self::Music(m) => f.write_str(m),
+            Self::Rules(e) => e.fmt(f),
+            Self::Cache(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReleasesError {}
+
+impl From<RulesError> for ReleasesError {
+    fn from(e: RulesError) -> Self {
+        match e {
+            RulesError::Cache(e) => Self::Cache(e),
+            e => Self::Rules(e),
+        }
+    }
+}
+
+impl From<CacheError> for ReleasesError {
+    fn from(e: CacheError) -> Self {
+        Self::Cache(e)
+    }
+}
+
+impl From<AudioTagsError> for ReleasesError {
+    fn from(e: AudioTagsError) -> Self {
+        Self::Cache(e.into())
+    }
+}
+
+impl From<std::io::Error> for ReleasesError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Cache(e.into())
+    }
+}
+
+type Result<T> = std::result::Result<T, ReleasesError>;
+
+/// Move a file or directory to the trash.
+pub(crate) fn send2trash(path: &Path) -> std::io::Result<()> {
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::default();
+    // The default of macOS asks Finder to trash the file, which needs the permission to automate
+    // Finder and leaves a .DS_Store in the directory of the file.
+    #[cfg(target_os = "macos")]
+    trash::macos::TrashContextExtMacos::set_delete_method(&mut context, trash::macos::DeleteMethod::NsFileManager);
+    context.delete(path).map_err(std::io::Error::other)
+}
+
+fn require_release(c: &Config, release_id: &str) -> Result<Release> {
+    get_release(c, release_id)?
+        .ok_or_else(|| ReleasesError::ReleaseDoesNotExist(format!("Release {release_id} does not exist")))
+}
+
+fn release_logtext(release: &Release) -> String {
+    make_release_logtext(&release.releasetitle, release.releasedate, &release.releaseartists)
+}
+
+pub fn delete_release(c: &Config, release_id: &str) -> Result<()> {
+    let release = require_release(c, release_id)?;
+    {
+        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
+        send2trash(&release.source_path)?;
+    }
+    info!("Trashed release {}", release_logtext(&release));
+    update_cache_evict_nonexistent_releases(c)?;
+    // Update all collages and playlists so that the release is removed from whichever it was in.
+    // TODO: Move this into the cache evict nonexistent releases and make it more efficient.
+    update_cache_for_collages(c, None, true)?;
+    update_cache_for_playlists(c, None, true)?;
+    Ok(())
+}
+
+/// Rewrite the datafile of a release under its lock, and then update the cache. `edit` modifies the
+/// datafile and returns the text to log.
+fn edit_release_datafile(c: &Config, release_id: &str, edit: impl FnOnce(&mut Table, &str) -> String) -> Result<()> {
+    let release = require_release(c, release_id)?;
+    let Some(f) = find_release_datafile(&release.source_path)? else {
+        error!("Failed to find .rose.toml in {}", release.source_path.display());
+        return Ok(());
+    };
+    let logtext = {
+        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
+        let mut data: Table = fs::read_to_string(&f)?
+            .parse()
+            .map_err(|e| CacheError::Decode(format!("Failed to read datafile {}: {e}", f.display())))?;
+        let logtext = edit(&mut data, &release_logtext(&release));
+        fs::write(&f, toml_dumps(&data))?;
+        logtext
+    };
+    info!("{logtext}");
+    update_cache_for_releases(c, Some(&[release.source_path]), true, false)?;
+    Ok(())
+}
+
+fn python_bool(x: bool) -> &'static str {
+    if x { "True" } else { "False" }
+}
+
+fn toggle(data: &mut Table, key: &str) -> bool {
+    let new = !data.get(key).and_then(Value::as_bool).unwrap_or(false);
+    data.insert(key.to_string(), Value::Boolean(new));
+    new
+}
+
+pub fn toggle_release_new(c: &Config, release_id: &str) -> Result<()> {
+    edit_release_datafile(c, release_id, |data, logtext| {
+        let new = toggle(data, "new");
+        format!("Toggled \"new\"-ness of release {logtext} to {}", python_bool(new))
+    })
+}
+
+pub fn toggle_release_favorite(c: &Config, release_id: &str) -> Result<()> {
+    edit_release_datafile(c, release_id, |data, logtext| {
+        let favorite = toggle(data, "favorite");
+        format!(
+            "Toggled \"favorite\"-ness of release {logtext} to {}",
+            python_bool(favorite)
+        )
+    })
+}
+
+pub fn set_release_rating(c: &Config, release_id: &str, rating: Option<i64>) -> Result<()> {
+    if let Some(rating) = rating
+        && !(1..=100).contains(&rating)
+    {
+        return Err(ReleasesError::InvalidRatingValue(format!(
+            "Rating must be between 1 and 100, got {rating}"
+        )));
+    }
+    edit_release_datafile(c, release_id, |data, logtext| {
+        match rating {
+            Some(rating) => {
+                data.insert("rating".to_string(), Value::Integer(rating));
+            }
+            None => {
+                data.remove("rating");
+            }
+        }
+        let rating = rating.map_or("None".to_string(), |x| x.to_string());
+        format!("Set rating of release {logtext} to {rating}")
+    })
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Trash the cover arts in the release's source directory. Returns whether there were any.
+fn trash_cover_arts(c: &Config, release: &Release, logtext: &str) -> Result<bool> {
+    let valid_cover_arts = c.valid_cover_arts();
+    let mut found = false;
+    for entry in fs::read_dir(&release.source_path)? {
+        let f = entry?.path();
+        if valid_cover_arts.contains(&file_name(&f).to_lowercase()) {
+            debug!("Deleting existing cover art {} in {logtext}", file_name(&f));
+            send2trash(&f)?;
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+/// This function removes all potential cover arts in the release source directory and copies the
+/// file located at the passed in path to `cover.{ext}` in the release source directory.
+pub fn set_release_cover_art(c: &Config, release_id: &str, new_cover_art_path: &Path) -> Result<()> {
+    let name = file_name(new_cover_art_path);
+    let ext = new_cover_art_path
+        .extension()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !c.valid_art_exts.contains(&ext.to_lowercase()) {
+        return Err(ReleasesError::InvalidCoverArtFile(format!(
+            "File {name}'s extension is not supported for cover images: \
+             To change this, please read the configuration documentation"
+        )));
+    }
+
+    let release = require_release(c, release_id)?;
+    let logtext = release_logtext(&release);
+    trash_cover_arts(c, &release, &logtext)?;
+    copyfile(new_cover_art_path, &release.source_path.join(format!("cover.{ext}")))?;
+    info!("Set the cover of release {logtext} to {name}");
+    update_cache_for_releases(c, Some(&[release.source_path]), false, false)?;
+    Ok(())
+}
+
+/// This function deletes all potential cover arts in the release source directory.
+pub fn delete_release_cover_art(c: &Config, release_id: &str) -> Result<()> {
+    let release = require_release(c, release_id)?;
+    let logtext = release_logtext(&release);
+    if trash_cover_arts(c, &release, &logtext)? {
+        info!("Deleted cover arts of release {logtext}");
+    } else {
+        info!("No-Op: No cover arts found for release {logtext}");
+    }
+    update_cache_for_releases(c, Some(&[release.source_path]), false, false)?;
+    Ok(())
+}
+
+/// Return a filename that the cache recognizes as a cover art for the given image, if one exists.
+fn cover_art_filename(c: &Config, data: &[u8]) -> Option<String> {
+    let exts: &[&str] = if data.starts_with(b"\xff\xd8\xff") {
+        &["jpg", "jpeg"]
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        &["png"]
+    } else {
+        return None;
+    };
+    let ext = exts.iter().find(|e| c.valid_art_exts.iter().any(|x| x == *e))?;
+    let stem = if c.cover_art_stems.iter().any(|x| x == "cover") {
+        "cover"
+    } else {
+        c.cover_art_stems.first()?
+    };
+    Some(format!("{stem}.{ext}"))
+}
+
+/// List the files in a directory and in its subdirectories.
+fn list_files_recursively(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            list_files_recursively(&path, files)?;
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Move the cover art embedded in a release's tracks into an external cover art file, and remove
+/// all embedded images from the tracks. The caller holds the release lock and updates the cache
+/// afterwards.
+///
+/// The release keeps a single cover art: the largest image by file size out of its external cover
+/// arts and the embedded covers that can be written as a valid cover art file. If an embedded cover
+/// wins, it is written to `cover.{ext}` and the external cover arts are trashed. An external cover
+/// art wins a tie.
+fn extract_release_cover_art(c: &Config, release: &Release, tracks: &[Track], logtext: &str) -> Result<()> {
+    let mut paths: Vec<&PathBuf> = tracks.iter().map(|t| &t.source_path).collect();
+    paths.sort();
+    let mut embedded: Vec<(&PathBuf, Vec<Vec<u8>>)> = vec![];
+    for path in paths {
+        let arts = read_embedded_arts(path)?;
+        if !arts.is_empty() {
+            embedded.push((path, arts));
+        }
+    }
+    if embedded.is_empty() {
+        debug!("No-Op: No embedded cover arts found in release {logtext}");
+        return Ok(());
+    }
+
+    // The cache looks for cover arts in the release's subdirectories too.
+    let valid_cover_arts = c.valid_cover_arts();
+    let mut externals = vec![];
+    list_files_recursively(&release.source_path, &mut externals)?;
+    externals.retain(|f| valid_cover_arts.contains(&file_name(f).to_lowercase()));
+    let mut largest_external: Option<u64> = None;
+    for f in &externals {
+        largest_external = largest_external.max(Some(fs::metadata(f)?.len()));
+    }
+    // Only the first image, the track's cover, is considered for extraction. On a tie, the first
+    // track by path wins.
+    let mut cover: Option<(&Vec<u8>, String)> = None;
+    for (_, arts) in &embedded {
+        if let Some(name) = cover_art_filename(c, &arts[0])
+            && cover.as_ref().is_none_or(|(best, _)| arts[0].len() > best.len())
+        {
+            cover = Some((&arts[0], name));
+        }
+    }
+    if externals.is_empty() && cover.is_none() {
+        // Removing the embedded images would leave the release without any cover art.
+        warn!(
+            "Skipped extracting the embedded cover arts of release {logtext}: none of them \
+             can be written as a cover art file with the configured cover_art_stems and valid_art_exts"
+        );
+        return Ok(());
+    }
+
+    if let Some((cover, cover_name)) = cover
+        && largest_external.is_none_or(|largest| cover.len() as u64 > largest)
+    {
+        let cover_path = release.source_path.join(&cover_name);
+        // A dangling symlink is not a cover art to the scan above, and writing through it would
+        // create a file outside the release.
+        if !externals.contains(&cover_path) && fs::symlink_metadata(&cover_path).is_ok() {
+            warn!(
+                "Skipped extracting the embedded cover arts of release {logtext}: \
+                 {cover_name} already exists and is not a readable cover art file"
+            );
+            return Ok(());
+        }
+        for f in &externals {
+            info!("Trashing the smaller cover art {} of release {logtext}", file_name(f));
+            send2trash(f)?;
+        }
+        // Exclusive creation never follows a symlink.
+        fs::File::create_new(&cover_path)?.write_all(cover)?;
+        info!("Extracted the embedded cover art of release {logtext} to {cover_name}");
+    }
+
+    for (path, arts) in &embedded {
+        remove_embedded_arts(path, arts)?;
+        info!(
+            "Removed the embedded cover art from {} in release {logtext}",
+            file_name(path)
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataArtist {
+    pub name: String,
+    pub role: String,
+}
+
+impl MetadataArtist {
+    pub fn from_mapping(mapping: &ArtistMapping) -> Vec<MetadataArtist> {
+        mapping
+            .items()
+            .into_iter()
+            .flat_map(|(role, artists)| {
+                artists.iter().filter(|a| !a.alias).map(move |a| MetadataArtist {
+                    name: a.name.clone(),
+                    role: role.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn to_mapping(artists: &[MetadataArtist]) -> Result<ArtistMapping> {
+        let mut m = ArtistMapping::default();
+        for a in artists {
+            let role = match a.role.to_lowercase().as_str() {
+                "main" => &mut m.main,
+                "guest" => &mut m.guest,
+                "remixer" => &mut m.remixer,
+                "producer" => &mut m.producer,
+                "composer" => &mut m.composer,
+                "conductor" => &mut m.conductor,
+                "djmixer" => &mut m.djmixer,
+                _ => {
+                    return Err(ReleasesError::UnknownArtistRole(format!(
+                        "Failed to write tags: Unknown role for artist {}: {}",
+                        a.name, a.role
+                    )));
+                }
+            };
+            role.push(Artist::new(a.name.clone()));
+        }
+        Ok(m)
+    }
+
+    fn to_toml(&self) -> Value {
+        let mut t = Table::new();
+        t.insert("name".to_string(), Value::String(self.name.clone()));
+        t.insert("role".to_string(), Value::String(self.role.clone()));
+        Value::Table(t)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataTrack {
+    pub discnumber: String,
+    pub tracknumber: String,
+    pub title: String,
+    pub artists: Vec<MetadataArtist>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataRelease {
+    pub title: String,
+    pub new: bool,
+    pub favorite: bool,
+    pub rating: Option<i64>,
+    pub releasetype: String,
+    pub releasedate: Option<MusicDate>,
+    pub originaldate: Option<MusicDate>,
+    pub compositiondate: Option<MusicDateOrRange>,
+    pub artists: Vec<MetadataArtist>,
+    pub edition: Option<String>,
+    pub catalognumber: Option<String>,
+    pub media: Option<String>,
+    pub labels: Vec<String>,
+    pub genres: Vec<String>,
+    pub secondary_genres: Vec<String>,
+    pub descriptors: Vec<String>,
+    /// The tracks by their ID.
+    pub tracks: IndexMap<String, MetadataTrack>,
+}
+
+/// A key of the edited metadata that is missing or that has a value of the wrong type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidMetadataError(pub String);
+
+impl fmt::Display for InvalidMetadataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+type MetadataResult<T> = std::result::Result<T, InvalidMetadataError>;
+
+fn toml_get<'a>(d: &'a Table, key: &str) -> MetadataResult<&'a Value> {
+    d.get(key).ok_or_else(|| InvalidMetadataError(format!("'{key}'")))
+}
+
+fn toml_str(d: &Table, key: &str) -> MetadataResult<String> {
+    match toml_get(d, key)? {
+        Value::String(x) => Ok(x.clone()),
+        _ => Err(InvalidMetadataError(format!("`{key}` must be a string"))),
+    }
+}
+
+/// A date, which may be written as a string or as an unquoted year.
+fn toml_date(d: &Table, key: &str) -> MetadataResult<String> {
+    match toml_get(d, key)? {
+        Value::String(x) => Ok(x.clone()),
+        Value::Integer(x) => Ok(x.to_string()),
+        _ => Err(InvalidMetadataError(format!("`{key}` must be a date"))),
+    }
+}
+
+fn toml_bool(d: &Table, key: &str) -> MetadataResult<bool> {
+    match toml_get(d, key)? {
+        Value::Boolean(x) => Ok(*x),
+        _ => Err(InvalidMetadataError(format!("`{key}` must be a boolean"))),
+    }
+}
+
+fn toml_strings(d: &Table, key: &str) -> MetadataResult<Vec<String>> {
+    let invalid = || InvalidMetadataError(format!("`{key}` must be a list of strings"));
+    let Value::Array(xs) = toml_get(d, key)? else {
+        return Err(invalid());
+    };
+    xs.iter()
+        .map(|x| x.as_str().map(str::to_string).ok_or_else(invalid))
+        .collect()
+}
+
+fn toml_artists(d: &Table) -> MetadataResult<Vec<MetadataArtist>> {
+    let invalid = || InvalidMetadataError("`artists` must be a list of tables".to_string());
+    let Value::Array(xs) = toml_get(d, "artists")? else {
+        return Err(invalid());
+    };
+    xs.iter()
+        .map(|x| {
+            let a = x.as_table().ok_or_else(invalid)?;
+            Ok(MetadataArtist {
+                name: toml_str(a, "name")?,
+                role: toml_str(a, "role")?,
+            })
+        })
+        .collect()
+}
+
+impl MetadataRelease {
+    /// Build the editable metadata from the audio tags on disk. Release-level tags are read from
+    /// the first audio file in source path order, which is the file that the cache update reads
+    /// them from. `tracks` is ordered by disc and track number, so its first element may be a
+    /// different file. `new`, `favorite`, and `rating` live in the datafile rather than in the
+    /// tags, so they are taken from `release`.
+    pub fn from_audiotags(release: &Release, tracks: &[Track], audiotags: &[AudioTags]) -> MetadataRelease {
+        let first_tags = tracks
+            .iter()
+            .zip(audiotags)
+            .min_by(|a, b| a.0.source_path.cmp(&b.0.source_path))
+            .map(|(_, tags)| tags)
+            .expect("a release has at least one track");
+        MetadataRelease {
+            title: first_tags.releasetitle.clone().unwrap_or_default(),
+            new: release.new,
+            favorite: release.favorite,
+            rating: release.rating,
+            releasetype: first_tags.releasetype.clone(),
+            releasedate: first_tags.releasedate,
+            originaldate: first_tags.originaldate,
+            compositiondate: first_tags.compositiondate,
+            edition: first_tags.edition.clone(),
+            catalognumber: first_tags.catalognumber.clone(),
+            media: first_tags.media.clone(),
+            labels: first_tags.label.clone(),
+            genres: first_tags.genre.clone(),
+            secondary_genres: first_tags.secondarygenre.clone(),
+            descriptors: first_tags.descriptor.clone(),
+            artists: MetadataArtist::from_mapping(&first_tags.releaseartists),
+            tracks: tracks
+                .iter()
+                .zip(audiotags)
+                .map(|(t, tags)| {
+                    let or_one = |x: &Option<String>| x.clone().filter(|x| !x.is_empty()).unwrap_or("1".to_string());
+                    (
+                        t.id.clone(),
+                        MetadataTrack {
+                            discnumber: or_one(&tags.discnumber),
+                            tracknumber: or_one(&tags.tracknumber),
+                            title: tags.tracktitle.clone().unwrap_or_default(),
+                            artists: MetadataArtist::from_mapping(&tags.trackartists),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn serialize(&self) -> String {
+        let string = |x: &str| Value::String(x.to_string());
+        let strings = |xs: &[String]| Value::Array(xs.iter().map(|x| string(x)).collect());
+        let artists = |xs: &[MetadataArtist]| Value::Array(xs.iter().map(MetadataArtist::to_toml).collect());
+        // TOML does not have a Null Type.
+        let optional = |x: Option<String>| Value::String(x.unwrap_or_default());
+
+        let mut data = Table::new();
+        data.insert("title".to_string(), string(&self.title));
+        data.insert("new".to_string(), Value::Boolean(self.new));
+        data.insert("favorite".to_string(), Value::Boolean(self.favorite));
+        data.insert("rating".to_string(), Value::Integer(self.rating.unwrap_or(-1)));
+        data.insert("releasetype".to_string(), string(&self.releasetype));
+        data.insert(
+            "releasedate".to_string(),
+            optional(self.releasedate.map(|x| x.to_string())),
+        );
+        data.insert(
+            "originaldate".to_string(),
+            optional(self.originaldate.map(|x| x.to_string())),
+        );
+        data.insert(
+            "compositiondate".to_string(),
+            optional(self.compositiondate.map(|x| x.to_string())),
+        );
+        data.insert("artists".to_string(), artists(&self.artists));
+        data.insert("edition".to_string(), optional(self.edition.clone()));
+        data.insert("catalognumber".to_string(), optional(self.catalognumber.clone()));
+        data.insert("media".to_string(), optional(self.media.clone()));
+        data.insert("labels".to_string(), strings(&self.labels));
+        data.insert("genres".to_string(), strings(&self.genres));
+        data.insert("secondary_genres".to_string(), strings(&self.secondary_genres));
+        data.insert("descriptors".to_string(), strings(&self.descriptors));
+        let mut tracks = Table::new();
+        for (track_id, t) in &self.tracks {
+            let mut track = Table::new();
+            track.insert("discnumber".to_string(), string(&t.discnumber));
+            track.insert("tracknumber".to_string(), string(&t.tracknumber));
+            track.insert("title".to_string(), string(&t.title));
+            track.insert("artists".to_string(), artists(&t.artists));
+            tracks.insert(track_id.clone(), Value::Table(track));
+        }
+        data.insert("tracks".to_string(), Value::Table(tracks));
+        toml_dumps(&data)
+    }
+
+    pub fn from_toml(toml: &str, current_media: Option<&str>) -> MetadataResult<MetadataRelease> {
+        let d: Table = toml
+            .parse()
+            .map_err(|e: toml::de::Error| InvalidMetadataError(e.to_string()))?;
+        let non_empty = |x: String| Some(x).filter(|x| !x.is_empty());
+        let rating = match d.get("rating") {
+            None | Some(Value::Integer(-1)) => None,
+            Some(Value::Integer(x)) => Some(*x),
+            Some(_) => return Err(InvalidMetadataError("`rating` must be an integer".to_string())),
+        };
+        let Value::Table(rawtracks) = toml_get(&d, "tracks")? else {
+            return Err(InvalidMetadataError("`tracks` must be a table".to_string()));
+        };
+        let mut tracks = IndexMap::new();
+        for (track_id, t) in rawtracks {
+            let t = t
+                .as_table()
+                .ok_or_else(|| InvalidMetadataError("`tracks` must be a table of tables".to_string()))?;
+            tracks.insert(
+                track_id.clone(),
+                MetadataTrack {
+                    tracknumber: toml_str(t, "tracknumber")?,
+                    discnumber: toml_str(t, "discnumber")?,
+                    title: toml_str(t, "title")?,
+                    artists: toml_artists(t)?,
+                },
+            );
+        }
+        Ok(MetadataRelease {
+            title: toml_str(&d, "title")?,
+            new: toml_bool(&d, "new")?,
+            favorite: toml_bool(&d, "favorite")?,
+            rating,
+            releasetype: toml_str(&d, "releasetype")?,
+            originaldate: MusicDate::parse(&toml_date(&d, "originaldate")?),
+            releasedate: MusicDate::parse(&toml_date(&d, "releasedate")?),
+            compositiondate: MusicDateRange::parse(&toml_date(&d, "compositiondate")?),
+            genres: toml_strings(&d, "genres")?,
+            secondary_genres: toml_strings(&d, "secondary_genres")?,
+            descriptors: toml_strings(&d, "descriptors")?,
+            labels: toml_strings(&d, "labels")?,
+            catalognumber: non_empty(toml_str(&d, "catalognumber")?),
+            // Resume files written before the media field existed do not have this key. A missing
+            // key leaves the release's media as it is; only an explicit empty string clears it.
+            media: if d.contains_key("media") {
+                non_empty(toml_str(&d, "media")?)
+            } else {
+                current_media.map(str::to_string)
+            },
+            edition: non_empty(toml_str(&d, "edition")?),
+            artists: toml_artists(&d)?,
+            tracks,
+        })
+    }
+}
+
+static FAILED_RELEASE_EDIT_FILENAME_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^failed-release-edit\.([^.]+)\.toml").unwrap());
+
+/// Read the tags of the tracks from their audio files.
+fn read_audiotags(tracks: &[Track]) -> Result<Vec<AudioTags>> {
+    tracks
+        .iter()
+        .map(|t| AudioTags::from_file(&t.source_path).map_err(ReleasesError::from))
+        .collect()
+}
+
+/// Serialize a release's metadata into a TOML string suitable for editing. The frontend is
+/// responsible for presenting the TOML to the user (e.g. in $EDITOR) and passing the edited TOML
+/// to `upsert_release_metadata`.
+///
+/// If a resume file is provided, the starting TOML is read from it instead of from the audio tags.
+pub fn serialize_release_metadata(c: &Config, release_id: &str, resume_file: Option<&Path>) -> Result<String> {
+    let release = require_release(c, release_id)?;
+
+    if let Some(resume_file) = resume_file {
+        let name = file_name(resume_file);
+        let Some(m) = FAILED_RELEASE_EDIT_FILENAME_REGEX.captures(&name) else {
+            return Err(ReleasesError::InvalidReleaseEditResumeFile(format!(
+                "{name} is not a valid release edit resume file"
+            )));
+        };
+        if &m[1] != release_id {
+            return Err(ReleasesError::InvalidReleaseEditResumeFile(format!(
+                "{name} is not associated with this release"
+            )));
+        }
+        return Ok(fs::read_to_string(resume_file)?);
+    }
+
+    // Refresh the cache so that the source paths are current. The update is forced so that the
+    // cache rereads the release tags from the same file that we read them from below. An unforced
+    // update takes them from the first file whose mtime changed.
+    update_cache_for_releases(c, Some(&[release.source_path]), true, false)?;
+    // Reload release in case any source paths changed.
+    let release = Arc::new(require_release(c, release_id)?);
+    let tracks = get_tracks_of_release(c, &release)?;
+    let audiotags = read_audiotags(&tracks)?;
+    Ok(MetadataRelease::from_audiotags(&release, &tracks, &audiotags).serialize())
+}
+
+/// Apply an edited metadata TOML string (see `serialize_release_metadata`) to a release. On
+/// failure, the submitted TOML is written to a resume file in the cache directory so that the edit
+/// can be reattempted.
+///
+/// If a resume file is provided, it is deleted once the edit is successfully applied.
+///
+/// `original_toml` is the TOML that the edit started from. If provided, the edit fails when the
+/// release no longer serializes to it, instead of undoing the changes that were made to the release
+/// while it was being edited.
+pub fn upsert_release_metadata(
+    c: &Config,
+    release_id: &str,
+    toml: &str,
+    resume_file: Option<&Path>,
+    original_toml: Option<&str>,
+) -> Result<()> {
+    let release = require_release(c, release_id)?;
+
+    // The TOML may have been serialized long ago (a resume file, or a non-interactive apply), so
+    // refresh the cache to pick up any track paths that changed since.
+    update_cache_for_releases(c, Some(std::slice::from_ref(&release.source_path)), false, false)?;
+    let release = Arc::new(require_release(c, release_id)?);
+
+    {
+        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
+        let tracks = get_tracks_of_release(c, &release)?;
+        if let Err(e) = apply_release_metadata(c, &release, &tracks, toml, original_toml) {
+            let new_resume_path = c.cache_dir.join(format!("failed-release-edit.{release_id}.toml"));
+            fs::write(&new_resume_path, toml)?;
+            let new_resume_path = fs::canonicalize(&new_resume_path).unwrap_or(new_resume_path);
+            return Err(ReleasesError::ReleaseEditFailed(format!(
+                "Failed to apply release edit: {e}
+
+--------
+
+The submitted metadata TOML file has been written to {}.
+
+You can reattempt the release edit and fix the metadata file with the command:
+
+    $ music releases edit --resume {} {}
+        ",
+                new_resume_path.display(),
+                shell_quote(&new_resume_path.to_string_lossy()),
+                shell_quote(release_id),
+            )));
+        }
+    }
+
+    if let Some(resume_file) = resume_file {
+        fs::remove_file(resume_file)?;
+    }
+
+    update_cache_for_releases(c, Some(std::slice::from_ref(&release.source_path)), true, false)?;
+    Ok(())
+}
+
+fn apply_release_metadata(
+    c: &Config,
+    release: &Release,
+    tracks: &[Track],
+    toml: &str,
+    original_toml: Option<&str>,
+) -> Result<()> {
+    if let Some(original_toml) = original_toml {
+        let audiotags = read_audiotags(tracks)?;
+        if MetadataRelease::from_audiotags(release, tracks, &audiotags).serialize() != original_toml {
+            return Err(ReleasesError::ReleaseEditFailed(
+                "The release was modified while it was being edited.".to_string(),
+            ));
+        }
+    }
+    let release_meta = MetadataRelease::from_toml(toml, release.media.as_deref())
+        .map_err(|_| ReleasesError::ReleaseEditFailed("Failed to decode TOML file.".to_string()))?;
+    // Check every track up front so that a mismatched edit fails before any tag is written.
+    let missing: Vec<&str> = tracks
+        .iter()
+        .filter(|t| !release_meta.tracks.contains_key(&t.id))
+        .map(|t| t.id.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(ReleasesError::ReleaseEditFailed(format!(
+            "Edit is missing tracks of this release: {}",
+            missing.join(", ")
+        )));
+    }
+    for t in tracks {
+        let track_meta = &release_meta.tracks[&t.id];
+        let mut tags = AudioTags::from_file(&t.source_path)?;
+
+        let mut dirty = false;
+        let mut modified = |tag: &str| {
+            dirty = true;
+            debug!("Modified tag detected for {}: {tag}", t.source_path.display());
+        };
+
+        // Track tags.
+        if tags.tracknumber.as_ref() != Some(&track_meta.tracknumber) {
+            tags.tracknumber = Some(track_meta.tracknumber.clone());
+            modified("tracknumber");
+        }
+        if tags.discnumber.as_ref() != Some(&track_meta.discnumber) {
+            tags.discnumber = Some(track_meta.discnumber.clone());
+            modified("discnumber");
+        }
+        if tags.tracktitle.as_ref() != Some(&track_meta.title) {
+            tags.tracktitle = Some(track_meta.title.clone());
+            modified("title");
+        }
+        let tart = MetadataArtist::to_mapping(&track_meta.artists)?;
+        if tags.trackartists != tart {
+            tags.trackartists = tart;
+            modified("artists");
+        }
+
+        // Album tags.
+        if tags.releasetitle.as_ref() != Some(&release_meta.title) {
+            tags.releasetitle = Some(release_meta.title.clone());
+            modified("release");
+        }
+        if tags.releasetype != release_meta.releasetype {
+            tags.releasetype = release_meta.releasetype.to_lowercase();
+            modified("releasetype");
+        }
+        if tags.releasedate != release_meta.releasedate {
+            tags.releasedate = release_meta.releasedate;
+            modified("releasedate");
+        }
+        if tags.originaldate != release_meta.originaldate {
+            tags.originaldate = release_meta.originaldate;
+            modified("originaldate");
+        }
+        if tags.compositiondate != release_meta.compositiondate {
+            tags.compositiondate = release_meta.compositiondate;
+            modified("compositiondate");
+        }
+        if tags.edition != release_meta.edition {
+            tags.edition = release_meta.edition.clone();
+            modified("edition");
+        }
+        if tags.catalognumber != release_meta.catalognumber {
+            tags.catalognumber = release_meta.catalognumber.clone();
+            modified("catalognumber");
+        }
+        if tags.media != release_meta.media {
+            tags.media = release_meta.media.clone();
+            modified("media");
+        }
+        if tags.genre != release_meta.genres {
+            tags.genre = release_meta.genres.clone();
+            modified("genre");
+        }
+        if tags.secondarygenre != release_meta.secondary_genres {
+            tags.secondarygenre = release_meta.secondary_genres.clone();
+            modified("secondarygenre");
+        }
+        if tags.descriptor != release_meta.descriptors {
+            tags.descriptor = release_meta.descriptors.clone();
+            modified("descriptor");
+        }
+        if tags.label != release_meta.labels {
+            tags.label = release_meta.labels.clone();
+            modified("label");
+        }
+        let aart = MetadataArtist::to_mapping(&release_meta.artists)?;
+        if tags.releaseartists != aart {
+            tags.releaseartists = aart;
+            modified("release_artists");
+        }
+
+        if dirty {
+            info!(
+                "Flushing changed tags to {}",
+                t.source_path
+                    .strip_prefix(&c.music_source_dir)
+                    .unwrap_or(&t.source_path)
+                    .display()
+            );
+            tags.flush(c.write_parent_genres, true)?;
+        }
+    }
+
+    if release_meta.new != release.new {
+        toggle_release_new(c, &release.id)?;
+    }
+    if release_meta.favorite != release.favorite {
+        toggle_release_favorite(c, &release.id)?;
+    }
+    if release_meta.rating != release.rating {
+        set_release_rating(c, &release.id, release_meta.rating)?;
+    }
+    Ok(())
+}
+
+pub fn find_releases_matching_rule(
+    c: &Config,
+    matcher: &MatcherExpression,
+    include_loose_tracks: bool,
+) -> std::result::Result<Vec<Release>, RulesError> {
+    let MatcherExpression::Matcher(matcher) = matcher else {
+        let matching_ids: Vec<String> = find_release_ids_matching_expression(c, matcher, include_loose_tracks)?
+            .into_iter()
+            .collect();
+        return Ok(list_releases(c, Some(&matching_ids), include_loose_tracks)?);
+    };
+
+    // Implement optimizations for common lookups. Only applies to strict lookups. The cache filters
+    // are case sensitive, and ignore an empty needle (`^$`).
+    // TODO: Morning
+    if is_exact_pattern(&matcher.pattern, false) {
+        let needle = Some(matcher.pattern.needle.as_str());
+        let tags = matcher.tags.as_slice();
+        let mut filter = ReleaseFilter {
+            include_loose_tracks,
+            ..Default::default()
+        };
+        let optimized = if tags == tags_of_alias("artist") {
+            filter.all_artist = needle;
+            true
+        } else if tags == tags_of_alias("releaseartist") {
+            filter.release_artist = needle;
+            true
+        } else if tags == [Tag::Genre] {
+            filter.genre = needle;
+            true
+        } else if tags == [Tag::Label] {
+            filter.label = needle;
+            true
+        } else if tags == [Tag::Descriptor] {
+            filter.descriptor = needle;
+            true
+        } else if tags == [Tag::ReleaseType] {
+            filter.release_type = needle;
+            true
+        } else {
+            false
+        };
+        if optimized {
+            return Ok(filter_releases(c, &filter)?);
+        }
+    }
+
+    let exact_matchers = expand_case_insensitive_matcher(c, matcher)?;
+    if !exact_matchers.is_empty() {
+        let mut found = vec![];
+        for m in exact_matchers {
+            let releases = find_releases_matching_rule(c, &MatcherExpression::Matcher(m), include_loose_tracks)?;
+            found.extend(releases.into_iter().map(|r| r.id));
+        }
+        return Ok(list_releases(c, Some(&uniq(found)), include_loose_tracks)?);
+    }
+
+    let expression = MatcherExpression::Matcher(matcher.clone());
+    let release_ids: Vec<String> = fast_search_for_matching_releases(c, &expression, include_loose_tracks)?
+        .into_iter()
+        .map(|x| x.id)
+        .collect();
+    let releases = list_releases(c, Some(&release_ids), include_loose_tracks)?;
+    filter_release_false_positives_using_read_cache(c, &expression, releases, include_loose_tracks)
+}
+
+/// Find the releases that match a boolean expression of matchers by combining the releases that
+/// each matcher finds. That way, a matcher finds the same releases inside of an expression as it
+/// does on its own, including the releases that it only finds through aliases and child genres.
+fn find_release_ids_matching_expression(
+    c: &Config,
+    matcher: &MatcherExpression,
+    include_loose_tracks: bool,
+) -> std::result::Result<HashSet<String>, RulesError> {
+    let operands = match matcher {
+        MatcherExpression::Matcher(_) => {
+            return Ok(find_releases_matching_rule(c, matcher, include_loose_tracks)?
+                .into_iter()
+                .map(|r| r.id)
+                .collect());
+        }
+        MatcherExpression::Not(operand) => {
+            let found = find_release_ids_matching_expression(c, operand, include_loose_tracks)?;
+            return Ok(list_releases(c, None, include_loose_tracks)?
+                .into_iter()
+                .map(|r| r.id)
+                .filter(|id| !found.contains(id))
+                .collect());
+        }
+        MatcherExpression::And(operands) | MatcherExpression::Or(operands) => operands,
+    };
+    let mut found: Option<HashSet<String>> = None;
+    for operand in operands {
+        let ids = find_release_ids_matching_expression(c, operand, include_loose_tracks)?;
+        found = Some(match found {
+            None => ids,
+            Some(found) if matches!(matcher, MatcherExpression::And(_)) => {
+                found.into_iter().filter(|id| ids.contains(id)).collect()
+            }
+            Some(mut found) => {
+                found.extend(ids);
+                found
+            }
+        });
+    }
+    Ok(found.unwrap_or_default())
+}
+
+/// Find the releases that have at least one track that matches. Unlike find_releases_matching_rule,
+/// this supports matchers on track tags.
+pub fn find_releases_with_matching_track(
+    c: &Config,
+    matcher: &MatcherExpression,
+) -> std::result::Result<Vec<Release>, RulesError> {
+    if matcher
+        .list_matchers(true)
+        .iter()
+        .all(|m| m.tags.iter().all(|t| t.is_release_tag()))
+    {
+        return find_releases_matching_rule(c, matcher, true);
+    }
+    let mut releases: IndexMap<String, Release> = IndexMap::new();
+    for t in find_tracks_matching_rule(c, matcher, None)? {
+        releases.insert(t.release.id.clone(), (*t.release).clone());
+    }
+    Ok(releases.into_values().collect())
+}
+
+/// The entities that `list_tag_entities_of_releases` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TagEntity {
+    Artist,
+    Genre,
+    Descriptor,
+    Label,
+}
+
+/// List the artists, genres, descriptors, or labels that at least one of the releases belongs to.
+///
+/// This is the inverse of finding the releases of an entity with a strict matcher in
+/// find_releases_matching_rule: a release also belongs to the main artists and labels that its
+/// artists and labels are aliases of, and to the parent genres of its genres.
+pub fn list_tag_entities_of_releases(c: &Config, entity: TagEntity, releases: &[Release]) -> HashSet<String> {
+    let mut rval: HashSet<String> = HashSet::new();
+    for r in releases {
+        match entity {
+            // This already includes the main artists.
+            TagEntity::Artist => rval.extend(r.releaseartists.all().into_iter().map(|a| a.name)),
+            TagEntity::Genre => rval.extend(
+                [
+                    &r.genres,
+                    &r.parent_genres,
+                    &r.secondary_genres,
+                    &r.parent_secondary_genres,
+                ]
+                .into_iter()
+                .flatten()
+                .cloned(),
+            ),
+            TagEntity::Descriptor => rval.extend(r.descriptors.iter().cloned()),
+            TagEntity::Label => {
+                let mut unvisited: Vec<String> = r.labels.iter().filter(|la| !rval.contains(*la)).cloned().collect();
+                while let Some(cur) = unvisited.pop() {
+                    if rval.contains(&cur) {
+                        continue;
+                    }
+                    if let Some(parents) = c.label_aliases_parents_map.get(&cur) {
+                        unvisited.extend(parents.iter().cloned());
+                    }
+                    rval.insert(cur);
+                }
+            }
+        }
+    }
+    rval
+}
+
+/// Run rule engine actions on a release.
+pub fn run_actions_on_release(
+    c: &Config,
+    release_id: &str,
+    actions: &[Action],
+    options: &mut ExecuteOptions<'_>,
+) -> Result<()> {
+    let release = Arc::new(require_release(c, release_id)?);
+    let tracks = get_tracks_of_release(c, &release)?;
+    let audiotags = read_audiotags(&tracks)?;
+    Ok(execute_metadata_actions(c, actions, audiotags, options)?)
+}
+
+/// The timeout of the lock that a reflush holds on a release while it rewrites its files.
+const REFLUSH_LOCK_TIMEOUT: f64 = 900.0;
+
+/// Rewrite the tags of the tracks in the given releases in Music's canonical tag format, move the
+/// cover arts embedded in the tracks into external cover art files, and rename the release
+/// directories and track files in the source directory to match the source path templates.
+///
+/// The cache update never rewrites existing tags or moves files; this function is the only place
+/// where those filesystem edits happen in bulk.
+///
+/// This runs over the whole library, so it avoids opening files. We update the cache first, which
+/// only reads the files that changed, and then let the cache tell us which tracks have tags to
+/// rewrite or cover arts to extract and which releases have paths to rename. Everything else is
+/// skipped without touching the disk.
+///
+/// Leave `release_ids` as None to reflush all releases. Leave `rename` and `extract_covers` as None
+/// to follow the `rename_source_files` and `extract_embedded_cover_arts` configuration options.
+pub fn reflush_releases(
+    c: &Config,
+    release_ids: Option<&[String]>,
+    rename: Option<bool>,
+    extract_covers: Option<bool>,
+) -> Result<()> {
+    let rename = rename.unwrap_or(c.rename_source_files);
+    let extract_covers = extract_covers.unwrap_or(c.extract_embedded_cover_arts);
+    match release_ids {
+        None => {
+            update_cache_for_releases(c, None, false, false)?;
+            update_cache_evict_nonexistent_releases(c)?;
+        }
+        Some(release_ids) => {
+            let releases = list_releases(c, Some(release_ids), true)?;
+            let found: HashSet<&str> = releases.iter().map(|r| r.id.as_str()).collect();
+            let mut missing: Vec<&str> = uniq(release_ids.iter().map(String::as_str))
+                .into_iter()
+                .filter(|id| !found.contains(id))
+                .collect();
+            if !missing.is_empty() {
+                missing.sort_unstable();
+                return Err(ReleasesError::ReleaseDoesNotExist(format!(
+                    "Release {} does not exist",
+                    missing.join(", ")
+                )));
+            }
+            let dirs: Vec<PathBuf> = releases.into_iter().map(|r| r.source_path).collect();
+            // An empty list of directories would update every release.
+            if !dirs.is_empty() {
+                update_cache_for_releases(c, Some(&dirs), false, false)?;
+            }
+        }
+    }
+    let list = |release_ids: Option<&[String]>| -> Result<Vec<Arc<Release>>> {
+        Ok(list_releases(c, release_ids, true)?.into_iter().map(Arc::new).collect())
+    };
+    let mut releases = list(release_ids)?;
+
+    let (needing_tag_flush, with_embedded_art) = list_reflushable_track_ids(c)?;
+    let mut reflushed_dirs: Vec<PathBuf> = vec![];
+    for (release, tracks) in get_tracks_of_releases(c, &releases)? {
+        let extract = extract_covers && tracks.iter().any(|t| with_embedded_art.contains(&t.id));
+        if !extract && !tracks.iter().any(|t| needing_tag_flush.contains(&t.id)) {
+            continue;
+        }
+        let logtext = release_logtext(&release);
+        {
+            let _lock = lock(c, &release_lock_name(&release.id), REFLUSH_LOCK_TIMEOUT)?;
+            // Fetch the tracks again now that we hold the lock. The flush itself reads the file and
+            // leaves it alone if it no longer needs a flush.
+            let tracks = get_tracks_of_release(c, &release)?;
+            for track in &tracks {
+                if needing_tag_flush.contains(&track.id) {
+                    AudioTags::from_file(&track.source_path)?.flush(c.write_parent_genres, true)?;
+                }
+            }
+            if extract {
+                let with_art: Vec<Track> = tracks
+                    .into_iter()
+                    .filter(|t| with_embedded_art.contains(&t.id))
+                    .collect();
+                extract_release_cover_art(c, &release, &with_art, &logtext)?;
+            }
+        }
+        reflushed_dirs.push(release.source_path.clone());
+        info!("Reflushed release {logtext}");
+    }
+    info!(
+        "Reflushed {} of {} releases: the others had nothing to reflush",
+        reflushed_dirs.len(),
+        releases.len()
+    );
+    if !reflushed_dirs.is_empty() {
+        update_cache_for_releases(c, Some(&reflushed_dirs), false, false)?;
+        // Fetch the releases again: rewriting the tags may have normalized the values that the path
+        // templates are evaluated with.
+        let ids: Vec<String> = releases.iter().map(|r| r.id.clone()).collect();
+        releases = list(Some(&ids))?;
+    }
+    if !rename {
+        return Ok(());
+    }
+
+    let mut renamed_dirs: Vec<PathBuf> = vec![];
+    for (release, mut tracks) in get_tracks_of_releases(c, &releases)? {
+        // Check from the cached paths alone, without touching the disk, if there is nothing to rename.
+        let mut release = (*release).clone();
+        strip_artist_aliases(&mut release, &mut tracks);
+        let mut unchanged = wanted_release_dirname(c, &release)? == file_name(&release.source_path);
+        for t in &tracks {
+            unchanged =
+                unchanged && wanted_track_filename(c, t)? == relative_path(&t.source_path, &release.source_path);
+        }
+        if unchanged {
+            continue;
+        }
+        let _lock = lock(c, &release_lock_name(&release.id), REFLUSH_LOCK_TIMEOUT)?;
+        let mut tracks = get_tracks_of_release(c, &Arc::new(release.clone()))?;
+        strip_artist_aliases(&mut release, &mut tracks);
+        if rename_release_source_files(c, &mut release, &mut tracks)? {
+            renamed_dirs.push(release.source_path.clone());
+        }
+    }
+    if !renamed_dirs.is_empty() {
+        update_cache_for_releases(c, Some(&renamed_dirs), false, false)?;
+    }
+    Ok(())
+}
+
+/// The path of a file as text, without the directory that it is in.
+fn relative_path(path: &Path, dir: &Path) -> String {
+    path.strip_prefix(dir).unwrap_or(path).to_string_lossy().into_owned()
+}
+
+/// Remove the artist aliases in place: the source path templates are evaluated without them.
+fn strip_artist_aliases(release: &mut Release, tracks: &mut [Track]) {
+    fn strip(mapping: &mut ArtistMapping) {
+        for artists in [
+            &mut mapping.main,
+            &mut mapping.guest,
+            &mut mapping.remixer,
+            &mut mapping.producer,
+            &mut mapping.composer,
+            &mut mapping.conductor,
+            &mut mapping.djmixer,
+        ] {
+            artists.retain(|a| !a.alias);
+        }
+    }
+    strip(&mut release.releaseartists);
+    for t in tracks {
+        strip(&mut t.trackartists);
+        strip(&mut Arc::make_mut(&mut t.release).releaseartists);
+    }
+}
+
+fn wanted_release_dirname(c: &Config, release: &Release) -> Result<String> {
+    let wanted_dirname = evaluate_release_template(&c.path_templates.source.release, release, None, None)
+        .map_err(|e| ReleasesError::Music(e.to_string()))?;
+    Ok(sanitize_dirname(c, &wanted_dirname, true, true))
+}
+
+fn wanted_track_filename(c: &Config, track: &Track) -> Result<String> {
+    let wanted_filename = evaluate_track_template(&c.path_templates.source.track, track, None, None)
+        .map_err(|e| ReleasesError::Music(e.to_string()))?;
+    Ok(sanitize_filename(c, &wanted_filename, true, true))
+}
+
+/// Whether two paths are the same file.
+fn is_same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+/// The first characters of a name, which leave room for a collision number in a filename.
+fn truncate_chars(x: &str, max_len: usize) -> String {
+    x.chars().take(max_len).collect()
+}
+
+/// Rename the release directory and its track files to match the source path templates. Mutates
+/// the passed in release and tracks to contain the new paths. Returns whether anything was renamed.
+fn rename_release_source_files(c: &Config, release: &mut Release, tracks: &mut [Track]) -> Result<bool> {
+    let mut renamed = false;
+    let mut wanted_dirname = wanted_release_dirname(c, release)?;
+    // Iterate until we've either:
+    // 1. Realized that the name of the source path matches the desired dirname (which we
+    //    may not realize immediately if there are name conflicts).
+    // 2. Or renamed the source directory to match our desired name.
+    let original_wanted_dirname = wanted_dirname.clone();
+    let mut collision_no = 2;
+    while wanted_dirname != file_name(&release.source_path) {
+        let new_source_path = release.source_path.with_file_name(&wanted_dirname);
+        // If there is a collision, bump the collision counter and retry.
+        if new_source_path.exists() {
+            // Except if we collided with ourselves: MacOS filesystems treat names that differ only
+            // in Unicode normalization or case as the same name.
+            if is_same_file(&new_source_path, &release.source_path)? {
+                break;
+            }
+            let new_max_len = c.max_filename_bytes.saturating_sub(3 + collision_no.to_string().len());
+            wanted_dirname = format!(
+                "{} [{collision_no}]",
+                truncate_chars(&original_wanted_dirname, new_max_len)
+            );
+            collision_no += 1;
+            continue;
+        }
+        // If no collision, rename the directory.
+        let old_source_path = release.source_path.clone();
+        fs::rename(&old_source_path, &new_source_path)?;
+        renamed = true;
+        info!(
+            "Renamed source release directory {} to {}",
+            file_name(&old_source_path),
+            file_name(&new_source_path)
+        );
+        release.source_path = new_source_path;
+        for track in tracks.iter_mut() {
+            if let Ok(tracklocalpath) = track.source_path.strip_prefix(&old_source_path) {
+                track.source_path = release.source_path.join(tracklocalpath);
+            }
+        }
+    }
+    let release_dirname = file_name(&release.source_path);
+    for track in tracks.iter_mut() {
+        let mut wanted_filename = wanted_track_filename(c, track)?;
+        // And repeat a similar process to the release rename handling. Except: we can have
+        // arbitrarily nested files here, so we need to compare more than the name.
+        let (original_wanted_stem, original_wanted_suffix) = {
+            let (stem, suffix) = splitext(&wanted_filename);
+            (stem.to_string(), suffix.to_string())
+        };
+        let mut collision_no = 2;
+        loop {
+            let relpath = relative_path(&track.source_path, &release.source_path);
+            if relpath.is_empty() || wanted_filename == relpath {
+                break;
+            }
+            let new_source_path = release.source_path.join(&wanted_filename);
+            if new_source_path.exists() {
+                if is_same_file(&new_source_path, &track.source_path)? {
+                    break;
+                }
+                let new_max_len = c
+                    .max_filename_bytes
+                    .saturating_sub(3 + collision_no.to_string().len() + original_wanted_suffix.chars().count());
+                wanted_filename = format!(
+                    "{} [{collision_no}]{original_wanted_suffix}",
+                    truncate_chars(&original_wanted_stem, new_max_len)
+                );
+                collision_no += 1;
+                continue;
+            }
+            fs::rename(&track.source_path, &new_source_path)?;
+            renamed = true;
+            track.source_path = new_source_path;
+            info!("Renamed source file {release_dirname}/{relpath} to {release_dirname}/{wanted_filename}");
+            // And clean out any empty directories post-rename.
+            let mut parent = Path::new(&relpath).parent();
+            while let Some(relparent) = parent.filter(|p| !p.as_os_str().is_empty()) {
+                let dir = release.source_path.join(relparent);
+                if !dir.is_dir() || fs::read_dir(&dir)?.next().is_some() {
+                    break;
+                }
+                fs::remove_dir(&dir)?;
+                parent = relparent.parent();
+            }
+        }
+    }
+    Ok(renamed)
+}
+
+/// The release type of the release that `create_single_release` creates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleReleaseType {
+    Single,
+    LooseTrack,
+}
+
+impl SingleReleaseType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::LooseTrack => "loosetrack",
+        }
+    }
+}
+
+/// Takes a track and copies it into a brand new "single" release with only that track.
+pub fn create_single_release(
+    c: &Config,
+    track_path: &Path,
+    releasetype: SingleReleaseType,
+    update_references: bool,
+) -> Result<()> {
+    if !track_path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Failed to extract single: file {} not found", track_path.display()),
+        )
+        .into());
+    }
+
+    // Step 1. Compute the new directory name for the single.
+    let af = AudioTags::from_file(track_path)?;
+    let old_track_id = af.id.clone();
+    let title = strip(
+        af.tracktitle
+            .as_deref()
+            .filter(|x| !x.is_empty())
+            .unwrap_or("Unknown Title"),
+    )
+    .to_string();
+
+    let mut dirname = format!("{} - ", artistsfmt(&af.trackartists, &[]));
+    if let Some(releasedate) = af.releasedate {
+        dirname += &format!("{}. ", releasedate.year);
+    }
+    dirname += &title;
+    // Handle directory name collisions.
+    let mut collision_no = 2;
+    let original_dirname = dirname.clone();
+    while c.music_source_dir.join(&dirname).exists() {
+        dirname = format!("{original_dirname} [{collision_no}]");
+        collision_no += 1;
+    }
+    // Step 2. Make the new directory and copy the track. If cover art is in track's current
+    // directory, copy that over too.
+    let source_path = c.music_source_dir.join(&dirname);
+    fs::create_dir(&source_path)?;
+    let track_filename = file_name(track_path);
+    let (_, suffix) = splitext(&track_filename);
+    let new_track_path = source_path.join(format!("01. {title}{suffix}"));
+    copyfile(track_path, &new_track_path)?;
+    let valid_cover_arts = c.valid_cover_arts();
+    if let Some(parent) = track_path.parent() {
+        for entry in fs::read_dir(parent)? {
+            let f = entry?.path();
+            if valid_cover_arts.contains(&file_name(&f).to_lowercase()) {
+                copyfile(&f, &source_path.join(file_name(&f)))?;
+                break;
+            }
+        }
+    }
+    // Step 3. Update the tags of the new track. Clear the Music IDs too: this is a brand new track.
+    let mut af = AudioTags::from_file(&new_track_path)?;
+    af.releasetitle = Some(title);
+    af.releasetype = releasetype.as_str().to_string();
+    af.releaseartists = af.trackartists.clone();
+    af.tracknumber = Some("1".to_string());
+    af.discnumber = Some("1".to_string());
+    af.release_id = None;
+    af.id = None;
+    af.flush(c.write_parent_genres, true)?;
+    info!("Created phony single release {dirname}");
+    // Step 4: Update the cache!
+    update_cache_for_releases(c, Some(std::slice::from_ref(&source_path)), false, false)?;
+    // Step 5: Default extracted singles to not new: if it is new, why are you meddling with it?
+    let release_id = find_release_datafile(&source_path)?
+        .and_then(|datafile| {
+            STORED_DATA_FILE_REGEX
+                .captures(&file_name(&datafile))
+                .map(|m| m[1].to_string())
+        })
+        .ok_or_else(|| {
+            ReleasesError::Music(format!(
+                "Impossible: Failed to parse release ID from newly created single directory {}",
+                source_path.display()
+            ))
+        })?;
+    toggle_release_new(c, &release_id)?;
+    // Step 6: If update_references is set, update all playlist references from the old track to
+    // the new track. Read the new track ID after cache update, since the cache assigns IDs.
+    if update_references
+        && let Some(old_track_id) = old_track_id
+        && let Some(new_track_id) = AudioTags::from_file(&new_track_path)?.id
+    {
+        update_playlist_references(c, &old_track_id, &new_track_id)?;
+    }
+    Ok(())
+}
+
+/// Scan all playlists and replace references to old_track_id with new_track_id.
+fn update_playlist_references(c: &Config, old_track_id: &str, new_track_id: &str) -> Result<()> {
+    let playlists_dir = c.music_source_dir.join("!playlists");
+    if !playlists_dir.exists() {
+        return Ok(());
+    }
+    let mut updated_playlists: Vec<String> = vec![];
+    for entry in fs::read_dir(&playlists_dir)? {
+        let playlist_file = entry?.path();
+        if playlist_file.extension().is_none_or(|ext| ext != "toml") {
+            continue;
+        }
+        let playlist_name = playlist_file
+            .file_stem()
+            .map(|x| x.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let _lock = lock(c, &playlist_lock_name(&playlist_name), DEFAULT_LOCK_TIMEOUT)?;
+        let mut data: Table = fs::read_to_string(&playlist_file)?
+            .parse()
+            .map_err(|e| CacheError::Decode(format!("Failed to read playlist {}: {e}", playlist_file.display())))?;
+        let mut modified = false;
+        if let Some(Value::Array(tracks)) = data.get_mut("tracks") {
+            for entry in tracks {
+                if let Value::Table(entry) = entry
+                    && entry.get("uuid").and_then(Value::as_str) == Some(old_track_id)
+                {
+                    entry.insert("uuid".to_string(), Value::String(new_track_id.to_string()));
+                    modified = true;
+                }
+            }
+        }
+        if modified {
+            fs::write(&playlist_file, toml_dumps(&data))?;
+            info!("Updated playlist {playlist_name}: replaced track reference {old_track_id} -> {new_track_id}");
+            updated_playlists.push(playlist_name);
+        }
+    }
+    if !updated_playlists.is_empty() {
+        update_cache_for_playlists(c, Some(&updated_playlists), true)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::*;
+    use crate::testing::TestLibrary;
+
+    /// The modification time of every file of the source directory.
+    fn mtimes(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    found.push((entry.path(), entry.metadata().unwrap().modified().unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn test_release_datafile_edits() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let id = library.release_id("Test Release 1");
+        let release = || get_release(c, &id).unwrap().unwrap();
+
+        assert!(release().new);
+        toggle_release_new(c, &id).unwrap();
+        assert!(!release().new);
+        toggle_release_favorite(c, &id).unwrap();
+        assert!(release().favorite);
+
+        set_release_rating(c, &id, Some(80)).unwrap();
+        assert_eq!(release().rating, Some(80));
+        for rating in [0, 101, -1] {
+            assert!(matches!(
+                set_release_rating(c, &id, Some(rating)),
+                Err(ReleasesError::InvalidRatingValue(_))
+            ));
+        }
+        set_release_rating(c, &id, None).unwrap();
+        assert_eq!(release().rating, None);
+
+        assert!(matches!(
+            toggle_release_new(c, "nope"),
+            Err(ReleasesError::ReleaseDoesNotExist(_))
+        ));
+    }
+
+    #[test]
+    fn test_upsert_release_metadata() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let id = library.release_id("Test Release 1");
+
+        let original = serialize_release_metadata(c, &id, None).unwrap();
+        let edited = original
+            .replace("title = \"I Love Blackpink\"", "title = \"Edited\"")
+            .replace("title = \"Track 1\"", "title = \"Edited Track\"")
+            .replace("releasedate = \"1990-02-05\"", "releasedate = 2001");
+        assert_ne!(edited, original);
+        upsert_release_metadata(c, &id, &edited, None, Some(&original)).unwrap();
+        let tags = library.tags("Test Release 1");
+        assert_eq!(tags[0].releasetitle.as_deref(), Some("Edited"));
+        assert_eq!(tags[1].releasetitle.as_deref(), Some("Edited"));
+        assert_eq!(tags[0].tracktitle.as_deref(), Some("Edited Track"));
+        assert_eq!(tags[1].tracktitle.as_deref(), Some("Track 2"));
+        assert_eq!(tags[0].releasedate.map(|d| d.to_string()).as_deref(), Some("2001"));
+        assert_eq!(get_release(c, &id).unwrap().unwrap().releasetitle, "Edited");
+
+        // An edit of a release that changed since it was serialized is rejected, as is an edit that
+        // is not valid TOML.
+        for (toml, original) in [(edited.as_str(), Some(original.as_str())), ("title = ", None)] {
+            assert!(matches!(
+                upsert_release_metadata(c, &id, toml, None, original),
+                Err(ReleasesError::ReleaseEditFailed(_))
+            ));
+        }
+        assert_eq!(
+            serialize_release_metadata(c, &id, None).unwrap(),
+            edited.replace("2001", "\"2001\"")
+        );
+    }
+
+    #[test]
+    fn test_reflush_releases() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let source = library.source_dir();
+
+        // A library whose tags are canonical is left alone: no file is rewritten.
+        reflush_releases(c, None, Some(false), Some(false)).unwrap();
+        let before = mtimes(&source);
+        reflush_releases(c, None, Some(false), Some(false)).unwrap();
+        assert_eq!(mtimes(&source), before);
+
+        // Renaming moves the release directories and the track files to their templated names,
+        // keeps the files that are not tracks, and a second run has nothing left to do.
+        let id = library.release_id("Test Release 1");
+        reflush_releases(c, None, Some(true), Some(false)).unwrap();
+        assert!(!source.join("Test Release 1").exists());
+        let release = get_release(c, &id).unwrap().unwrap();
+        assert_ne!(file_name(&release.source_path), "Test Release 1");
+        assert!(release.source_path.join("ignorethis.file").is_file());
+        assert!(!release.source_path.join("01.m4a").exists());
+        for track in crate::cache::list_tracks(c, None).unwrap() {
+            assert!(track.source_path.is_file());
+        }
+        let before = mtimes(&source);
+        reflush_releases(c, None, Some(true), Some(false)).unwrap();
+        assert_eq!(mtimes(&source), before);
+    }
+}
