@@ -5691,4 +5691,104 @@ tracks = [
         assert_eq!(list_releases(c, None, true).unwrap(), expected);
         assert_eq!(list_releases(c, Some(&["r1".to_owned()]), true).unwrap(), expected[..1]);
     }
+
+    /// The tracks of the seeded cache.
+    fn seeded_tracks(library: &TestLibrary) -> Vec<Track> {
+        let releases: Vec<Arc<Release>> = seeded_releases(library).into_iter().map(Arc::new).collect();
+        let track = |id: &str, release: usize, filename: &str, title: &str, tracktotal: i64, duration: i64| Track {
+            id: id.to_owned(),
+            source_path: releases[release].source_path.join(filename),
+            source_mtime: "999".to_owned(),
+            tracktitle: title.to_owned(),
+            tracknumber: filename[..2].to_owned(),
+            tracktotal,
+            discnumber: "01".to_owned(),
+            duration_seconds: duration,
+            trackartists: releases[release].releaseartists.clone(),
+            metahash: id[1..].to_owned(),
+            release: Arc::clone(&releases[release]),
+        };
+        vec![
+            track("t1", 0, "01.m4a", "Track 1", 2, 120),
+            track("t2", 0, "02.m4a", "Track 2", 2, 240),
+            track("t3", 1, "01.m4a", "Track 1", 1, 120),
+            track("t4", 2, "01.m4a", "Track 1", 1, 120),
+            track("t5", 3, "01.m4a", "Track 1", 1, 120),
+        ]
+    }
+
+    #[test]
+    fn test_list_tracks() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        let expected = seeded_tracks(&library);
+        // The artists of the seeded tracks are the artists of their releases.
+        assert_eq!(
+            expected[2].trackartists,
+            ArtistMapping {
+                main: artists(&["Violin Woman"]),
+                guest: artists(&["Conductor Woman"]),
+                ..ArtistMapping::default()
+            }
+        );
+        assert_eq!(list_tracks(c, None).unwrap(), expected);
+        assert_eq!(list_tracks(c, Some(&strings(&["t1", "t2"]))).unwrap(), expected[..2]);
+        assert_eq!(get_track(c, "t1").unwrap().as_ref(), Some(&expected[0]));
+        assert_eq!(get_track(c, "lalala").unwrap(), None);
+    }
+
+    #[test]
+    fn test_get_release_and_associated_tracks() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        let release = Arc::new(get_release(c, "r1").unwrap().unwrap());
+        assert_eq!(*release, seeded_releases(&library)[0]);
+        assert_eq!(get_release(c, "lalala").unwrap(), None);
+        let expected_tracks = seeded_tracks(&library)[..2].to_vec();
+        assert_eq!(get_tracks_of_release(c, &release).unwrap(), expected_tracks);
+        assert_eq!(
+            get_tracks_of_releases(c, std::slice::from_ref(&release)).unwrap(),
+            [(Arc::clone(&release), expected_tracks)]
+        );
+        assert_eq!(
+            get_release_logtext(c, "r1").unwrap().as_deref(),
+            Some("Techno Man & Bass Man - 2023. Release 1")
+        );
+    }
+
+    /// The artists of a release and of its tracks are followed by the artists that they are an
+    /// alias of, transitively.
+    #[test]
+    fn test_get_release_applies_artist_aliases() {
+        let mut library = TestLibrary::seeded();
+        let aliases = |pairs: &[(&str, &str)]| -> IndexMap<String, Vec<String>> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), vec![(*value).to_owned()]))
+                .collect()
+        };
+        library.config.artist_aliases_map = aliases(&[("Hype Boy", "Bass Man"), ("Bubble Gum", "Hype Boy")]);
+        library.config.artist_aliases_parents_map = aliases(&[("Bass Man", "Hype Boy"), ("Hype Boy", "Bubble Gum")]);
+        let c = &library.config;
+        let alias = |name: &str| Artist {
+            name: name.to_owned(),
+            alias: true,
+        };
+        let expected = ArtistMapping {
+            main: vec![
+                Artist::new("Techno Man"),
+                Artist::new("Bass Man"),
+                alias("Hype Boy"),
+                alias("Bubble Gum"),
+            ],
+            ..ArtistMapping::default()
+        };
+        let release = Arc::new(get_release(c, "r1").unwrap().unwrap());
+        assert_eq!(release.releaseartists, expected);
+        let tracks = get_tracks_of_release(c, &release).unwrap();
+        assert_eq!(tracks.len(), 2);
+        for track in tracks {
+            assert_eq!(track.trackartists, expected);
+        }
+    }
 }
