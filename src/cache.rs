@@ -4963,4 +4963,266 @@ mod tests {
             assert_eq!(track_paths(c), [dir_a.join("01.m4a"), dir_a.join("02.m4a")]);
         }
     }
+
+    fn reset_cache(c: &Config) {
+        fs::remove_file(c.cache_database_path()).unwrap();
+        maybe_invalidate_cache_database(c).unwrap();
+    }
+
+    fn track_id_of(path: &Path) -> String {
+        AudioTags::from_file(path).unwrap().id.unwrap()
+    }
+
+    const OLD_DATAFILE: &str = "new = false\nadded_at = \"2020-01-01T00:00:00+00:00\"\n";
+
+    /// Duplicate IDs resolve deterministically when the directories are scanned in different
+    /// batches of a parallel update.
+    #[test]
+    fn test_update_cache_releases_duplicate_ids_across_batches() {
+        for winner_first in [true, false] {
+            let library = TestLibrary::empty();
+            let c = &library.config;
+            let [winner, loser, track_winner, track_loser] =
+                ["a", "b", "c", "d"].map(|name| library.source_dir().join(name));
+            crate::testing::copy_dir(&testdata("Test Release 1"), &winner);
+            update_release(c, &winner);
+            let release_id = release_rows(c)[0].0.clone();
+            crate::testing::copy_dir(&winner, &loser);
+            // Two other releases, in different batches, share a track ID.
+            crate::testing::copy_dir(&testdata("Test Release 2"), &track_winner);
+            crate::testing::copy_dir(&testdata("Test Release 3"), &track_loser);
+            update_release(c, &track_winner);
+            fs::copy(track_winner.join("01.m4a"), track_loser.join("01.m4a")).unwrap();
+            let track_id = track_id_of(&track_winner.join("01.m4a"));
+            let fillers: Vec<PathBuf> = (0..98)
+                .map(|i| {
+                    let filler = library.source_dir().join(format!("filler {i}"));
+                    crate::testing::copy_dir(&testdata("Test Release 1"), &filler);
+                    filler
+                })
+                .collect();
+
+            // 102 directories, with the winners and the losers 52 directories apart.
+            let (mut first, mut second) = (
+                vec![winner.clone(), track_winner.clone()],
+                vec![loser.clone(), track_loser.clone()],
+            );
+            if !winner_first {
+                std::mem::swap(&mut first, &mut second);
+            }
+            let mut release_dirs = first;
+            release_dirs.extend_from_slice(&fillers[..50]);
+            release_dirs.extend(second);
+            release_dirs.extend_from_slice(&fillers[50..]);
+            reset_cache(c);
+            update_cache_for_releases(c, Some(&release_dirs), false, true).unwrap();
+
+            let releases = release_rows(c);
+            assert!(releases.contains(&(release_id, winner.clone())));
+            assert_eq!(releases.len(), 101);
+            let tracks = track_rows(c);
+            assert!(tracks.contains(&(track_id, track_winner.join("01.m4a"))));
+            assert!(!tracks.iter().any(|(_, path)| path.starts_with(&loser)));
+            assert!(!tracks.iter().any(|(_, path)| *path == track_loser.join("01.m4a")));
+            assert_eq!(tracks.len(), 2 + 2 + 1 + 98 * 2);
+        }
+    }
+
+    /// The alphanumerically first file wins when two files of a release share a track ID.
+    #[test]
+    fn test_update_cache_releases_duplicate_track_id_same_release() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_release(c, &release_dir);
+        let track_id = track_id_of(&release_dir.join("02.m4a"));
+
+        // A copy that sorts after the original is ignored.
+        fs::copy(release_dir.join("02.m4a"), release_dir.join("03.m4a")).unwrap();
+        update_release(c, &release_dir);
+        assert!(track_rows(c).contains(&(track_id.clone(), release_dir.join("02.m4a"))));
+        assert_eq!(track_paths(c), [release_dir.join("01.m4a"), release_dir.join("02.m4a")]);
+        assert_eq!(get_track(c, &track_id).unwrap().unwrap().tracktotal, 2);
+
+        // A copy that sorts before the original takes over the ID.
+        fs::copy(release_dir.join("02.m4a"), release_dir.join("00.m4a")).unwrap();
+        update_release(c, &release_dir);
+        let expected = [release_dir.join("00.m4a"), release_dir.join("01.m4a")];
+        assert!(track_rows(c).contains(&(track_id.clone(), release_dir.join("00.m4a"))));
+        assert_eq!(track_paths(c), expected);
+
+        // And the result is the same when rebuilding from scratch.
+        for force in [true, false] {
+            if !force {
+                reset_cache(c);
+            }
+            update_cache_for_releases(c, Some(std::slice::from_ref(&release_dir)), force, false).unwrap();
+            assert!(track_rows(c).contains(&(track_id.clone(), release_dir.join("00.m4a"))));
+            assert_eq!(track_paths(c), expected, "force={force}");
+        }
+        // Nothing is deleted.
+        let audio: Vec<String> = entry_names(&release_dir)
+            .into_iter()
+            .filter(|name| name.ends_with(".m4a"))
+            .collect();
+        assert_eq!(audio, ["00.m4a", "01.m4a", "02.m4a", "03.m4a"]);
+    }
+
+    /// The alphanumerically first file wins when files of two releases share a track ID.
+    #[test]
+    fn test_update_cache_releases_duplicate_track_id_across_releases() {
+        for winner_first in [true, false] {
+            let library = TestLibrary::empty();
+            let c = &library.config;
+            let winner_dir = library.source_dir().join("a");
+            let loser_dir = library.source_dir().join("b");
+            let (first, second) = if winner_first {
+                (&winner_dir, &loser_dir)
+            } else {
+                (&loser_dir, &winner_dir)
+            };
+            crate::testing::copy_dir(&testdata("Test Release 1"), first);
+            crate::testing::copy_dir(&testdata("Test Release 3"), second);
+            update_cache_for_releases(c, Some(&[first.clone(), second.clone()]), false, false).unwrap();
+            let track_id = track_id_of(&first.join("01.m4a"));
+            // 09.m4a is a new file in the second release with the track ID of a track in the first
+            // release.
+            fs::copy(first.join("01.m4a"), second.join("09.m4a")).unwrap();
+            let winner = winner_dir.join(if winner_first { "01.m4a" } else { "09.m4a" });
+            let loser = loser_dir.join(if winner_first { "09.m4a" } else { "01.m4a" });
+
+            let check = |loser_rescanned: bool, context: &str| {
+                let tracks = track_rows(c);
+                assert!(tracks.contains(&(track_id.clone(), winner.clone())), "{context}");
+                assert!(!tracks.iter().any(|(_, path)| *path == loser), "{context}");
+                assert_eq!(tracks.len(), 4, "{context}");
+                // The ignored track does not count towards the track total of its release. The
+                // track total is only recomputed once the release that lost the track is rescanned.
+                if !loser_rescanned {
+                    return;
+                }
+                let (winner_total, loser_total) = if winner_first { (2, 2) } else { (3, 1) };
+                for track in list_tracks(c, None).unwrap() {
+                    let expected = if track.release.source_path == winner_dir {
+                        winner_total
+                    } else {
+                        loser_total
+                    };
+                    assert_eq!(track.tracktotal, expected, "{context}: {:?}", track.source_path);
+                }
+            };
+            let updates: [Option<Vec<PathBuf>>; 5] = [
+                Some(vec![second.clone()]),
+                Some(vec![first.clone()]),
+                None,
+                Some(vec![loser_dir.clone(), winner_dir.clone()]),
+                Some(vec![winner_dir.clone(), loser_dir.clone()]),
+            ];
+            for release_dirs in updates {
+                update_cache_for_releases(c, release_dirs.as_deref(), false, false).unwrap();
+                let only_winner = release_dirs.as_deref() == Some(std::slice::from_ref(&winner_dir));
+                check(!only_winner, &format!("{release_dirs:?}"));
+            }
+            for release_dirs in [
+                [loser_dir.clone(), winner_dir.clone()],
+                [winner_dir.clone(), loser_dir.clone()],
+            ] {
+                reset_cache(c);
+                update_cache_for_releases(c, Some(&release_dirs), false, false).unwrap();
+                check(true, &format!("from scratch {release_dirs:?}"));
+            }
+            assert!(loser.is_file());
+        }
+    }
+
+    /// A directory or a file that no longer selects an ID does not keep the others off of it, and
+    /// one that is cached under another ID can win a duplicated ID.
+    #[test]
+    fn test_update_cache_releases_duplicate_id_holder_changes_id() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let [holder, other] = ["a", "b"].map(|name| library.source_dir().join(name));
+        crate::testing::copy_dir(&testdata("Test Release 2"), &holder);
+        crate::testing::copy_dir(&testdata("Test Release 3"), &other);
+        fs::write(other.join(".rose.ilovecarly.toml"), OLD_DATAFILE).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(release_rows(c), [("ilovecarly".to_owned(), holder.clone())]);
+        // The holder gains a datafile that sorts before its old one, so it moves to a new release
+        // ID. The old datafile is still on disk, but ignored, so the other directory takes the old
+        // ID.
+        fs::write(holder.join(".rose.0000.toml"), OLD_DATAFILE).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            release_rows(c),
+            [("0000".to_owned(), holder.clone()), ("ilovecarly".to_owned(), other)]
+        );
+        assert!(holder.join(".rose.ilovecarly.toml").is_file());
+
+        // A directory that is cached under another release ID wins a duplicated release ID.
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let [winner, loser] = ["a", "b"].map(|name| library.source_dir().join(name));
+        crate::testing::copy_dir(&testdata("Test Release 3"), &winner);
+        crate::testing::copy_dir(&testdata("Test Release 2"), &loser);
+        fs::write(winner.join(".rose.0000.toml"), OLD_DATAFILE).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            release_rows(c),
+            [("0000".to_owned(), winner.clone()), ("ilovecarly".to_owned(), loser)]
+        );
+        // The datafile of the first directory is replaced with one that has the ID of the second
+        // directory.
+        fs::rename(winner.join(".rose.0000.toml"), winner.join(".rose.ilovecarly.toml")).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(release_rows(c), [("ilovecarly".to_owned(), winner)]);
+
+        // A file that no longer has a track ID: 03.m4a keeps the track ID, while 01.m4a is given
+        // a new one.
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_release(c, &release_dir);
+        let track_id = track_id_of(&release_dir.join("01.m4a"));
+        fs::copy(release_dir.join("01.m4a"), release_dir.join("03.m4a")).unwrap();
+        let mut tags = AudioTags::from_file(&release_dir.join("01.m4a")).unwrap();
+        tags.id = Some("0000".to_owned());
+        tags.flush(false, true).unwrap();
+        update_release(c, &release_dir);
+        let tracks = track_rows(c);
+        assert!(tracks.contains(&("0000".to_owned(), release_dir.join("01.m4a"))));
+        assert!(tracks.contains(&(track_id, release_dir.join("03.m4a"))));
+        assert_eq!(tracks.len(), 3);
+    }
+
+    /// Releases that are no longer on disk, or that no longer have an audio file, leave the cache.
+    #[test]
+    fn test_update_cache_releases_without_audio_files() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        execute_batch(
+            c,
+            "
+            INSERT INTO releases (id, source_path, added_at, datafile_mtime, title, releasetype, disctotal, metahash)
+            VALUES ('aaaaaa', '0000-01-01T00:00:00+00:00', '999', 'nonexistent', 'aa', 'unknown', false, '0')
+            ",
+        );
+        update_cache_evict_nonexistent_releases(c).unwrap();
+        assert_eq!(count(c, "releases"), 0);
+
+        // A directory with no audio files is skipped.
+        let empty_dir = library.source_dir().join("lalala");
+        fs::create_dir(&empty_dir).unwrap();
+        fs::write(empty_dir.join("ignoreme.file"), "").unwrap();
+        update_release(c, &empty_dir);
+        assert_eq!(count(c, "releases"), 0);
+
+        // A cached directory which no longer has audio files is removed from the cache.
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_release(c, &release_dir);
+        assert_eq!(count(c, "releases"), 1);
+        fs::remove_dir_all(&release_dir).unwrap();
+        fs::create_dir(&release_dir).unwrap();
+        update_release(c, &release_dir);
+        assert_eq!(count(c, "releases"), 0);
+    }
 }
