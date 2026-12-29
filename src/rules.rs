@@ -1798,7 +1798,7 @@ mod tests {
     use super::*;
     use crate::rule_parser::SedPattern;
 
-    use crate::audiotags::AudioTags;
+    use crate::audiotags::{AudioTags, MusicDate, MusicDateOrRange, MusicDateRange};
     use crate::cache::{list_releases, list_tracks, update_cache};
     use crate::common::Artist;
     use crate::testing::TestLibrary;
@@ -2943,5 +2943,380 @@ mod tests {
             );
         }
         assert_eq!(read_big_tags(), big_tags);
+    }
+
+    #[test]
+    fn test_rules_execution_de_morgan_and_double_negation() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let (r1t1, r1t2) = ("Test Release 1/01.m4a", "Test Release 1/02.m4a");
+        let (r2t1, r2t2) = ("Test Release 2/01.m4a", "Test Release 2/02.m4a");
+        let (r3t1, r3t2) = ("Test Release 3/01.m4a", "Test Release 3/02.m4a");
+        let everything = vec![r1t1, r1t2, r2t1, r2t2, r3t1, r3t2];
+        let (a, b) = ("'tracktitle:^Track 1$'", "releaseartist:BLACKPINK");
+        let cases: Vec<(String, Vec<&str>)> = vec![
+            (format!("not ({a} and {b})"), vec![r1t2, r2t1, r2t2, r3t1, r3t2]),
+            (format!("not {a} or not {b}"), vec![r1t2, r2t1, r2t2, r3t1, r3t2]),
+            (format!("not ({a} or {b})"), vec![r2t2, r3t2]),
+            (format!("not {a} and not {b}"), vec![r2t2, r3t2]),
+            (format!("not (not {a} or not {b})"), vec![r1t1]),
+            (format!("not (not {a} and not {b})"), vec![r1t1, r1t2, r2t1, r3t1]),
+            (format!("not ({a} and not {b})"), vec![r1t1, r1t2, r2t2, r3t2]),
+            (format!("not not {a}"), vec![r1t1, r2t1, r3t1]),
+            (format!("not not not {a}"), vec![r1t2, r2t2, r3t2]),
+            (format!("not not ({a} and {b})"), vec![r1t1]),
+            (format!("not (not not {a} or {b})"), vec![r2t2, r3t2]),
+            // A contradiction matches nothing and a tautology matches everything.
+            (format!("{a} and not {a}"), vec![]),
+            (format!("{a} or not {a}"), everything.clone()),
+            (format!("not ({a} or not {a})"), vec![]),
+        ];
+        for (i, (matcher, expected)) in cases.iter().enumerate() {
+            let value = (101 + i).to_string();
+            assert_eq!(
+                &run_and_list_changed_tracks(&library, matcher, &value),
+                expected,
+                "{matcher}"
+            );
+            update_cache(c, false, false).unwrap();
+        }
+
+        // A matcher that is negated twice matches what the matcher does.
+        let matched = |matcher: &str| -> Vec<String> {
+            let matcher = crate::rule_parser::Matcher::parse(matcher, "matcher").unwrap();
+            let mut paths: Vec<String> = crate::tracks::find_tracks_matching_rule(c, &matcher, None)
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    t.source_path
+                        .strip_prefix(library.source_dir())
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(matched(b), [r1t1, r1t2]);
+        assert_eq!(matched(&format!("not {b}")), [r2t1, r2t2, r3t1, r3t2]);
+        assert_eq!(matched(&format!("not not {b}")), [r1t1, r1t2]);
+        assert_eq!(matched(&format!("not not not {b}")), [r2t1, r2t2, r3t1, r3t2]);
+        assert_eq!(matched(&format!("not ({b} and releasetitle:Carly)")), everything);
+        assert_eq!(matched(&format!("not ({b} or releasetitle:Carly)")), [r3t1, r3t2]);
+        assert_eq!(
+            matched(&format!("not (not {b} or not releasetitle:Blackpink)")),
+            [r1t1, r1t2]
+        );
+        assert_eq!(
+            matched(&format!("not (not {b} and not releasetitle:Carly)")),
+            [r1t1, r1t2, r2t1, r2t2]
+        );
+        assert_eq!(matched(&format!("not {b} and releasetitle:Carly")), [r2t1, r2t2]);
+        assert_eq!(
+            matched(&format!("not {b} or releasetitle:Carly")),
+            [r2t1, r2t2, r3t1, r3t2]
+        );
+    }
+
+    #[test]
+    fn test_run_stored_rules_boolean_expression() {
+        let library = TestLibrary::new();
+        let mut c = library.config.clone();
+        c.stored_metadata_rules = vec![
+            rule(
+                "(releaseartist:BLACKPINK or releaseartist:NewJeans)\nand not 'tracktitle:^Track 2$'\n",
+                &["tracktitle/replace:first"],
+            ),
+            // The rules run in order: this one matches the tracks that the first rule left alone.
+            Rule::parse(
+                "not tracktitle:^first$",
+                &["tracktitle/replace:second".to_owned()],
+                &["releasetitle:Carly and tracknumber:^1$".to_owned()],
+            )
+            .unwrap(),
+        ];
+        execute_stored_metadata_rules(&c, &mut ExecuteOptions::default()).unwrap();
+        let titles: Vec<String> = ["Test Release 1", "Test Release 2", "Test Release 3"]
+            .iter()
+            .flat_map(|release| library.tags(release))
+            .map(|tags| tags.tracktitle.unwrap())
+            .collect();
+        assert_eq!(titles, ["first", "second", "Track 1", "second", "first", "second"]);
+    }
+
+    fn date(year: i32, month: Option<u8>, day: Option<u8>) -> MusicDateOrRange {
+        MusicDateOrRange::Date(MusicDate::new(year, month, day))
+    }
+
+    fn years(start: i32, end: i32) -> MusicDateOrRange {
+        MusicDateOrRange::Range(MusicDateRange {
+            start: MusicDate::new(start, None, None),
+            end: MusicDate::new(end, None, None),
+        })
+    }
+
+    /// The directory names of the releases that the matcher matches.
+    fn matched_releases(library: &TestLibrary, matcher: &str) -> Vec<String> {
+        let matcher = crate::rule_parser::Matcher::parse(matcher, "matcher").unwrap();
+        let mut names: Vec<String> = crate::releases::find_releases_matching_rule(&library.config, &matcher, false)
+            .unwrap()
+            .iter()
+            .map(|r| r.source_path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Walk a date tag that accepts a range through the actions that both such tags share. The
+    /// range of years `first`-`last` is set, and its end is changed to `moved`. The release ends
+    /// with the date `first`-03-01.
+    fn check_date_range_rules(
+        library: &TestLibrary,
+        tag: &str,
+        read: fn(&AudioTags) -> Option<MusicDateOrRange>,
+        cached: fn(&crate::cache::Release) -> Option<MusicDateOrRange>,
+        (first, last, moved): (i32, i32, i32),
+    ) {
+        let dates =
+            |release: &str| -> Vec<Option<MusicDateOrRange>> { library.tags(release).iter().map(read).collect() };
+        let matched = |pattern: &str| matched_releases(library, &format!("{tag}:{pattern}"));
+        let span = years(first, last);
+
+        // A replace action writes a range to every track of the matched release, and to no other
+        // release.
+        execute(
+            library,
+            "releasetitle:Blackpink",
+            &[&format!("{tag}/replace:{first}-{last}")],
+        );
+        assert_eq!(dates("Test Release 1"), [Some(span.clone()), Some(span.clone())]);
+        assert_eq!(dates("Test Release 2"), [None, None]);
+        let release = list_releases(&library.config, None, false)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.source_path.ends_with("Test Release 1"))
+            .unwrap();
+        assert_eq!(cached(&release), Some(span));
+
+        // A matcher sees the range in its string format, so both years and the whole range match.
+        for pattern in [
+            format!("{first}"),
+            format!("{last}"),
+            format!("^{first}"),
+            format!("{last}$"),
+            format!("^{first}-{last}$"),
+        ] {
+            assert_eq!(matched(&pattern), ["Test Release 1"], "{pattern}");
+        }
+        for pattern in [format!("^{last}"), format!("^{first}$"), format!("{}", first + 2)] {
+            assert!(matched(&pattern).is_empty(), "{pattern}");
+        }
+
+        // A sed action edits the string format of the range.
+        execute(
+            library,
+            &format!("{tag}:^{first}-{last}$"),
+            &[&format!("{tag}/sed:{last}$:{moved}")],
+        );
+        let span = Some(years(first, moved));
+        assert_eq!(dates("Test Release 1"), [span.clone(), span]);
+
+        // Full dates are separated by a slash, which is the action delimiter and so is doubled.
+        execute(
+            library,
+            &format!("{tag}:^{first}-{moved}$"),
+            &[&format!("{tag}/replace:{first}-03-01//{moved}-12-22")],
+        );
+        let span = Some(MusicDateOrRange::Range(MusicDateRange {
+            start: MusicDate::new(first, Some(3), Some(1)),
+            end: MusicDate::new(moved, Some(12), Some(22)),
+        }));
+        assert_eq!(dates("Test Release 1"), [span.clone(), span]);
+        assert_eq!(matched(&format!("^{first}-03-01//{moved}-12-22$")), ["Test Release 1"]);
+
+        // A sed action can collapse the range into a single date.
+        execute(
+            library,
+            &format!("{tag}:^{first}-03-01"),
+            &[&format!("{tag}/sed://.*$:")],
+        );
+        let single = Some(date(first, Some(3), Some(1)));
+        assert_eq!(dates("Test Release 1"), [single.clone(), single]);
+    }
+
+    #[test]
+    fn test_rules_compositiondate_range() {
+        let library = TestLibrary::new();
+        check_date_range_rules(
+            &library,
+            "compositiondate",
+            |tags| tags.compositiondate.clone(),
+            |release| release.compositiondate.clone(),
+            (1804, 1808, 1810),
+        );
+        let span = Some(years(1804, 1808));
+
+        // The other dates do not accept a range.
+        execute(
+            &library,
+            "releasetitle:Blackpink",
+            &["originaldate/replace:1804-1808", "compositiondate/replace:1804-1808"],
+        );
+        let tags = library.tags("Test Release 1");
+        assert_eq!(tags[0].compositiondate, span);
+        assert_eq!(tags[1].compositiondate, span);
+        assert_eq!(tags[0].originaldate, None);
+        execute(
+            &library,
+            "releasetitle:Blackpink",
+            &[
+                "originaldate/replace:1804-03-01//1808",
+                "releasedate/replace:1804-03-01//1808",
+            ],
+        );
+        let tags = first_track(&library);
+        assert_eq!(tags.originaldate, None);
+        assert_eq!(tags.releasedate, None);
+
+        // A delete action clears the range.
+        execute(&library, "compositiondate:^1804-1808$", &["compositiondate/delete"]);
+        for tags in library.tags("Test Release 1") {
+            assert_eq!(tags.compositiondate, None);
+        }
+        assert!(matched_releases(&library, "compositiondate:1804").is_empty());
+    }
+
+    #[test]
+    fn test_rules_recordingdate() {
+        let library = TestLibrary::new();
+        check_date_range_rules(
+            &library,
+            "recordingdate",
+            |tags| tags.recordingdate.clone(),
+            |release| release.recordingdate.clone(),
+            (1955, 1959, 1961),
+        );
+        let span = Some(years(1955, 1959));
+
+        // The recording date and the composition date are matched and modified separately.
+        execute(
+            &library,
+            "releasetitle:Blackpink",
+            &["recordingdate/replace:1955-1959", "compositiondate/replace:1741"],
+        );
+        let tags = library.tags("Test Release 1");
+        assert_eq!(tags[0].recordingdate, span);
+        assert_eq!(tags[1].recordingdate, span);
+        assert_eq!(tags[0].compositiondate, Some(date(1741, None, None)));
+        assert!(matched_releases(&library, "recordingdate:1741").is_empty());
+        assert!(matched_releases(&library, "compositiondate:1955").is_empty());
+        assert_eq!(
+            matched_releases(&library, "compositiondate:1741 and recordingdate:^1955-1959$"),
+            ["Test Release 1"]
+        );
+
+        // A delete action clears the range.
+        execute(&library, "recordingdate:^1955-1959$", &["recordingdate/delete"]);
+        for tags in library.tags("Test Release 1") {
+            assert_eq!(tags.recordingdate, None);
+        }
+        assert!(matched_releases(&library, "recordingdate:1955").is_empty());
+        assert_eq!(first_track(&library).compositiondate, Some(date(1741, None, None)));
+    }
+
+    type CacheRow = Vec<(String, rusqlite::types::Value)>;
+
+    /// Read every row of the cache, apart from the metahashes: the metahash of a row that is
+    /// updated hashes the metahash that the row had, so it differs between a cache and its rebuild.
+    fn dump_cache(c: &Config) -> Vec<(String, Vec<CacheRow>)> {
+        let conn = crate::cache::connect(c).unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .filter(|name: &String| !name.starts_with("rules_engine_fts_") && !name.starts_with('_'))
+            .collect();
+        tables
+            .into_iter()
+            .map(|table| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+                let mut rows: Vec<CacheRow> = stmt
+                    .query_map([], |row| {
+                        let mut values = Vec::new();
+                        for (i, column) in columns.iter().enumerate() {
+                            if column != "metahash" {
+                                values.push((column.clone(), row.get(i)?));
+                            }
+                        }
+                        Ok(values)
+                    })
+                    .unwrap()
+                    .map(|row| row.unwrap())
+                    .collect();
+                rows.sort_by_key(|row| format!("{row:?}"));
+                (table, rows)
+            })
+            .collect()
+    }
+
+    /// The cache which a rule execution leaves behind, which takes the tags that the rule wrote
+    /// without reading the files, is the cache that a scan of the files builds.
+    #[test]
+    fn test_rules_write_through_cache_matches_scan() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        // Add a release with every supported filetype, and collect its tracks in a playlist.
+        crate::testing::copy_dir(
+            &crate::testing::testdata().join("Tagger"),
+            &library.source_dir().join("Tagger"),
+        );
+        update_cache(c, false, false).unwrap();
+        crate::playlists::create_playlist(c, "Rules").unwrap();
+        for track in list_tracks(c, None).unwrap() {
+            crate::playlists::add_track_to_playlist(c, "Rules", &track.id).unwrap();
+        }
+        let before = dump_cache(c);
+
+        // Track tags, release tags, and tags that change the totals and the datafile.
+        execute(&library, "tracktitle:Track", &["tracktitle/sed:Track:Song"]);
+        execute(
+            &library,
+            "releasetitle:o",
+            &["genre/add:New Genre", "releaseartist/replace:Them;Us"],
+        );
+        execute(
+            &library,
+            "tracknumber:^1$",
+            &["discnumber/replace:2", "trackartist/add:Guest"],
+        );
+        execute(&library, "tracktitle:Song", &["new/replace:false", "label/delete"]);
+        let written = dump_cache(c);
+        assert_ne!(written, before);
+        let tracks = &written.iter().find(|(table, _)| table == "tracks").unwrap().1;
+        let song = ("title".to_owned(), rusqlite::types::Value::Text("Song 1".to_owned()));
+        assert!(tracks.iter().any(|row| row.contains(&song)));
+
+        // A scan finds nothing to do: the mtimes that the cache took from the writes are those of
+        // the files.
+        update_cache(c, false, false).unwrap();
+        assert_eq!(dump_cache(c), written);
+        // And a scan that reads every file again builds the same cache.
+        update_cache(c, true, false).unwrap();
+        assert_eq!(dump_cache(c), written);
+
+        // Including the search index: the rules find the tracks by their new tags only.
+        let found = |matcher: &str| -> usize {
+            let matcher = crate::rule_parser::Matcher::parse(matcher, "matcher").unwrap();
+            crate::tracks::find_tracks_matching_rule(c, &matcher, None)
+                .unwrap()
+                .len()
+        };
+        assert!(found("tracktitle:Song") > 0);
+        assert_eq!(found("tracktitle:Track"), 0);
+        assert_eq!(found("\"genre:New Genre\""), tracks.len());
     }
 }
