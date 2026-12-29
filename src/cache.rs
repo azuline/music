@@ -5791,4 +5791,309 @@ tracks = [
             assert_eq!(track.trackartists, expected);
         }
     }
+
+    fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
+        values.sort();
+        values
+    }
+
+    /// Aliases where each name is an alias of the name after it.
+    fn alias_chain(config: &mut Config, entity: CaseVariantEntity, chain: &[&str]) {
+        let (aliases, parents) = match entity {
+            CaseVariantEntity::Artist => (&mut config.artist_aliases_map, &mut config.artist_aliases_parents_map),
+            CaseVariantEntity::Label => (&mut config.label_aliases_map, &mut config.label_aliases_parents_map),
+            CaseVariantEntity::Genre => unreachable!("genres have a hierarchy rather than aliases"),
+        };
+        aliases.clear();
+        parents.clear();
+        for pair in chain.windows(2) {
+            aliases.insert(pair[1].to_owned(), vec![pair[0].to_owned()]);
+            parents.insert(pair[0].to_owned(), vec![pair[1].to_owned()]);
+        }
+    }
+
+    #[test]
+    fn test_within_and_logtext() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        for (track_id, release_id, expected) in [
+            ("t1", "r1", true),
+            ("t3", "r1", false),
+            ("lalala", "r1", false),
+            ("t1", "lalala", false),
+        ] {
+            assert_eq!(
+                track_within_release(c, track_id, release_id).unwrap(),
+                expected,
+                "{track_id} {release_id}"
+            );
+        }
+        for (track_id, playlist, expected) in [
+            ("t1", "Lala Lisa", true),
+            ("t2", "Lala Lisa", false),
+            ("lalala", "Lala Lisa", false),
+            ("t1", "lalala", false),
+        ] {
+            assert_eq!(
+                track_within_playlist(c, track_id, playlist).unwrap(),
+                expected,
+                "{track_id} {playlist}"
+            );
+        }
+        for (release_id, collage, expected) in [
+            ("r1", "Rose Gold", true),
+            ("r1", "Ruby Red", false),
+            ("lalala", "Rose Gold", false),
+            ("r1", "lalala", false),
+        ] {
+            assert_eq!(
+                release_within_collage(c, release_id, collage).unwrap(),
+                expected,
+                "{release_id} {collage}"
+            );
+        }
+        assert_eq!(
+            get_track_logtext(c, "t1").unwrap().as_deref(),
+            Some("Techno Man & Bass Man - Track 1 [2023].m4a")
+        );
+    }
+
+    #[test]
+    fn test_list_tag_entities() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        assert_eq!(
+            sorted(list_artists(c).unwrap()),
+            ["Bass Man", "Conductor Woman", "Techno Man", "Violin Woman"]
+        );
+        // A parent genre of a release that is new and of one that is not is not only of new
+        // releases.
+        execute_batch(
+            c,
+            "INSERT INTO releases_genres (release_id, genre, position) VALUES ('r3', 'Classical Music', 1)",
+        );
+        let genres: Vec<(String, bool)> = list_genres(c)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.genre, entry.only_new_releases))
+            .collect();
+        let expected = [
+            ("Classical Music", false),
+            ("Dance", false),
+            ("Deep House", false),
+            ("Electronic", false),
+            ("Electronic Dance Music", false),
+            ("House", false),
+            ("Modern Classical", true),
+            ("Techno", false),
+            ("Western Classical Music", true),
+        ];
+        assert_eq!(sorted(genres), expected.map(|(genre, new)| (genre.to_owned(), new)));
+        let descriptors: Vec<(String, bool)> = list_descriptors(c)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.descriptor, entry.only_new_releases))
+            .collect();
+        assert_eq!(
+            sorted(descriptors),
+            [
+                ("Hot".to_owned(), false),
+                ("Warm".to_owned(), false),
+                ("Wet".to_owned(), true)
+            ]
+        );
+        let labels: Vec<(String, bool)> = list_labels(c)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.label, entry.only_new_releases))
+            .collect();
+        assert_eq!(
+            sorted(labels),
+            [("Native State".to_owned(), true), ("Silk Music".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn test_collages_and_playlists() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        assert_eq!(sorted(list_collages(c).unwrap()), ["Rose Gold", "Ruby Red"]);
+        for name in ["Rose Gold", "Ruby Red"] {
+            assert_eq!(
+                get_collage(c, name).unwrap(),
+                Some(Collage {
+                    name: name.to_owned(),
+                    source_mtime: "999".to_owned()
+                })
+            );
+        }
+        assert_eq!(get_collage(c, "lalala").unwrap(), None);
+        assert_eq!(
+            get_collage_releases(c, "Rose Gold").unwrap(),
+            seeded_releases(&library)[..2]
+        );
+        assert_eq!(get_collage_releases(c, "Ruby Red").unwrap(), []);
+
+        assert_eq!(sorted(list_playlists(c).unwrap()), ["Lala Lisa", "Turtle Rabbit"]);
+        assert_eq!(
+            get_playlist(c, "Lala Lisa").unwrap(),
+            Some(Playlist {
+                name: "Lala Lisa".to_owned(),
+                source_mtime: "999".to_owned(),
+                cover_path: Some(library.source_dir().join("!playlists/Lala Lisa.jpg")),
+            })
+        );
+        assert_eq!(get_playlist(c, "lalala").unwrap(), None);
+        let tracks = seeded_tracks(&library);
+        assert_eq!(
+            get_playlist_tracks(c, "Lala Lisa").unwrap(),
+            [tracks[0].clone(), tracks[2].clone()]
+        );
+    }
+
+    #[test]
+    fn test_tag_entity_exists() {
+        let mut library = TestLibrary::seeded();
+        let c = &library.config;
+        assert!(artist_exists(c, "Bass Man").unwrap());
+        assert!(!artist_exists(c, "lalala").unwrap());
+        assert!(!artist_exists(c, "Hype Boy").unwrap());
+        assert!(genre_exists(c, "Deep House").unwrap());
+        assert!(!genre_exists(c, "lalala").unwrap());
+        // A parent genre of a genre in the library exists, and a child genre of one does not.
+        assert!(genre_exists(c, "Electronic").unwrap());
+        assert!(!genre_exists(c, "Lo-Fi House").unwrap());
+        assert!(descriptor_exists(c, "Warm").unwrap());
+        assert!(!descriptor_exists(c, "Icy").unwrap());
+        assert!(label_exists(c, "Silk Music").unwrap());
+        assert!(!label_exists(c, "Cotton Music").unwrap());
+        assert!(!label_exists(c, "Modern Silk").unwrap());
+        let label_filter = |c: &Config, label: &str| -> Vec<String> {
+            let filter = ReleaseFilter {
+                label: Some(label),
+                ..ReleaseFilter::default()
+            };
+            filter_releases(c, &filter)
+                .unwrap()
+                .into_iter()
+                .map(|release| release.id)
+                .collect()
+        };
+        assert_eq!(label_filter(c, "Silk Music"), ["r1"]);
+        assert_eq!(label_filter(c, "Silk Group"), [] as [&str; 0]);
+
+        // The name that an artist or a label in the library is an alias of exists.
+        alias_chain(
+            &mut library.config,
+            CaseVariantEntity::Artist,
+            &["Bass Man", "Hype Boy"],
+        );
+        alias_chain(
+            &mut library.config,
+            CaseVariantEntity::Label,
+            &["Silk Music", "Modern Silk"],
+        );
+        assert!(artist_exists(&library.config, "Hype Boy").unwrap());
+        assert!(label_exists(&library.config, "Modern Silk").unwrap());
+        // And so does the name that it is in turn an alias of.
+        alias_chain(
+            &mut library.config,
+            CaseVariantEntity::Artist,
+            &["Bass Man", "Hype Boy", "Bubble Gum"],
+        );
+        alias_chain(
+            &mut library.config,
+            CaseVariantEntity::Label,
+            &["Silk Music", "Modern Silk", "Silk Group"],
+        );
+        let c = &library.config;
+        assert!(artist_exists(c, "Bubble Gum").unwrap());
+        assert!(label_exists(c, "Silk Group").unwrap());
+        // A filter on a label matches the releases of the labels that are an alias of it.
+        assert_eq!(label_filter(c, "Silk Group"), ["r1"]);
+    }
+
+    /// A composition date and a recording date, which can be a range, are cached, searchable, and
+    /// follow the changes of the tags.
+    #[test]
+    fn test_update_cache_releases_composition_and_recording_dates() {
+        type Field = fn(&mut AudioTags) -> &mut Option<MusicDateOrRange>;
+        type Cached = fn(&Release) -> Option<MusicDateOrRange>;
+        let date = |year: i32, month: Option<u8>, day: Option<u8>| MusicDate::new(year, month, day);
+        let range = |start: MusicDate, end: MusicDate| MusicDateOrRange::Range(MusicDateRange { start, end });
+        let cases: [(&str, i32, i32, &str, Field, Cached, Cached); 2] = [
+            (
+                "compositiondate",
+                1804,
+                1808,
+                "8¬0¬4¬-¬1¬8¬0",
+                |tags| &mut tags.compositiondate,
+                |release| release.compositiondate,
+                |release| release.recordingdate,
+            ),
+            (
+                "recordingdate",
+                1955,
+                1959,
+                "9¬5¬5¬-¬1¬9¬5",
+                |tags| &mut tags.recordingdate,
+                |release| release.recordingdate,
+                |release| release.compositiondate,
+            ),
+        ];
+        for (column, start, end, search, field, cached, other) in cases {
+            let library = TestLibrary::empty();
+            let c = &library.config;
+            let release_dir = copy_release(&library, "Test Release 1");
+            let write = |value: Option<MusicDateOrRange>| {
+                for filename in ["01.m4a", "02.m4a"] {
+                    let mut tags = AudioTags::from_file(&release_dir.join(filename)).unwrap();
+                    *field(&mut tags) = value;
+                    tags.flush(false, true).unwrap();
+                }
+                update_release(c, &release_dir);
+            };
+            let initial = range(date(start, None, None), date(end, None, None));
+            write(Some(initial));
+
+            // The range is stored in its string format, and is searchable as such.
+            let release_id = release_rows(c)[0].0.clone();
+            assert_eq!(
+                query(c, &format!("SELECT id, {column} FROM releases")),
+                rows(&[&[&release_id, &format!("{start}-{end}")]])
+            );
+            assert_eq!(
+                query(
+                    c,
+                    &format!(
+                        "SELECT DISTINCT t.release_id
+                         FROM rules_engine_fts s JOIN tracks t ON t.rowid = s.rowid
+                         WHERE s.{column} MATCH 'NEAR(\"{search}\", 5)'"
+                    )
+                ),
+                rows(&[&[&release_id]])
+            );
+            let release = Arc::new(get_release(c, &release_id).unwrap().unwrap());
+            assert_eq!(cached(&release), Some(initial));
+            // The two dates are separate.
+            assert_eq!(other(&release), None);
+            let of_tracks: Vec<Option<MusicDateOrRange>> = get_tracks_of_release(c, &release)
+                .unwrap()
+                .iter()
+                .map(|track| cached(&track.release))
+                .collect();
+            assert_eq!(of_tracks, [Some(initial), Some(initial)]);
+
+            // A change of the range, a change to a single date, and the removal of the date are
+            // all picked up by the next cache update.
+            for new in [
+                Some(range(date(start, Some(3), Some(1)), date(end, None, None))),
+                Some(MusicDateOrRange::Date(date(end, None, None))),
+                None,
+            ] {
+                write(new);
+                assert_eq!(cached(&get_release(c, &release_id).unwrap().unwrap()), new, "{column}");
+            }
+        }
+    }
 }
