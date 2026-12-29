@@ -49,7 +49,7 @@ from music import (
     list_playlists,
     list_releases,
     list_tracks,
-    toggle_release_new,
+    set_release_new,
     update_cache,
 )
 
@@ -79,7 +79,7 @@ def test_public_functions_and_errors_are_served_by_the_rust_library() -> None:
 
 
 def test_public_api_matches_reference() -> None:
-    """The names, the kinds, and the parameters of the exports are those of the Python implementation."""
+    """The names, the kinds, and the parameters of the exports are those of the reference in `testdata`."""
     script = (
         "import inspect, json, music\n"
         "def kind(o):\n"
@@ -138,7 +138,7 @@ def test_library_round_trip(config: Config, source_dir: Path) -> None:
 
     # The datafile of the release is written.
     assert not carly.new
-    toggle_release_new(config, "ilovecarly")
+    set_release_new(config, "ilovecarly", True)
     with (carly.source_path / ".rose.ilovecarly.toml").open("rb") as fp:
         assert tomllib.load(fp)["new"] is True
 
@@ -188,7 +188,7 @@ def test_errors_are_python_exceptions(config: Config) -> None:
     assert issubclass(RuleSyntaxError, InvalidRuleError)
     assert issubclass(InvalidRuleError, MusicExpectedError)
     with pytest.raises(ReleaseDoesNotExistError, match="Release nonexistent does not exist"):
-        toggle_release_new(config, "nonexistent")
+        set_release_new(config, "nonexistent", True)
     with pytest.raises(RuleSyntaxError) as exc:
         Rule.parse("tracknumber^Track-1$", ["delete"])
     assert "Failed to parse matcher" in str(exc.value)

@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::audiotags::{AudioTags, AudioTagsError};
-use crate::cache::{CacheError, get_release, maybe_invalidate_cache_database, update_cache};
+use crate::cache::{CacheError, Release, get_release, maybe_invalidate_cache_database, update_cache};
 use crate::collages::{
     CollagesError, add_release_to_collage, create_collage, delete_collage, remove_release_from_collage, rename_collage,
     serialize_collage, upsert_collage,
@@ -21,8 +21,8 @@ use crate::playlists::{
 };
 use crate::releases::{
     ReleasesError, SingleReleaseType, create_single_release, delete_release, delete_release_cover_art,
-    reflush_releases, run_actions_on_release, serialize_release_metadata, set_release_cover_art, set_release_rating,
-    toggle_release_favorite, toggle_release_new, upsert_release_metadata,
+    reflush_releases, run_actions_on_release, serialize_release_metadata, set_release_cover_art, set_release_favorite,
+    set_release_new, set_release_rating, upsert_release_metadata,
 };
 use crate::rule_parser::{Action, InvalidRuleError, Matcher, MatcherExpression, Rule, RuleSyntaxError};
 use crate::rules::{
@@ -1000,6 +1000,13 @@ fn parse_actions(actions: &[String]) -> Result<Vec<Action>> {
         .collect()
 }
 
+/// The release whose flag a toggle command flips: toggling is an affordance of the command line over
+/// the setters of the library.
+fn release_to_toggle(c: &Config, release_id: &str) -> Result<Release> {
+    Ok(get_release(c, release_id)?
+        .ok_or_else(|| ReleasesError::ReleaseDoesNotExist(format!("Release {release_id} does not exist")))?)
+}
+
 fn releases_command(ctx: &Context, command: ReleasesCommand) -> Result<()> {
     let c = &ctx.config;
     match command {
@@ -1037,11 +1044,13 @@ fn releases_command(ctx: &Context, command: ReleasesCommand) -> Result<()> {
         }
         ReleasesCommand::ToggleNew { release } => {
             let release = parse_release_argument(&release, Some(c))?;
-            toggle_release_new(c, &release)?;
+            let new = release_to_toggle(c, &release)?.new;
+            set_release_new(c, &release, !new)?;
         }
         ReleasesCommand::ToggleFavorite { release } => {
             let release = parse_release_argument(&release, Some(c))?;
-            toggle_release_favorite(c, &release)?;
+            let favorite = release_to_toggle(c, &release)?.favorite;
+            set_release_favorite(c, &release, !favorite)?;
         }
         ReleasesCommand::SetRating { release, rating, clear } => {
             let release = parse_release_argument(&release, Some(c))?;

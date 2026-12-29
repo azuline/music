@@ -70,8 +70,7 @@ mod _rust {
         ReleaseEditFailedError, UnknownArtistRoleError, create_single_release, delete_release,
         delete_release_cover_art, find_releases_matching_rule, find_releases_with_matching_track,
         list_tag_entities_of_releases, reflush_releases, run_actions_on_release, serialize_release_metadata,
-        set_release_cover_art, set_release_rating, toggle_release_favorite, toggle_release_new,
-        upsert_release_metadata,
+        set_release_cover_art, set_release_favorite, set_release_new, set_release_rating, upsert_release_metadata,
     };
     #[pymodule_export]
     use crate::rule_parser::{
