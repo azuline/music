@@ -900,3 +900,469 @@ fn test_edit_in_editor() {
         tracks
     );
 }
+
+#[test]
+fn test_edit_print_and_apply() {
+    let library = walkthrough_library();
+    let blackpink = release(&library, "I Love Blackpink");
+    let rid = blackpink["id"].as_str().unwrap();
+    let rpath = blackpink["source_path"].as_str().unwrap();
+    let carly = release(&library, "I Love Carly");
+    let carly_id = carly["id"].as_str().unwrap();
+    let title = || json(&library, &["releases", "print", rid])["releasetitle"].clone();
+    // The printed text is the one that an editor would have been given.
+    let text = run(&library, &["releases", "edit", "--print", rpath]).stdout;
+    assert_eq!(
+        text.parse::<toml::Table>().unwrap()["title"].as_str(),
+        Some("I Love Blackpink")
+    );
+    // Apply from the standard input, and from a file.
+    music(&library, &["releases", "edit", "--apply", "-", rid])
+        .stdin(&text.replace("I Love Blackpink", "From Stdin"))
+        .run();
+    assert_eq!(title(), "From Stdin");
+    let editfile = library.dir().join("edit.toml");
+    fs::write(&editfile, text.replace("I Love Blackpink", "From File")).unwrap();
+    let editfile_arg = editfile.to_str().unwrap();
+    run(&library, &["releases", "edit", "-a", editfile_arg, rid]);
+    assert_eq!(title(), "From File");
+    // Applying the text that is already there is not an edit.
+    let output = run(&library, &["releases", "edit", "-a", editfile_arg, rid]);
+    assert!(output.stderr.contains("no metadata change detected"));
+    // The two options exclude each other, and a file that does not exist is a usage error.
+    let output = music(&library, &["releases", "edit", "-p", "-a", editfile_arg, rid])
+        .exits(1)
+        .run();
+    assert!(
+        output
+            .stdout
+            .contains("InvalidEditOptionsError: --print and --apply are mutually exclusive")
+    );
+    let nonexistent = library.dir().join("nonexistent.toml");
+    music(
+        &library,
+        &["releases", "edit", "-a", nonexistent.to_str().unwrap(), rid],
+    )
+    .exits(2)
+    .run();
+    // Text that does not parse fails.
+    let output = music(&library, &["releases", "edit", "--apply", "-", rid])
+        .stdin("lalala")
+        .exits(1)
+        .run();
+    assert!(output.stdout.contains("ReleaseEditFailedError"));
+    assert_eq!(title(), "From File");
+
+    run(&library, &["collages", "create", "Rose Gold"]);
+    run(&library, &["collages", "add-release", "Rose Gold", rid]);
+    run(
+        &library,
+        &[
+            "collages",
+            "add-release",
+            "Rose Gold",
+            carly["source_path"].as_str().unwrap(),
+        ],
+    );
+    let collage_releases = || strings(&json(&library, &["collages", "print", "Rose Gold"])["releases"], "id");
+    let printed_lines = |entity: &str, name: &str| -> Vec<String> {
+        run(&library, &[entity, "edit", "--print", name])
+            .stdout
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let lines = printed_lines("collages", "Rose Gold");
+    assert_eq!(lines.len(), 2);
+    let reversed = vec![lines[1].clone(), lines[0].clone()];
+    music(&library, &["collages", "edit", "--apply", "-", "Rose Gold"])
+        .stdin(&reversed.join("\n"))
+        .run();
+    assert_eq!(collage_releases(), [carly_id, rid]);
+    assert_eq!(printed_lines("collages", "Rose Gold"), reversed);
+    // A file with the line endings of Windows applies.
+    fs::write(&editfile, format!("{}\r\n", lines.join("\r\n"))).unwrap();
+    run(&library, &["collages", "edit", "--apply", editfile_arg, "Rose Gold"]);
+    assert_eq!(collage_releases(), [rid, carly_id]);
+    music(&library, &["collages", "edit", "--apply", "-", "Rose Gold"])
+        .stdin(&reversed.join("\n"))
+        .run();
+    // A line that is not an entry of the collage is rejected.
+    let output = music(&library, &["collages", "edit", "--apply", "-", "Rose Gold"])
+        .stdin("lalala\n")
+        .exits(1)
+        .run();
+    assert!(output.stdout.contains("DescriptionMismatchError"));
+    let output = music(&library, &["collages", "edit", "-p", "-a", "-", "Rose Gold"])
+        .exits(1)
+        .run();
+    assert!(output.stdout.contains("InvalidEditOptionsError"));
+    // Printing a collage that does not exist fails before anything is printed.
+    let output = music(&library, &["collages", "edit", "--print", "lalala"])
+        .exits(1)
+        .run();
+    assert!(output.stdout.starts_with("music.collages.CollageDoesNotExistError"));
+
+    let tracks = strings(&carly["tracks"], "id");
+    run(&library, &["playlists", "create", "Lala Lisa"]);
+    for track in strings(&carly["tracks"], "source_path") {
+        run(&library, &["playlists", "add-track", "Lala Lisa", &track]);
+    }
+    let lines = printed_lines("playlists", "Lala Lisa");
+    assert_eq!(lines.len(), 2);
+    let editfile = library.dir().join("edit.txt");
+    fs::write(&editfile, format!("{}\n", lines[1])).unwrap();
+    run(
+        &library,
+        &["playlists", "edit", "--apply", editfile.to_str().unwrap(), "Lala Lisa"],
+    );
+    assert_eq!(
+        strings(&json(&library, &["playlists", "print", "Lala Lisa"])["tracks"], "id"),
+        tracks[1..]
+    );
+}
+
+#[test]
+fn test_argument_resolution() {
+    let library = walkthrough_library();
+    let source_dir = library.source_dir();
+    let blackpink = release(&library, "I Love Blackpink");
+    let rid = blackpink["id"].as_str().unwrap();
+    let track = &blackpink["tracks"][0];
+    let track_id = track["id"].as_str().unwrap();
+    let track_path = track["source_path"].as_str().unwrap();
+    let stdout = |args: &[&str]| music(&library, args).exits(1).run().stdout;
+    // A release is addressed by its ID, or by a path to its directory, which may be relative or a
+    // symlink.
+    let link = library.dir().join("link");
+    std::os::unix::fs::symlink(source_dir.join("Test Release 1"), &link).unwrap();
+    for arg in [
+        rid,
+        "source/Test Release 1/",
+        "./source/../source/Test Release 1",
+        link.to_str().unwrap(),
+    ] {
+        assert_eq!(json(&library, &["releases", "print", arg])["id"], rid, "{arg}");
+    }
+    // Any spelling of a UUID is taken as an ID, and IDs are matched as they are written.
+    for arg in [
+        rid.to_uppercase(),
+        rid.replace('-', ""),
+        format!("{{{rid}}}"),
+        format!("urn:uuid:{rid}"),
+    ] {
+        assert_eq!(
+            stdout(&["releases", "print", &arg]),
+            format!("music.releases.ReleaseDoesNotExistError: Release {arg} does not exist\n")
+        );
+    }
+    // Anything else is rejected: a directory that is not a release, a file, and a name.
+    for arg in [
+        source_dir.to_str().unwrap(),
+        track_path,
+        "I Love Blackpink",
+        &rid[..rid.len() - 1],
+    ] {
+        assert!(
+            stdout(&["releases", "print", arg]).starts_with(&format!(
+                "music_cli.cli.InvalidReleaseArgError: {arg} is not a valid release argument."
+            )),
+            "{arg}"
+        );
+    }
+    // A well-formed ID that no release has is not found.
+    let missing = "00000000-0000-0000-0000-000000000000";
+    assert_eq!(
+        stdout(&["releases", "print", missing]),
+        format!("music.releases.ReleaseDoesNotExistError: Release {missing} does not exist\n")
+    );
+    // A copy of a release directory has the same ID. The cache ignores it, and so do we.
+    let copy = source_dir.join("Zopy");
+    copy_dir(&source_dir.join("Test Release 1"), &copy);
+    run(&library, &["cache", "update"]);
+    assert!(
+        stdout(&["releases", "print", copy.to_str().unwrap()]).starts_with(&format!(
+            "music_cli.cli.DuplicateReleaseArgError: {} is a duplicate of the release at",
+            copy.display()
+        ))
+    );
+    let original = source_dir.join("Test Release 1");
+    assert_eq!(
+        json(&library, &["releases", "print", original.to_str().unwrap()])["id"],
+        rid
+    );
+    fs::remove_dir_all(&copy).unwrap();
+
+    // A track is addressed by its ID or by the path of its file.
+    let relative = track_path.replace(library.dir().to_str().unwrap(), ".");
+    assert_eq!(json(&library, &["tracks", "print", &relative])["id"], track_id);
+    for arg in [
+        source_dir.to_str().unwrap(),
+        library.config_path.to_str().unwrap(),
+        "nonexistent.m4a",
+        "Track 1",
+    ] {
+        assert!(
+            stdout(&["tracks", "print", arg]).starts_with(&format!(
+                "music_cli.cli.InvalidTrackArgError: {arg} is not a valid track argument."
+            )),
+            "{arg}"
+        );
+    }
+    assert_eq!(
+        stdout(&["tracks", "print", missing]),
+        format!("music.tracks.TrackDoesNotExistError: Track {missing} does not exist\n")
+    );
+
+    // A collage or playlist is addressed by its name or by the path of its file. A name with
+    // characters outside of ASCII is found in either normalization form.
+    let nfc: String = "Rosé".nfc().collect();
+    let nfd: String = "Rosé".nfd().collect();
+    let collage_path = source_dir.join(format!("!collages/{nfc}.toml"));
+    run(&library, &["collages", "create", &nfc]);
+    run(
+        &library,
+        &["collages", "add-release", &format!("source/!collages/{nfc}.toml"), rid],
+    );
+    for arg in [nfc.as_str(), nfd.as_str(), collage_path.to_str().unwrap()] {
+        let collage = json(&library, &["collages", "print", arg]);
+        assert_eq!(collage["name"], nfc.as_str(), "{arg}");
+        assert_eq!(strings(&collage["releases"], "id"), [rid], "{arg}");
+    }
+    // Other paths are taken as names.
+    assert!(stdout(&["collages", "print", original.to_str().unwrap()]).contains("CollageDoesNotExistError"));
+    let playlist_path = source_dir.join(format!("!playlists/{nfc}.toml"));
+    run(&library, &["playlists", "create", &nfc]);
+    run(
+        &library,
+        &["playlists", "add-track", playlist_path.to_str().unwrap(), track_path],
+    );
+    assert_eq!(
+        strings(&json(&library, &["playlists", "print", &nfd])["tracks"], "id"),
+        [track_id]
+    );
+    assert!(stdout(&["playlists", "print", collage_path.to_str().unwrap()]).contains("PlaylistDoesNotExistError"));
+}
+
+/// A command line that does not parse exits with status code 2, and says why on standard error.
+#[test]
+fn test_usage_errors() {
+    let library = walkthrough_library();
+    let command_lines: [&[&str]; 18] = [
+        &[],
+        &["lalala"],
+        &["--lalala", "version"],
+        &["version", "extra"],
+        &["releases"],
+        &["releases", "lalala"],
+        &["releases", "print"],
+        &["releases", "print", "a", "b"],
+        &["releases", "print", "--lalala", "a"],
+        &["releases", "set-rating", "a", "five"],
+        &["releases", "set-cover", "a"],
+        &["releases", "edit", "a", "--resume"],
+        &["collages", "rename", "a"],
+        &["playlists", "add-track", "a"],
+        &["rules", "run"],
+        &["rules", "run", "m", "a", "--ignore"],
+        &["config", "generate-completion", "powershell"],
+        &["cache", "update", "--foreground"],
+    ];
+    for args in command_lines {
+        let output = music(&library, args).exits(2).run();
+        assert_eq!(output.stdout, "", "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+        assert!(!output.stderr.contains("panicked"), "{args:?}");
+    }
+}
+
+#[test]
+fn test_help() {
+    let library = walkthrough_library();
+    let command_lines: [&[&str]; 4] = [
+        &["--help"],
+        &["releases", "--help"],
+        &["rules", "run", "--help"],
+        &["reflush", "--help"],
+    ];
+    for args in command_lines {
+        let output = run(&library, args);
+        assert!(output.stdout.contains("Usage:"), "{args:?}");
+        assert_eq!(output.stderr, "", "{args:?}");
+    }
+    assert!(
+        run(&library, &["rules", "--help"])
+            .stdout
+            .contains("Run an ad hoc rule")
+    );
+    let help = run(&library, &["reflush", "--help"]).stdout;
+    for option in ["--rename", "--no-rename", "--extract-covers", "--no-extract-covers"] {
+        assert!(help.contains(option), "{option}");
+    }
+}
+
+/// An error that is not one of the expected errors exits with status code 1, on standard error.
+#[test]
+fn test_unexpected_error() {
+    let library = walkthrough_library();
+    let nonexistent = library.dir().join("nonexistent.m4a");
+    let output = music(&library, &["releases", "create-single", nonexistent.to_str().unwrap()])
+        .exits(1)
+        .run();
+    assert_eq!(output.stdout, "");
+    assert!(output.stderr.contains("nonexistent.m4a"));
+}
+
+#[test]
+fn test_logging() {
+    let library = walkthrough_library();
+    let blackpink = release(&library, "I Love Blackpink");
+    let rid = blackpink["id"].as_str().unwrap();
+    // Logs are written to standard error, so that they do not mix with the output. Debug logs are
+    // only written if asked for.
+    let output = run(
+        &library,
+        &["rules", "run", "--yes", "releasetitle:lalala", "genre/add:x"],
+    );
+    assert_eq!(output.stdout, "");
+    let line = regex::Regex::new(r"^\[\d\d:\d\d:\d\d\] INFO: No matching tracks found\n$").unwrap();
+    assert!(line.is_match(&output.stderr), "{}", output.stderr);
+    let output = run(&library, &["rules", "run", "releasetitle:lalala"]);
+    assert!(output.stderr.ends_with("INFO: No-Op: No actions passed\n"));
+    let output = run(&library, &["--verbose", "releases", "print", rid]);
+    assert_eq!(output.json()["id"], rid);
+    assert!(
+        output
+            .stderr
+            .contains(&format!("DEBUG: Treating release argument {rid} as UUID"))
+    );
+    assert!(!run(&library, &["releases", "print", rid]).stderr.contains("DEBUG"));
+}
+
+#[test]
+fn test_completion() {
+    let library = walkthrough_library();
+    for shell in ["bash", "zsh", "fish"] {
+        let script = run(&library, &["config", "generate-completion", shell]).stdout;
+        assert!(script.contains("music"), "{shell}");
+        // The script is what the program prints when it is asked for it through the environment,
+        // which is what shells are set up to do. That does not read the configuration file.
+        let output = music_with_config(Path::new("/nonexistent.toml"), library.dir(), &[])
+            .env("_MUSIC_COMPLETE", &format!("{shell}_source"))
+            .run();
+        assert_eq!(output.stdout, script, "{shell}");
+        // The script is one that the shell can read.
+        if shell == "bash" {
+            let mut bash = std::process::Command::new("bash")
+                .arg("-n")
+                .stdin(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            bash.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            let checked = bash.wait_with_output().unwrap();
+            assert!(checked.status.success());
+            assert_eq!(String::from_utf8(checked.stderr).unwrap(), "");
+        }
+    }
+}
+
+fn is_running(pid: i32) -> bool {
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+}
+
+#[test]
+fn test_cache_watch_unwatch() {
+    let library = walkthrough_library();
+    let pid_path = library.dir().join("cache/watchdog.pid");
+    // Without a watchdog, there is nothing to stop.
+    music(&library, &["cache", "unwatch"]).exits(1).run();
+    // The watch command leaves a daemon behind, and returns immediately.
+    music(&library, &["cache", "watch"]).run_daemon();
+    let pid: i32 = fs::read_to_string(&pid_path).unwrap().trim().parse().unwrap();
+    let watched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(is_running(pid));
+        // A second watchdog is refused.
+        let output = music(&library, &["cache", "watch"]).exits(1).run();
+        assert!(output.stdout.contains("DaemonAlreadyRunningError"));
+        // The watchdog picks up a new release.
+        copy_dir(&testdata().join("Tagger"), &library.source_dir().join("Tagger"));
+        // The command returns before the daemon is listening, and the daemon hears of no change
+        // from before that, so keep changing the release until the daemon notices.
+        let nudge = library.source_dir().join("Tagger/nudge.file");
+        assert!(
+            retry_for(TIMEOUT, || {
+                if count(&library, &["releases", "print-all"]) == 4 {
+                    return true;
+                }
+                let _ = fs::remove_file(&nudge);
+                fs::write(&nudge, "").unwrap();
+                false
+            }),
+            "timed out waiting for the watchdog to update the cache"
+        );
+    }));
+    // Stop the watchdog whether or not the checks passed.
+    let unwatch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&library, &["cache", "unwatch"])));
+    if let Err(panic) = watched {
+        std::panic::resume_unwind(panic);
+    }
+    unwatch.unwrap();
+    assert!(!pid_path.exists());
+    assert!(
+        retry_for(TIMEOUT, || !is_running(pid)),
+        "timed out waiting for the watchdog to stop"
+    );
+    music(&library, &["cache", "unwatch"]).exits(1).run();
+}
+
+/// Without `--config`, the configuration file and the cache are in the directories of the user.
+#[test]
+fn test_default_paths() {
+    let library = TestLibrary::empty();
+    let home = library.dir().join("home");
+    let (config_home, cache_home) = if cfg!(target_os = "macos") {
+        (
+            home.join("Library/Application Support/music"),
+            home.join("Library/Caches/music"),
+        )
+    } else {
+        (home.join("config/music"), home.join("cache/music"))
+    };
+    fs::create_dir_all(&config_home).unwrap();
+    fs::create_dir(home.join(".music-src")).unwrap();
+    copy_dir(
+        &testdata().join("Test Release 1"),
+        &home.join(".music-src/Test Release 1"),
+    );
+    fs::write(
+        config_home.join("config.toml"),
+        "music_source_dir = \"~/.music-src\"\nvfs.mount_dir = \"~/music\"\n",
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_music"))
+        .args(["cache", "update"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        entry_names(&cache_home).first().map(String::as_str),
+        Some("cache.sqlite3")
+    );
+    // The release in the default source directory was cached.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_music"))
+        .args(["releases", "print-all"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .output()
+        .unwrap();
+    let releases: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        strings(&releases, "source_path"),
+        [home.join(".music-src/Test Release 1").to_str().unwrap()]
+    );
+}
