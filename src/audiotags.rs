@@ -2124,7 +2124,7 @@ pub(crate) fn embed_m4a_cover(path: &Path, data: &[u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use lofty::id3::v2::AttachedPictureFrame;
     use lofty::picture::{MimeType, PictureInformation};
 
@@ -2569,7 +2569,7 @@ mod tests {
     /// through `AudioTags`. A key is the name of a Vorbis comment, the ID of an ID3 frame
     /// (`TXXX:{description}` for a `TXXX` frame), or an MP4 atom (`----:{mean}:{name}` for a freeform
     /// atom).
-    struct RawTags {
+    pub(crate) struct RawTags {
         file: AudioFile,
         path: PathBuf,
     }
@@ -2591,7 +2591,7 @@ mod tests {
     }
 
     impl RawTags {
-        fn open(path: &Path) -> RawTags {
+        pub(crate) fn open(path: &Path) -> RawTags {
             RawTags {
                 file: open_audio_file(path, true).unwrap(),
                 path: path.to_owned(),
@@ -2599,11 +2599,11 @@ mod tests {
         }
 
         /// The values of a tag, or None if the file does not have the tag.
-        fn read(path: &Path, key: &str) -> Option<Vec<String>> {
+        pub(crate) fn read(path: &Path, key: &str) -> Option<Vec<String>> {
             RawTags::open(path).get(key)
         }
 
-        fn get(&self, key: &str) -> Option<Vec<String>> {
+        pub(crate) fn get(&self, key: &str) -> Option<Vec<String>> {
             match &self.file {
                 AudioFile::Mp3(m) => id3_frame_values(m.id3v2().unwrap(), key),
                 AudioFile::Mp4(m) => m.ilst().unwrap().get(&atom_ident(key)).map(|atom| {
@@ -2640,7 +2640,7 @@ mod tests {
 
         /// Replace the values of a tag, or delete the tag if there are no values. Lofty does not
         /// write an empty value: the files of `testdata/EmptyTags` have them.
-        fn set(&mut self, key: &str, values: &[&str]) -> &mut RawTags {
+        pub(crate) fn set(&mut self, key: &str, values: &[&str]) -> &mut RawTags {
             match &mut self.file {
                 AudioFile::Mp3(m) => {
                     let t = m.id3v2_mut().unwrap();
@@ -2685,11 +2685,11 @@ mod tests {
             self
         }
 
-        fn delete(&mut self, key: &str) -> &mut RawTags {
+        pub(crate) fn delete(&mut self, key: &str) -> &mut RawTags {
             self.set(key, &[])
         }
 
-        fn save(&mut self) {
+        pub(crate) fn save(&mut self) {
             self.file.save(&self.path).unwrap();
         }
     }

@@ -1533,7 +1533,10 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::audiotags::tests::RawTags;
     use crate::cache::{get_tracks_of_release, list_releases, update_cache};
+    use crate::rule_parser::Matcher;
+    use crate::templates::PathTemplate;
     use crate::testing::TestLibrary;
 
     /// The modification time of every file of the source directory.
@@ -2265,6 +2268,285 @@ mod tests {
                 media: Some("CD".to_owned()),
                 ..blank_release()
             },
+        );
+    }
+
+    /// The content and the modification time of the tracks of the first test release.
+    fn track_states(release_dir: &Path) -> Vec<(Vec<u8>, SystemTime)> {
+        ["01.m4a", "02.m4a"]
+            .iter()
+            .map(|track| {
+                let path = release_dir.join(track);
+                (
+                    fs::read(&path).unwrap(),
+                    fs::metadata(&path).unwrap().modified().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// Write the artist of a track as another tool would, in a format that is not the canonical
+    /// one.
+    fn write_noncanonical_artist(path: &Path) {
+        RawTags::open(path).set("©ART", &["BLACKPINK / JISOO"]).save();
+    }
+
+    #[test]
+    fn test_reflush_releases_only_rewrites_noncanonical_tracks() {
+        let (library, release_dir, _) = single_release_library();
+        let c = &library.config;
+        reflush_releases(c, None, None, None).unwrap();
+
+        // Tracks that are already in the canonical format are not rewritten.
+        let states = track_states(&release_dir);
+        reflush_releases(c, None, None, None).unwrap();
+        assert_eq!(track_states(&release_dir), states);
+
+        // A track that another tool wrote in a different format is rewritten, even though the cache
+        // has not been updated since. The other track is still left alone.
+        write_noncanonical_artist(&release_dir.join("01.m4a"));
+        reflush_releases(c, None, None, None).unwrap();
+        assert_eq!(
+            RawTags::read(&release_dir.join("01.m4a"), "©ART"),
+            Some(vec!["BLACKPINK;JISOO".to_owned()])
+        );
+        assert_eq!(track_states(&release_dir)[1], states[1]);
+    }
+
+    #[test]
+    fn test_reflush_releases_ignores_empty_and_missing_tags() {
+        const EDITION: &str = "----:net.sunsetglow.rose:EDITION";
+        const CATALOGNUMBER: &str = "----:com.apple.iTunes:CATALOGNUMBER";
+        const MEDIA: &str = "----:com.apple.iTunes:MEDIA";
+        let (library, release_dir, _) = single_release_library();
+        let c = &library.config;
+        reflush_releases(c, None, None, None).unwrap();
+
+        // Make the tracks look like an older version flushed them: empty tags for the unset fields,
+        // and no tag for a field that did not exist yet.
+        for track in ["01.m4a", "02.m4a"] {
+            RawTags::open(&release_dir.join(track))
+                .set(EDITION, &[""])
+                .set(CATALOGNUMBER, &[""])
+                .delete(MEDIA)
+                .save();
+        }
+        update_cache(c, false, false).unwrap();
+        let states = track_states(&release_dir);
+        reflush_releases(c, None, None, None).unwrap();
+        assert_eq!(track_states(&release_dir), states);
+
+        // A track that is rewritten for another reason loses its empty tags.
+        let first = release_dir.join("01.m4a");
+        write_noncanonical_artist(&first);
+        reflush_releases(c, None, None, None).unwrap();
+        assert_eq!(RawTags::read(&first, "©ART"), Some(vec!["BLACKPINK;JISOO".to_owned()]));
+        for key in [EDITION, CATALOGNUMBER, MEDIA] {
+            assert_eq!(RawTags::read(&first, key), None, "{key}");
+        }
+        assert_eq!(track_states(&release_dir)[1], states[1]);
+    }
+
+    /// The names of the entries of a directory that end in `.m4a`, sorted.
+    fn m4a_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".m4a"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The paths of the tracks of the cache, sorted.
+    fn cached_track_paths(c: &Config) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = crate::cache::list_tracks(c, None)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.source_path)
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// An empty library that renames its source files, and the first test release of `testdata`.
+    fn renaming_library() -> (TestLibrary, PathBuf) {
+        let mut library = TestLibrary::empty();
+        library.config.rename_source_files = true;
+        (library, crate::testing::testdata().join("Test Release 1"))
+    }
+
+    /// Renamed directories and files respect `max_filename_bytes`.
+    #[test]
+    fn test_reflush_releases_enforces_max_len() {
+        let (mut library, release) = renaming_library();
+        library.config.max_filename_bytes = 15;
+        let source = library.source_dir();
+        crate::testing::copy_dir(&release, &source.join("a"));
+        crate::testing::copy_dir(&release, &source.join("b"));
+        fs::copy(release.join("01.m4a"), source.join("b/03.m4a")).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+        reflush_releases(&library.config, None, None, None).unwrap();
+
+        let mut dirs: Vec<String> = fs::read_dir(&source)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('!'))
+            .collect();
+        dirs.sort();
+        assert_eq!(dirs, ["BLACKPINK - 199", "BLACKPINK - [2]"]);
+        // Which release takes which name is not determined: pick the one with the extra file.
+        let tracks = dirs
+            .iter()
+            .map(|dir| m4a_names(&source.join(dir)))
+            .max_by_key(Vec::len)
+            .unwrap();
+        assert!(tracks.contains(&"01. Track 1.m4a".to_owned()), "{tracks:?}");
+        assert!(tracks.contains(&"01. Tra [2].m4a".to_owned()), "{tracks:?}");
+    }
+
+    /// The source directory and the tracks are renamed on a reflush.
+    #[test]
+    fn test_reflush_releases_rename_source_files() {
+        let (library, release) = renaming_library();
+        let c = &library.config;
+        let source = library.source_dir();
+        crate::testing::copy_dir(&release, &source.join("Test Release 1"));
+        fs::write(source.join("Test Release 1/cover.jpg"), "").unwrap();
+        update_cache(c, false, false).unwrap();
+        reflush_releases(c, None, None, None).unwrap();
+
+        let expected_dir = source.join("BLACKPINK - 1990. I Love Blackpink [NEW]");
+        assert_eq!(m4a_names(&expected_dir), ["01. Track 1.m4a", "02. Track 2.m4a"]);
+        let releases = list_releases(c, None, false).unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].source_path, expected_dir);
+        assert_eq!(releases[0].cover_image_path, Some(expected_dir.join("cover.jpg")));
+        assert_eq!(
+            cached_track_paths(c),
+            [
+                expected_dir.join("01. Track 1.m4a"),
+                expected_dir.join("02. Track 2.m4a")
+            ]
+        );
+    }
+
+    /// Two releases whose tags differ only in NFC or NFD belong to the same artist.
+    #[test]
+    fn test_releases_with_differing_unicode_normalization() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let (nfc, nfd) = ("Hall\u{e9}", "Halle\u{301}");
+        for (dirname, name) in [("nfc", nfc), ("nfd", nfd)] {
+            crate::testing::copy_dir(
+                &crate::testing::testdata().join("Test Release 1"),
+                &library.source_dir().join(dirname),
+            );
+            for mut tags in library.tags(dirname) {
+                tags.releaseartists = main_artists(&[name]);
+                tags.trackartists = main_artists(&[name]);
+                tags.flush(false, true).unwrap();
+            }
+        }
+        update_cache(c, false, false).unwrap();
+        assert_eq!(crate::cache::list_artists(c).unwrap(), [nfc]);
+        // Either encoding finds both releases.
+        for name in [nfc, nfd] {
+            let matcher = Matcher::parse(&format!("releaseartist:^{name}$"), "matcher").unwrap();
+            assert_eq!(find_releases_matching_rule(c, &matcher, false).unwrap().len(), 2);
+        }
+    }
+
+    /// A release does not collide with itself where NFC and NFD names are the same file (macOS).
+    #[test]
+    fn test_reflush_releases_rename_unnormalized_source_files() {
+        use unicode_normalization::UnicodeNormalization;
+        let nfd = |text: &str| -> String { text.nfd().collect() };
+        let nfc = |text: &std::ffi::OsStr| -> String { text.to_string_lossy().nfc().collect() };
+
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let name = "블랙핑크";
+        let dirname = nfd(&format!("{name} - 1990. {name} [NEW]"));
+        let source_path = library.source_dir().join(&dirname);
+        crate::testing::copy_dir(&crate::testing::testdata().join("Test Release 1"), &source_path);
+        for mut tags in library.tags(&dirname) {
+            tags.releasetitle = Some(name.to_owned());
+            tags.tracktitle = Some(name.to_owned());
+            tags.releaseartists = main_artists(&[name]);
+            tags.flush(false, true).unwrap();
+            let tracknumber = tags.tracknumber.as_deref().unwrap();
+            let filename = nfd(&format!("{tracknumber:0>2}. {name}.m4a"));
+            fs::rename(&tags.path, tags.path.with_file_name(filename)).unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        reflush_releases(c, None, Some(true), None).unwrap();
+
+        let releases = list_releases(c, None, false).unwrap();
+        assert_eq!(releases.len(), 1);
+        let source_path = &releases[0].source_path;
+        assert_eq!(
+            nfc(source_path.file_name().unwrap()),
+            format!("{name} - 1990. {name} [NEW]")
+        );
+        let tracks: Vec<String> = m4a_names(source_path)
+            .iter()
+            .map(|n| nfc(std::ffi::OsStr::new(n)))
+            .collect();
+        assert_eq!(tracks, [format!("01. {name}.m4a"), format!("02. {name}.m4a")]);
+    }
+
+    /// A release tag that changed in the file of one track renames the other tracks of the release
+    /// too.
+    #[test]
+    fn test_reflush_releases_rename_release_tag_change() {
+        let (mut library, release) = renaming_library();
+        library.config.path_templates.source.track =
+            PathTemplate::new("{{ tracknumber }}. {{ tracktitle }}{% if media %} [{{ media }}]{% endif %}");
+        let c = &library.config;
+        crate::testing::copy_dir(&release, &library.source_dir().join("Test Release 1"));
+        update_cache(c, false, false).unwrap();
+        reflush_releases(c, None, None, None).unwrap();
+        let release_dir = library.source_dir().join("BLACKPINK - 1990. I Love Blackpink [NEW]");
+        assert_eq!(m4a_names(&release_dir), ["1. Track 1.m4a", "2. Track 2.m4a"]);
+
+        let mut tags = AudioTags::from_file(&release_dir.join("1. Track 1.m4a")).unwrap();
+        tags.media = Some("Vinyl".to_owned());
+        tags.flush(false, true).unwrap();
+        update_cache(c, false, false).unwrap();
+        reflush_releases(c, None, None, None).unwrap();
+        assert_eq!(
+            m4a_names(&release_dir),
+            ["1. Track 1 [Vinyl].m4a", "2. Track 2 [Vinyl].m4a"]
+        );
+        assert_eq!(
+            cached_track_paths(c),
+            [
+                release_dir.join("1. Track 1 [Vinyl].m4a"),
+                release_dir.join("2. Track 2 [Vinyl].m4a")
+            ]
+        );
+    }
+
+    /// Artist aliases do not leak into the source path templates.
+    #[test]
+    fn test_reflush_releases_rename_ignores_artist_aliases() {
+        let (mut library, release) = renaming_library();
+        let c = &mut library.config;
+        c.artist_aliases_map = IndexMap::from([("Alias Group".to_owned(), vec!["BLACKPINK".to_owned()])]);
+        c.artist_aliases_parents_map = IndexMap::from([("BLACKPINK".to_owned(), vec!["Alias Group".to_owned()])]);
+        c.path_templates.source.release =
+            PathTemplate::new("{{ releaseartists.main | map(attribute='name') | join(', ') }} - {{ releasetitle }}");
+        c.path_templates.source.track = PathTemplate::new(
+            "{{ trackartists.main | map(attribute='name') | join(', ') }} - {{ tracktitle }} \
+             ({{ releaseartists.main | length }})",
+        );
+        crate::testing::copy_dir(&release, &library.source_dir().join("Test Release 1"));
+        update_cache(&library.config, false, false).unwrap();
+        reflush_releases(&library.config, None, None, None).unwrap();
+        assert_eq!(
+            m4a_names(&library.source_dir().join("BLACKPINK - I Love Blackpink")),
+            ["BLACKPINK - Track 1 (1).m4a", "BLACKPINK - Track 2 (1).m4a"]
         );
     }
 }
