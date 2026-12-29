@@ -2187,4 +2187,165 @@ mod tests {
                 .is_empty()
         );
     }
+
+    fn execute(library: &TestLibrary, matcher: &str, actions: &[&str]) {
+        execute_metadata_rule(&library.config, &rule(matcher, actions), &mut ExecuteOptions::default()).unwrap();
+    }
+
+    /// The tags of the first track of the first release.
+    fn first_track(library: &TestLibrary) -> AudioTags {
+        AudioTags::from_file(&library.source_dir().join("Test Release 1/01.m4a")).unwrap()
+    }
+
+    /// The tags of the first track of the first release after a rule ran on a new library.
+    fn first_track_after(matcher: &str, actions: &[&str]) -> AudioTags {
+        let library = TestLibrary::new();
+        execute(&library, matcher, actions);
+        first_track(&library)
+    }
+
+    fn set_first_tracktitle(library: &TestLibrary, title: &str) {
+        let mut tags = first_track(library);
+        tags.tracktitle = Some(title.to_owned());
+        tags.flush(false, true).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+    }
+
+    #[test]
+    fn test_rules_execution_match_patterns() {
+        // Each case is a matcher and whether it matches the track whose title is `Track 1`.
+        for (matcher, matches) in [
+            // A substring.
+            ("tracktitle:bbb", false),
+            ("tracktitle:rack", true),
+            // The start of the value.
+            ("tracktitle:^rack", false),
+            ("tracktitle:^Track", true),
+            // The end of the value.
+            ("tracktitle:rack$", false),
+            ("'tracktitle:rack 1$'", true),
+            // The whole value.
+            ("'tracktitle:^Track $'", false),
+            ("'tracktitle:^Track 1$'", true),
+            // Case insensitively.
+            ("tracktitle:tRaCk", false),
+            ("tracktitle:tRaCk:i", true),
+        ] {
+            let tags = first_track_after(matcher, &["replace:lalala"]);
+            assert_eq!(tags.tracktitle.as_deref() == Some("lalala"), matches, "{matcher}");
+        }
+
+        // An escaped anchor is a character of the value.
+        let library = TestLibrary::new();
+        set_first_tracktitle(&library, "hi^Test$bye");
+        execute(&library, "tracktitle:^Test$", &["replace:lalala"]);
+        assert_eq!(first_track(&library).tracktitle.as_deref(), Some("hi^Test$bye"));
+        execute(&library, r"tracktitle:\^Test\$", &["replace:lalala"]);
+        assert_eq!(first_track(&library).tracktitle.as_deref(), Some("lalala"));
+
+        // So is a backslash.
+        let library = TestLibrary::new();
+        set_first_tracktitle(&library, r"X \\ Y");
+        execute(&library, r"'tracktitle: \\ '", &[r"sed: \\\\ : // "]);
+        assert_eq!(first_track(&library).tracktitle.as_deref(), Some("X / Y"));
+    }
+
+    #[test]
+    fn test_rules_fields_match() {
+        let eight = || Some("8".to_owned());
+        assert_eq!(
+            first_track_after("tracktitle:Track", &["replace:8"]).tracktitle,
+            eight()
+        );
+        assert_eq!(
+            first_track_after("releasedate:1990", &["replace:8"]).releasedate,
+            Some(MusicDate::from_year(8))
+        );
+        assert_eq!(
+            first_track_after("releasetype:album", &["replace:live"]).releasetype,
+            "live"
+        );
+        assert_eq!(first_track_after("tracknumber:1", &["replace:8"]).tracknumber, eight());
+        assert_eq!(
+            first_track_after("tracktotal:2", &["tracktitle/replace:8"]).tracktitle,
+            eight()
+        );
+        assert_eq!(first_track_after("discnumber:1", &["replace:8"]).discnumber, eight());
+        assert_eq!(
+            first_track_after("disctotal:1", &["tracktitle/replace:8"]).tracktitle,
+            eight()
+        );
+        assert_eq!(
+            first_track_after("'releasetitle:Love Blackpink'", &["replace:8"]).releasetitle,
+            eight()
+        );
+        assert_eq!(first_track_after("genre:K-Pop", &["replace:8"]).genre, ["8", "Pop"]);
+        assert_eq!(first_track_after("label:Cool", &["replace:8"]).label, ["8"]);
+        assert_eq!(
+            first_track_after("releaseartist:BLACKPINK", &["replace:8"])
+                .releaseartists
+                .main,
+            [Artist::new("8")]
+        );
+        assert_eq!(
+            first_track_after("trackartist:BLACKPINK", &["replace:8"])
+                .trackartists
+                .main,
+            [Artist::new("8")]
+        );
+    }
+
+    #[test]
+    fn test_rules_fields_media() {
+        let library = TestLibrary::new();
+        let media = |release: &str| {
+            AudioTags::from_file(&library.source_dir().join(release).join("01.m4a"))
+                .unwrap()
+                .media
+        };
+        // Write the tag with one rule, then match on it with a second rule, which reads from the
+        // cache.
+        execute(&library, "'releasetitle:Love Blackpink'", &["media/replace:CD"]);
+        assert_eq!(media("Test Release 1").as_deref(), Some("CD"));
+        // An unset tag has no tokens in the full-text index; `^$` must still match it and nothing
+        // else.
+        execute(&library, "media:^$", &["media/replace:Cassette"]);
+        assert_eq!(media("Test Release 1").as_deref(), Some("CD"));
+        assert_eq!(media("Test Release 2").as_deref(), Some("Cassette"));
+        execute(&library, "media:^CD$", &["media/replace:Vinyl"]);
+        assert_eq!(media("Test Release 1").as_deref(), Some("Vinyl"));
+    }
+
+    #[test]
+    fn test_rules_fields_match_new_and_favorite() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let flags = |id: &str| {
+            let release = crate::cache::get_release(c, id).unwrap().unwrap();
+            (release.new, release.favorite)
+        };
+        // No release of the test data is new or a favorite.
+        assert_eq!(flags("ilovecarly"), (false, false));
+        assert_eq!(flags("ilovenewjeans"), (false, false));
+
+        execute(&library, "new:false", &["replace:true"]);
+        assert_eq!(flags("ilovecarly"), (true, false));
+        assert_eq!(flags("ilovenewjeans"), (true, false));
+        execute(&library, "new:true", &["replace:false"]);
+        assert_eq!(flags("ilovecarly"), (false, false));
+        assert_eq!(flags("ilovenewjeans"), (false, false));
+        execute(&library, "releasetitle:Carly", &["new/replace:true"]);
+        assert_eq!(flags("ilovecarly"), (true, false));
+        assert_eq!(flags("ilovenewjeans"), (false, false));
+
+        execute(&library, "favorite:false", &["replace:true"]);
+        assert_eq!(flags("ilovecarly"), (true, true));
+        assert_eq!(flags("ilovenewjeans"), (false, true));
+        execute(&library, "favorite:true", &["replace:false"]);
+        assert_eq!(flags("ilovecarly"), (true, false));
+        assert_eq!(flags("ilovenewjeans"), (false, false));
+        execute(&library, "releasetitle:Carly", &["favorite/replace:true"]);
+        assert_eq!(flags("ilovecarly"), (true, true));
+        assert_eq!(flags("ilovenewjeans"), (false, false));
+    }
 }
