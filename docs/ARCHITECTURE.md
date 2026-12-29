@@ -42,10 +42,10 @@ This has some nice consequences:
 # Frontends
 
 At its core, this project is a library that manages the state of a music library and exposes
-functions for working with it. Three frontends sit on top of the library: a command line interface,
-a virtual filesystem, and a watcher that updates the cache when the source directory changes. The
-frontends consume the library but are not part of it. The library and the three frontends are
-modules of one Rust package, which builds one program, `music`: each frontend is a subcommand of it.
+functions for working with it. Four frontends sit on top of the library: a command line interface,
+a virtual filesystem, a watcher that updates the cache when the source directory changes, and a web
+app. The frontends consume the library but are not part of it. The library and the four frontends
+are modules of one Rust package, which builds one program, `music`: each frontend is a subcommand of it.
 
 Other frontends can be built on top of the library, such as an `mpd` daemon or a `subsonic` API,
 either in Rust on the `music` crate or in Python on the `music` package.
@@ -134,6 +134,63 @@ the track then appears in the playlist under its own virtual name. A command lik
 So for playlists, the `VirtualFS` layer pretends that the written file still exists for 5 seconds
 after the write. `cp --preserve=mode` can then replicate its attributes onto the ghost file and exit
 without errors.
+
+# Web App
+
+The web app is a server, the `web` module, and a browser application, `web/`. The server is behind
+the `web` Cargo feature, which is on by default. The browser application is built into `web/dist`
+by `make build`, and the program embeds it, so the program remains one file.
+
+The server holds no state of its own. It derives everything that it serves from the read cache and
+the configuration, and every write goes through the same library functions as the command line and
+the virtual filesystem. The library is blocking, so the server calls it on Tokio's blocking pool.
+
+## Synchronization
+
+The browser keeps a full copy of the metadata of the library, and reads only that copy. The server
+splits the library into units: each release, each track, each collage, each playlist, each view,
+and the interface settings. Each unit has a hash of its content.
+
+- `GET /api/snapshot` returns every unit. A browser with no copy starts from it.
+- `GET /api/manifest` returns the key and the hash of every unit. The browser compares it against
+  its copy and fetches the units that differ with `POST /api/units`.
+- `GET /api/events` is a stream of server-sent events that names the units that changed. The events
+  are hints: the browser reconciles against the manifest whenever the stream reconnects, so a missed
+  event is repaired.
+
+The server notices changes that other programs make by polling the version of the read cache, so a
+write from the command line, the virtual filesystem, or the watcher reaches the browser too.
+
+Cover art is not part of the units; a unit only carries the hash of its cover. Covers are served by
+the ID of the release or the name of the playlist, with the hash in the URL, and are cached forever
+by the browser. Thumbnails of 64 and 512 pixels are generated on first request and kept in
+`{cache_dir}/web-thumbnails/`, which is as disposable as the read cache.
+
+In the browser, the copy is persisted in IndexedDB. Of the open tabs, one is the leader, chosen
+with a Web Lock: it holds the event stream, writes to IndexedDB, and sends the writes. The other
+tabs follow it over a `BroadcastChannel`. The copy is a set of immutable maps, one per kind of unit,
+and a component subscribes to the one unit or the one kind that it shows, so a change rerenders only
+what shows it.
+
+## Writes
+
+A write is applied to the browser's copy at once, and is appended to an outbox, which is persisted
+too. The leader sends the outbox in order, one write at a time. A write that fails to reach the
+server, or that the server cannot take the write lock for (`503`), is sent again. A write that the
+server refuses is reverted in the browser and kept with its error, to be applied again or dismissed.
+
+The interface settings are the `[web.ui]` table of the configuration file. The server edits the
+file with `toml_edit`, which keeps the comments and the formatting, validates the result as a
+configuration, and replaces the file atomically while holding the write lock. `[web.ui]` does not
+affect the read cache, so such a write does not rebuild it.
+
+## Security
+
+The web app has no login. It listens on `127.0.0.1` unless configured otherwise, and is meant to be
+exposed only on a private network. A page of another website must not be able to write to the
+library through the user's browser, so a request that writes must carry an `Origin` header that
+matches its `Host` header, and when `web.allowed_hosts` is set, a request to any other `Host` is
+refused, which defeats DNS rebinding. Audio and covers are addressed by ID, never by path.
 
 # Rules Engine
 

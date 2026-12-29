@@ -6,6 +6,7 @@ quickstart. The documents below cover each topic in more depth:
 - [Configuration](./CONFIGURATION.md)
 - [Available Commands](./AVAILABLE_COMMANDS.md)
 - [Browsing the Virtual Filesystem](./VIRTUAL_FILESYSTEM.md)
+- [Using the Web App](./WEB_APP.md)
 - [Managing Releases](./RELEASES.md)
 - [Managing Playlists & Collages](./PLAYLISTS_COLLAGES.md)
 - [Improving Your Music Metadata](./METADATA_TOOLS.md)

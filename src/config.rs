@@ -557,10 +557,7 @@ impl WebUiConfig {
                 None => None,
                 Some(Value::Integer(n)) if n > 0 => Some(n),
                 Some(value) => {
-                    return Err((
-                        key.to_owned(),
-                        format!("Must be a positive int: got {}", repr(&value)),
-                    ));
+                    return Err((key.to_owned(), format!("Must be a positive int: got {}", repr(&value))));
                 }
             };
         }

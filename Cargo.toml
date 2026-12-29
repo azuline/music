@@ -51,10 +51,6 @@ serde_json = "1"
 # The tests of the web app talk to the real server over HTTP.
 ureq = { version = "3", default-features = false }
 
-[[test]]
-name = "web"
-required-features = ["web"]
-
 [features]
 default = ["web"]
 # The web app: `music web`. It embeds the browser bundle that `make web` builds into `web/dist/`.

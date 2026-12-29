@@ -343,6 +343,7 @@ mod tests {
                 "rules",
                 "tracks",
                 "version",
+                "web",
             ])
         );
         assert_eq!(complete("re"), plain(&["reflush", "releases"]));

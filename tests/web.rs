@@ -1,5 +1,6 @@
 //! Tests of the web app, which run its server over a real library and talk to it over HTTP, as a
 //! browser does.
+#![cfg(feature = "web")]
 
 mod common;
 
@@ -51,7 +52,10 @@ fn serve<'a>(library: &'a mut TestLibrary, web: &str) -> WebApp<'a> {
         agent: ureq::Agent::config_builder().http_status_as_error(false).build().into(),
     };
     let started = retry_for(TIMEOUT, || {
-        app.agent.get(format!("http://{}/api/manifest", app.host)).call().is_ok()
+        app.agent
+            .get(format!("http://{}/api/manifest", app.host))
+            .call()
+            .is_ok()
     });
     assert!(started, "timed out waiting for the web app to start");
     app
@@ -144,7 +148,10 @@ impl WebApp<'_> {
 }
 
 fn names(units: &[Value], key: &str) -> Vec<String> {
-    units.iter().map(|unit| unit[key].as_str().unwrap().to_owned()).collect()
+    units
+        .iter()
+        .map(|unit| unit[key].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// The data of the unit of a kind and ID in the answer to a write.
@@ -227,7 +234,12 @@ fn test_web_sync() {
         assert_eq!(manifest["units"][kind][id], unit["hash"]);
     }
     assert_eq!(
-        manifest["units"].as_object().unwrap().values().map(|units| units.as_object().unwrap().len()).sum::<usize>(),
+        manifest["units"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|units| units.as_object().unwrap().len())
+            .sum::<usize>(),
         snapshot["units"].as_array().unwrap().len()
     );
 
@@ -256,12 +268,17 @@ fn test_web_sync() {
     assert!(followed, "timed out waiting for the manifest to change");
     let unit = app.unit("release", &release_1);
     assert_eq!(unit["data"]["favorite"], true);
-    assert_eq!(app.get("/api/manifest").json()["units"]["release"][&release_1], unit["hash"]);
+    assert_eq!(
+        app.get("/api/manifest").json()["units"]["release"][&release_1],
+        unit["hash"]
+    );
     let hint = json!({"kind": "release", "id": release_1, "hash": unit["hash"]});
     let hinted = retry_for(TIMEOUT, || {
-        event_rx
-            .try_iter()
-            .any(|line| line.strip_prefix("data: ").and_then(|data| serde_json::from_str(data).ok()) == Some(hint.clone()))
+        event_rx.try_iter().any(|line| {
+            line.strip_prefix("data: ")
+                .and_then(|data| serde_json::from_str(data).ok())
+                == Some(hint.clone())
+        })
     });
     assert!(hinted, "timed out waiting for the event of the change");
 
@@ -279,7 +296,11 @@ fn test_web_sync() {
     assert_eq!(reply["units"][0]["data"]["name"], "Rose Gold");
 
     // The audio of a track is streamed from its file, in the ranges that the player asks for.
-    let track = app.units("track").into_iter().find(|track| track["release"] == release_2).unwrap();
+    let track = app
+        .units("track")
+        .into_iter()
+        .find(|track| track["release"] == release_2)
+        .unwrap();
     let track_id = track["id"].as_str().unwrap();
     let path = app.library.source_dir().join("Test Release 2");
     let file = fs::read_dir(&path)
@@ -302,8 +323,14 @@ fn test_web_sync() {
     // Every other path is the app, which browsers may not frame or load other sites' code into.
     for path in ["/", "/releases/anything"] {
         let page = app.get(path);
-        assert_eq!((page.status, page.header("content-type")), (200, "text/html; charset=utf-8"));
-        assert_eq!(page.header("content-security-policy"), "default-src 'self'; frame-ancestors 'none'");
+        assert_eq!(
+            (page.status, page.header("content-type")),
+            (200, "text/html; charset=utf-8")
+        );
+        assert_eq!(
+            page.header("content-security-policy"),
+            "default-src 'self'; frame-ancestors 'none'"
+        );
         assert_eq!(page.header("x-content-type-options"), "nosniff");
         assert_eq!(page.header("x-frame-options"), "DENY");
         assert_eq!(page.header("access-control-allow-origin"), "");
@@ -324,7 +351,13 @@ fn test_web_writes() {
     // A write must come from the app itself: another site's page sends its own origin, and a
     // browser always sends one.
     for origin in [None, Some("http://evil.example"), Some("http://127.0.0.1:1")] {
-        let reply = app.send("POST", "/api/mutations", origin, "application/json", rating.to_string().as_bytes());
+        let reply = app.send(
+            "POST",
+            "/api/mutations",
+            origin,
+            "application/json",
+            rating.to_string().as_bytes(),
+        );
         assert_eq!(reply.status, 403, "origin {origin:?}");
     }
     assert_eq!(get_release(c, &release_1).unwrap().unwrap().rating, None);
@@ -344,10 +377,19 @@ fn test_web_writes() {
     assert!(datafile.contains("rating = 4"), "{datafile}");
     // A write that is sent again changes nothing.
     let (status, answer) = app.mutate(rating.clone());
-    assert_eq!((status, &answer["units"], &answer["deleted"]), (200, &json!([]), &json!([])));
+    assert_eq!(
+        (status, &answer["units"], &answer["deleted"]),
+        (200, &json!([]), &json!([]))
+    );
     for (mutation, read) in [
-        (json!({"op": "set_release_rating", "id": release_1, "value": null}), "rating"),
-        (json!({"op": "set_release_favorite", "id": release_1, "value": true}), "favorite"),
+        (
+            json!({"op": "set_release_rating", "id": release_1, "value": null}),
+            "rating",
+        ),
+        (
+            json!({"op": "set_release_favorite", "id": release_1, "value": true}),
+            "favorite",
+        ),
         (json!({"op": "set_release_new", "id": release_1, "value": false}), "new"),
     ] {
         let (status, answer) = app.mutate(mutation.clone());
@@ -364,7 +406,13 @@ fn test_web_writes() {
     assert!(answer["error"].as_str().unwrap().contains("Rating"), "{answer}");
     let (status, _) = app.mutate(json!({"op": "set_release_rating", "id": "nope", "value": 1}));
     assert_eq!(status, 422);
-    let reply = app.send("POST", "/api/mutations", Some(&app.origin()), "application/json", b"{\"op\": \"nope\"}");
+    let reply = app.send(
+        "POST",
+        "/api/mutations",
+        Some(&app.origin()),
+        "application/json",
+        b"{\"op\": \"nope\"}",
+    );
     assert_eq!(reply.status, 422);
 
     // While another process writes to the library, a write is answered as busy, for the browser
@@ -379,11 +427,18 @@ fn test_web_writes() {
 
     // Collages: create, add to, remove from, rename, delete.
     let collage_releases = |name: &str| -> Vec<String> {
-        get_collage_releases(c, name).unwrap().into_iter().map(|r| r.id).collect()
+        get_collage_releases(c, name)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
     };
     let (status, answer) = app.mutate(json!({"op": "create_collage", "name": "Web"}));
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(changed(&answer, "collage", "Web"), &json!({"name": "Web", "releases": []}));
+    assert_eq!(
+        changed(&answer, "collage", "Web"),
+        &json!({"name": "Web", "releases": []})
+    );
     // Creating it again is the same write sent twice.
     assert_eq!(app.mutate(json!({"op": "create_collage", "name": "Web"})).0, 200);
     for release in [&release_1, &release_2] {
@@ -415,20 +470,34 @@ fn test_web_writes() {
         &json!({"name": "Web", "tracks": [track], "cover": null})
     );
     let cover = fs::read(testdata().join("Playlist 1/Lala Lisa.jpg")).unwrap();
-    let reply = app.send("PUT", "/api/playlists/Web/cover", Some(&app.origin()), "image/jpeg", &cover);
+    let reply = app.send(
+        "PUT",
+        "/api/playlists/Web/cover",
+        Some(&app.origin()),
+        "image/jpeg",
+        &cover,
+    );
     assert_eq!(reply.status, 200);
-    let version = changed(&reply.json(), "playlist", "Web")["cover"].as_str().unwrap().to_owned();
+    let version = changed(&reply.json(), "playlist", "Web")["cover"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(fs::read(get_playlist(c, "Web").unwrap().unwrap().cover_path.unwrap()).unwrap() == cover);
     assert!(app.get(&format!("/api/playlists/Web/cover?v={version}")).body == cover);
     let reply = app.send("DELETE", "/api/playlists/Web/cover", Some(&app.origin()), "", b"");
     assert_eq!(changed(&reply.json(), "playlist", "Web")["cover"], Value::Null);
     assert_eq!(app.get("/api/playlists/Web/cover").status, 404);
     assert_eq!(
-        app.mutate(json!({"op": "remove_track_from_playlist", "name": "Web", "track": track})).0,
+        app.mutate(json!({"op": "remove_track_from_playlist", "name": "Web", "track": track}))
+            .0,
         200
     );
     assert_eq!(get_playlist_tracks(c, "Web").unwrap().len(), 0);
-    assert_eq!(app.mutate(json!({"op": "rename_playlist", "name": "Web", "new_name": "Web 2"})).0, 200);
+    assert_eq!(
+        app.mutate(json!({"op": "rename_playlist", "name": "Web", "new_name": "Web 2"}))
+            .0,
+        200
+    );
     assert_eq!(app.mutate(json!({"op": "delete_playlist", "name": "Web 2"})).0, 200);
     assert!(get_playlist(c, "Web 2").unwrap().is_none());
 
@@ -442,7 +511,10 @@ fn test_web_writes() {
     assert_eq!(reply.status, 403);
     let reply = app.send("PUT", &url, Some(&app.origin()), "image/jpeg", &cover);
     assert_eq!(reply.status, 200);
-    let version = changed(&reply.json(), "release", &release_1)["cover"].as_str().unwrap().to_owned();
+    let version = changed(&reply.json(), "release", &release_1)["cover"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let full = app.get(&format!("{url}?v={version}"));
     assert_eq!((full.status, full.header("content-type")), (200, "image/jpeg"));
     assert_eq!(full.header("cache-control"), "public, max-age=31536000, immutable");
@@ -502,9 +574,16 @@ fn test_web_configuration() {
     assert_eq!(app.mutate(columns).0, 200);
     let widths = json!({"op": "set_ui", "key": "tables.releases.widths", "value": {"title": 320}});
     assert_eq!(app.mutate(widths).0, 200);
-    assert_eq!(app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": 0.5})).0, 200);
+    assert_eq!(
+        app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": 0.5}))
+            .0,
+        200
+    );
     let expected = text
-        .replace("sidebar_width = 200 # Narrow.\n", "sidebar_width = 240 # Narrow.\ndetail_split = 0.5\n")
+        .replace(
+            "sidebar_width = 200 # Narrow.\n",
+            "sidebar_width = 240 # Narrow.\ndetail_split = 0.5\n",
+        )
         .replace(
             "sort = [\"-added_at\"]\n\n",
             "sort = [\"artists\", \"-year\"]\nwidths = { title = 320 }\n\n\
@@ -524,7 +603,11 @@ fn test_web_configuration() {
         })
     );
     // Null unsets an option.
-    assert_eq!(app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": null})).0, 200);
+    assert_eq!(
+        app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": null}))
+            .0,
+        200
+    );
     let expected = expected.replace("detail_split = 0.5\n", "");
     assert_eq!(fs::read_to_string(config_path).unwrap(), expected);
 
@@ -551,7 +634,10 @@ fn test_web_configuration() {
     fs::set_permissions(config_path, permissions.clone()).unwrap();
     let (status, answer) = app.mutate(json!({"op": "set_ui", "key": "sidebar_width", "value": 300}));
     assert_eq!(status, 422);
-    assert!(answer["error"].as_str().unwrap().contains("The setting was not saved"), "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("The setting was not saved"),
+        "{answer}"
+    );
     assert_eq!(ui(&app)["sidebar_width"], 240);
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
@@ -563,7 +649,12 @@ fn test_web_configuration() {
     fs::write(config_path, edited).unwrap();
     music(app.library, &["web", "reload"]).run();
     assert!(retry_for(TIMEOUT, || app.get("/api/manifest").status == 403));
-    let reply = app.agent.get(app.url("/api/manifest")).header("Host", "music.example").call().unwrap();
+    let reply = app
+        .agent
+        .get(app.url("/api/manifest"))
+        .header("Host", "music.example")
+        .call()
+        .unwrap();
     assert_eq!(reply.status(), 200);
 
     // An invalid configuration is rejected, and the server keeps the one that it has.
@@ -574,6 +665,10 @@ fn test_web_configuration() {
     // `web stop` stops the daemon.
     fs::write(config_path, expected).unwrap();
     music(app.library, &["web", "stop"]).run();
-    assert!(retry_for(TIMEOUT, || app.agent.get(app.url("/api/manifest")).call().is_err()));
+    assert!(retry_for(TIMEOUT, || app
+        .agent
+        .get(app.url("/api/manifest"))
+        .call()
+        .is_err()));
     music(app.library, &["web", "stop"]).exits(1).run();
 }

@@ -10,6 +10,11 @@ Commands are grouped by the resource that they act on, so most commands have the
   - `fs reload`: Apply the current configuration file to the mounted virtual filesystem without
     remounting it.
   - `fs unmount`: Unmount the virtual filesystem by invoking `umount`.
+- web/ _(see [Using the Web App](./WEB_APP.md))_
+  - `web serve`: Serve the web app at the configured `web.host` and `web.port`.
+  - `web reload`: Apply the current configuration file to the running web app without restarting
+    it.
+  - `web stop`: Stop the running web app.
 - cache/ _(see [Maintaining the Cache](./CACHE_MAINTENANCE.md))_
   - `cache update`: Scan the source directory and update the read cache with any changes.
   - `cache watch`: Start a watcher that updates the read cache whenever a file or directory in the

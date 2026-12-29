@@ -87,9 +87,9 @@ nav a{display:flex;justify-content:space-between;gap:8px;height:22px;align-items
 nav a span{overflow:hidden;text-overflow:ellipsis}nav a i,#facet i{font-style:normal;color:var(--faint);font-size:12px}
 nav a:hover{background:var(--hover)}nav a[aria-current]{background:var(--sel);color:#fff;font-weight:600}
 #facet{width:184px;border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}#facet input{margin:8px 8px 7px}
-#facet div{overflow:auto;flex:1;padding-bottom:84px;scrollbar-width:thin;scrollbar-color:#fff3 transparent}
-#facet button{display:flex;width:100%;height:22px;align-items:center;justify-content:space-between;padding:0 12px;gap:8px}#facet button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#facet button:hover{background:var(--hover)}#facet button[aria-pressed=true]{background:var(--sel);font-weight:600}
+#facet>.fs{overflow:auto;flex:1;padding-bottom:84px;scrollbar-width:thin;scrollbar-color:#fff3 transparent}
+#facet .vl button{display:flex;width:100%;height:22px;align-items:center;justify-content:space-between;padding:0 12px;gap:8px}#facet .vl button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#facet .vl button:hover{background:var(--hover)}#facet .vl button[aria-pressed=true]{background:var(--sel);font-weight:600}
 input.t{background:none;border:1px solid var(--out);border-radius:13px;height:26px;padding:0 11px;min-width:0}input.t::placeholder{color:#8f8f94}input.t:focus{outline:0;border-color:#fff}
 main{display:flex;flex-direction:column;min-width:0;min-height:0}
 #bar{display:flex;align-items:center;gap:6px 10px;padding:7px 10px 7px 14px;flex-wrap:wrap;min-height:41px}
@@ -244,3 +244,8 @@ img{object-fit:cover}
 .scr{animation:scr .18s var(--e)}@keyframes scr{0%{opacity:0;transform:scale(.97)}}
 .ps{background:var(--bg);animation:scr .2s var(--e)}
 }
+#app>*{grid-row:1}
+.row{padding-right:10px}
+#facet>.fh{display:flex;align-items:center;flex:none}
+#facet>.fh input{flex:1;width:auto}
+#facet>.fh .ib{margin-right:6px;flex:none}

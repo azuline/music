@@ -351,9 +351,9 @@ function Facet({ kind, values }: { kind: string; values: { value: string; count:
   const list = kind === "collage" || kind === "playlist" ? kind : null;
   return (
     <section id="facet" aria-label="Browse values">
-      <div className="flex items-center">
+      <div className="fh">
         <input
-          className="t flex-1"
+          className="t"
           type="search"
           placeholder={`Filter ${kind}s`}
           aria-label={`Filter ${kind}s`}
@@ -362,7 +362,7 @@ function Facet({ kind, values }: { kind: string; values: { value: string; count:
         />
         {list && (
           <button
-            className="ib mr-1"
+            className="ib"
             aria-label={`New ${list}`}
             onClick={() =>
               void (list === "collage" ? newCollage() : newPlaylist()).then((name) => name && setUrl({ facet: name }))
@@ -373,6 +373,7 @@ function Facet({ kind, values }: { kind: string; values: { value: string; count:
         )}
       </div>
       <VirtualList
+        className="fs"
         rows={rows}
         rowHeight={ROW}
         render={({ value, count }, _, position) => (
@@ -760,8 +761,8 @@ export function Desktop() {
         }
       >
         <Nav />
-        <i className="vs" role="separator" aria-orientation="vertical" aria-label="Sidebar width" onPointerDown={dragSidebar} />
-        {faceted && data.values ? <Facet kind={entity} values={data.values} /> : <span />}
+        <i className="vs" style={{ gridColumn: 2 }} role="separator" aria-orientation="vertical" aria-label="Sidebar width" onPointerDown={dragSidebar} />
+        {faceted && data.values ? <Facet kind={entity} values={data.values} /> : null}
         <main>
           <div id="bar">
             <h1 id="h">{title}</h1>
@@ -834,7 +835,7 @@ export function Desktop() {
             </p>
           )}
         </main>
-        <i className="vs" role="separator" aria-orientation="vertical" aria-label="Final column width" onPointerDown={dragDetail} />
+        <i className="vs" style={{ gridColumn: 5 }} role="separator" aria-orientation="vertical" aria-label="Final column width" onPointerDown={dragDetail} />
         <Inspector
           release={selectedRelease}
           track={selectedTrack?.id ?? null}

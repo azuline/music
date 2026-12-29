@@ -84,7 +84,10 @@ use crate::tracks::find_tracks_matching_rule;
 #[derive(Debug)]
 pub enum WebError {
     /// The server could not listen on its address.
-    Bind { address: String, source: io::Error },
+    Bind {
+        address: String,
+        source: io::Error,
+    },
     Io(io::Error),
 }
 
@@ -282,7 +285,11 @@ fn kind_of(kind: &str) -> Option<&'static str> {
 }
 
 fn short_hash(data: &[u8]) -> String {
-    Sha256::digest(data).iter().take(8).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data)
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A value that changes when the file at a path does, or None if there is no file. It stands in
@@ -481,24 +488,68 @@ fn load_units(c: &Config) -> Result<BTreeMap<UnitKey, Arc<Unit>>, String> {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Mutation {
-    SetReleaseNew { id: String, value: bool },
-    SetReleaseFavorite { id: String, value: bool },
-    SetReleaseRating { id: String, value: Option<i64> },
-    DeleteRelease { id: String },
-    DeleteReleaseCover { id: String },
-    CreateCollage { name: String },
-    RenameCollage { name: String, new_name: String },
-    DeleteCollage { name: String },
-    AddReleaseToCollage { name: String, release: String },
-    RemoveReleaseFromCollage { name: String, release: String },
-    CreatePlaylist { name: String },
-    RenamePlaylist { name: String, new_name: String },
-    DeletePlaylist { name: String },
-    AddTrackToPlaylist { name: String, track: String },
-    RemoveTrackFromPlaylist { name: String, track: String },
-    DeletePlaylistCover { name: String },
+    SetReleaseNew {
+        id: String,
+        value: bool,
+    },
+    SetReleaseFavorite {
+        id: String,
+        value: bool,
+    },
+    SetReleaseRating {
+        id: String,
+        value: Option<i64>,
+    },
+    DeleteRelease {
+        id: String,
+    },
+    DeleteReleaseCover {
+        id: String,
+    },
+    CreateCollage {
+        name: String,
+    },
+    RenameCollage {
+        name: String,
+        new_name: String,
+    },
+    DeleteCollage {
+        name: String,
+    },
+    AddReleaseToCollage {
+        name: String,
+        release: String,
+    },
+    RemoveReleaseFromCollage {
+        name: String,
+        release: String,
+    },
+    CreatePlaylist {
+        name: String,
+    },
+    RenamePlaylist {
+        name: String,
+        new_name: String,
+    },
+    DeletePlaylist {
+        name: String,
+    },
+    AddTrackToPlaylist {
+        name: String,
+        track: String,
+    },
+    RemoveTrackFromPlaylist {
+        name: String,
+        track: String,
+    },
+    DeletePlaylistCover {
+        name: String,
+    },
     /// Set an option of `[web.ui]`: `key` is its path below that table. Null unsets the option.
-    SetUi { key: String, value: Value },
+    SetUi {
+        key: String,
+        value: Value,
+    },
 }
 
 enum MutationError {
@@ -543,9 +594,7 @@ impl IntoResponse for MutationError {
 /// there succeeds: creating what exists, deleting what is gone, renaming what was renamed.
 fn apply_mutation(c: &Config, config_path: &Path, mutation: Mutation) -> Result<Option<Config>, MutationError> {
     use MutationError::Refused;
-    let _lock = try_write_lock(c, WRITE_LOCK_TIMEOUT)
-        ?
-        .ok_or(MutationError::Busy)?;
+    let _lock = try_write_lock(c, WRITE_LOCK_TIMEOUT)?.ok_or(MutationError::Busy)?;
     let has_release = |id: &str| Ok::<_, MutationError>(get_release(c, id)?.is_some());
     let has_collage = |name: &str| Ok::<_, MutationError>(get_collage(c, name)?.is_some());
     let has_playlist = |name: &str| Ok::<_, MutationError>(get_playlist(c, name)?.is_some());
@@ -618,7 +667,10 @@ fn validate_name(name: &str) -> Result<(), MutationError> {
 }
 
 /// The table at a key of a table of the configuration file, created if it is not there.
-fn child_table<'a>(parent: &'a mut dyn toml_edit::TableLike, key: &str) -> Result<&'a mut dyn toml_edit::TableLike, String> {
+fn child_table<'a>(
+    parent: &'a mut dyn toml_edit::TableLike,
+    key: &str,
+) -> Result<&'a mut dyn toml_edit::TableLike, String> {
     if !parent.contains_key(key) {
         let mut table = toml_edit::Table::new();
         // Written as `[web.ui]`, without a `[web]` of its own.
@@ -676,9 +728,9 @@ fn set_ui_option(config_path: &Path, key: &str, value: &Value) -> Result<Config,
     }
 
     // Edit the file itself, and not a symlink to it.
-    let config_path = fs::canonicalize(config_path).map_err(|e| format!("Failed to read the configuration file: {e}"))?;
-    let text =
-        fs::read_to_string(&config_path).map_err(|e| format!("Failed to read the configuration file: {e}"))?;
+    let config_path =
+        fs::canonicalize(config_path).map_err(|e| format!("Failed to read the configuration file: {e}"))?;
+    let text = fs::read_to_string(&config_path).map_err(|e| format!("Failed to read the configuration file: {e}"))?;
     let mut document: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e| format!("Failed to read the configuration file: {e}"))?;
@@ -722,10 +774,9 @@ fn set_ui_option(config_path: &Path, key: &str, value: &Value) -> Result<Config,
         Ok(config) => config,
         Err(e) => {
             let _ = fs::remove_file(&temporary);
-            return Err(e.to_string().replace(
-                &temporary.display().to_string(),
-                &config_path.display().to_string(),
-            ));
+            return Err(e
+                .to_string()
+                .replace(&temporary.display().to_string(), &config_path.display().to_string()));
         }
     };
     fs::rename(&temporary, &config_path).map_err(|e| {
@@ -877,7 +928,12 @@ struct CoverQuery {
 }
 
 fn image_content_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|x| x.to_str()).map(str::to_lowercase).as_deref() {
+    match path
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
@@ -1035,7 +1091,10 @@ async fn get_bundle(method: Method, uri: axum::http::Uri, headers: HeaderMap) ->
     }
     let (path, file) = match BUNDLE.get_file(path) {
         Some(file) => (path, file),
-        None => ("index.html", BUNDLE.get_file("index.html").expect("the bundle has an index")),
+        None => (
+            "index.html",
+            BUNDLE.get_file("index.html").expect("the bundle has an index"),
+        ),
     };
     // The files keep their names across builds, so the browser asks each time whether its copy is
     // still the current one.
@@ -1117,7 +1176,9 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/mutations", post(post_mutation))
         .route(
             "/api/releases/{id}/cover",
-            get(get_release_cover).put(put_release_cover).delete(delete_release_cover),
+            get(get_release_cover)
+                .put(put_release_cover)
+                .delete(delete_release_cover),
         )
         .route(
             "/api/playlists/{name}/cover",
