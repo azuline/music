@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import appdirs
 
 from music._rust import (
+    VERSION as VERSION,
     ArtistDoesNotExistError as ArtistDoesNotExistError,
     DescriptorDoesNotExistError as DescriptorDoesNotExistError,
     GenreDoesNotExistError as GenreDoesNotExistError,
@@ -28,9 +29,6 @@ from music._rust import (
 
 if TYPE_CHECKING:
     pass
-
-with (Path(__file__).parent / ".version").open("r") as fp:
-    VERSION = fp.read().strip()
 
 
 @dataclasses.dataclass

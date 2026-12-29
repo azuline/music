@@ -1,8 +1,7 @@
 [package]
 name = "music"
 description = "A music manager with a virtual filesystem: tags, read cache, rules engine, command line, virtual filesystem, and watcher."
-# The version of the project. The Nix packages and the Python package read it from here.
-version = "1.0.0"
+version.workspace = true
 edition = "2024"
 license = "Apache-2.0"
 authors = ["blissful <blissful@sunsetglow.net>"]
@@ -48,6 +47,10 @@ workspace = true
 [workspace]
 resolver = "3"
 members = ["music-py"]
+
+[workspace.package]
+# The version of the project. The Nix packages and the Python package read it from here.
+version = "1.0.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
