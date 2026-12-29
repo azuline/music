@@ -2692,18 +2692,31 @@ mod tests {
         read_audio_file_state(false, path).unwrap().needs_tag_flush
     }
 
-    /// A copy of a file of `testdata/EmptyTags`. They are the first 200 milliseconds of the files
-    /// of `testdata/Tagger`, flushed by `AudioTags` and then edited with Mutagen, which can write an
-    /// empty value.
-    fn empty_tags_file(test: &str, filename: &str) -> PathBuf {
+    /// A copy of a file of a directory of `testdata`.
+    fn fixture_file(directory: &str, test: &str, filename: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("music-audiotags-{}-{test}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(filename);
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/EmptyTags")
+            .join("testdata")
+            .join(directory)
             .join(filename);
         std::fs::copy(source, &path).unwrap();
         path
+    }
+
+    /// A copy of a file of `testdata/EmptyTags`. They are the first 200 milliseconds of the files
+    /// of `testdata/Tagger`, flushed by `AudioTags` and then edited with Mutagen, which can write an
+    /// empty value.
+    fn empty_tags_file(test: &str, filename: &str) -> PathBuf {
+        fixture_file("EmptyTags", test, filename)
+    }
+
+    /// A copy of a file of `testdata/Layouts`. They are the first 200 milliseconds of the files of
+    /// `testdata/Tagger`, saved by Mutagen without padding (`unpadded`) or without tags
+    /// (`untagged`).
+    fn layout_file(test: &str, filename: &str) -> PathBuf {
+        fixture_file("Layouts", test, filename)
     }
 
     #[test]
@@ -3447,6 +3460,154 @@ mod tests {
             for (key, _) in aliases {
                 assert_eq!(RawTags::read(&path, key), None, "{filename} {key}");
             }
+        }
+    }
+
+    /// The title of a file, as the tag library reads it without going through `AudioTags`.
+    fn raw_title(path: &Path) -> String {
+        let raw = RawTags::open(path);
+        let key = match &raw.file {
+            AudioFile::Mp3(_) => "TIT2",
+            AudioFile::Mp4(_) => "\u{a9}nam",
+            AudioFile::Flac(_) | AudioFile::Vorbis(_) | AudioFile::Opus(_) => "title",
+        };
+        raw.get(key).unwrap().remove(0)
+    }
+
+    /// A flush writes the tags into the padding of the file, instead of rewriting the file, and the
+    /// files that it writes that way are well-formed.
+    #[test]
+    fn test_flush_writes_in_place() {
+        for filename in ["track1.flac", "track2.m4a", "track3.mp3"] {
+            let path = test_file("flush_writes_in_place", filename);
+            let duration = RawTags::open(&path).file.duration();
+            let flush_title = |title: &str| -> u64 {
+                let mut af = AudioTags::from_file(&path).unwrap();
+                af.tracktitle = Some(title.to_owned());
+                af.flush(false, true).unwrap();
+                // Our read, the read of the tag library, and the audio all survive the write.
+                assert_eq!(AudioTags::from_file(&path).unwrap(), af, "{filename}");
+                assert_eq!(raw_title(&path), title, "{filename}");
+                assert_eq!(RawTags::open(&path).file.duration(), duration, "{filename}");
+                std::fs::metadata(&path).unwrap().len()
+            };
+
+            // The first write may rewrite the file, which leaves padding behind the tags.
+            let size = flush_title("Title");
+            // Tags that grow and shrink within the padding leave the size of the file alone. Each
+            // length leaves a different amount of padding, including amounts that are too small to
+            // be padding.
+            for n in 0..48 {
+                assert_eq!(flush_title(&format!("{}b", "a".repeat(n))), size, "{filename} {n}");
+            }
+            assert_eq!(flush_title("Title"), size, "{filename}");
+
+            // Tags that outgrow the padding grow the file, and leave new padding for the next
+            // writes.
+            let large = flush_title(&"c".repeat(50_000));
+            assert!(large > size + 50_000, "{filename}");
+            assert_eq!(flush_title(&"c".repeat(50_100)), large, "{filename}");
+            assert_eq!(flush_title("Title"), large, "{filename}");
+        }
+    }
+
+    /// The size of an ID3v2 tag as its header stores it: 7 bits per byte.
+    fn syncsafe(size: usize) -> [u8; 4] {
+        [21, 14, 7, 0].map(|shift| ((size >> shift) & 0x7f) as u8)
+    }
+
+    /// A flush handles the files that have no space for the tags where we look for it.
+    #[test]
+    fn test_flush_in_place_file_layouts() {
+        let flush_twice = |path: &Path| {
+            for title in ["First", "Second Title"] {
+                let mut af = AudioTags::from_file(path).unwrap();
+                af.tracktitle = Some(title.to_owned());
+                af.flush(false, true).unwrap();
+                let read = AudioTags::from_file(path).unwrap();
+                assert_eq!(read.tracktitle.as_deref(), Some(title), "{}", path.display());
+                assert_eq!(raw_title(path), title, "{}", path.display());
+            }
+        };
+        let tagged_mp3 = std::fs::read(test_file("flush_layouts", "track3.mp3")).unwrap();
+        let dir = std::env::temp_dir().join(format!("music-audiotags-{}-flush_layouts", std::process::id()));
+
+        // An MP3 file without tags.
+        assert_eq!(&tagged_mp3[..3], b"ID3");
+        let id3v2_size = tagged_mp3[6..10]
+            .iter()
+            .fold(0, |size, byte| (size << 7) | usize::from(*byte));
+        let mut untagged = tagged_mp3[10 + id3v2_size..].to_vec();
+        if untagged[untagged.len() - 128..].starts_with(b"TAG") {
+            untagged.truncate(untagged.len() - 128);
+        }
+        let path = dir.join("untagged.mp3");
+        std::fs::write(&path, &untagged).unwrap();
+        assert_eq!(AudioTags::from_file(&path).unwrap().tracktitle, None);
+        flush_twice(&path);
+
+        // An MP3 file without tags, whose audio starts behind padding. It is read as what its
+        // extension says it is.
+        let path = dir.join("zeros.mp3");
+        std::fs::write(&path, [vec![0; 4096], untagged.clone()].concat()).unwrap();
+        assert_eq!(AudioTags::from_file(&path).unwrap().tracktitle, None);
+
+        // An MP3 file with an ID3v1 tag behind the audio, which is written along with the ID3v2
+        // tag.
+        let mut id3v1 = b"TAGTrack 3".to_vec();
+        id3v1.resize(127, 0);
+        id3v1.push(255);
+        let path = dir.join("v1.mp3");
+        std::fs::write(&path, [tagged_mp3, id3v1].concat()).unwrap();
+        flush_twice(&path);
+        let content = std::fs::read(&path).unwrap();
+        assert!(content[content.len() - 128..].starts_with(b"TAGSecond Title\0"));
+
+        // A FLAC file without padding, and one whose only metadata is the stream info.
+        flush_twice(&layout_file("flush_layouts", "unpadded.flac"));
+        let path = layout_file("flush_layouts", "untagged.flac");
+        assert_eq!(AudioTags::from_file(&path).unwrap().tracktitle, None);
+        flush_twice(&path);
+
+        // A FLAC file with an ID3v2 tag in front of it, which stays there. The tag has the FLAC
+        // marker in its text.
+        let text = b"\x03ID3 fLaC Title";
+        let frame = [b"TIT2", &syncsafe(text.len())[..], &[0, 0], text].concat();
+        let header = [b"ID3\x04\x00\x00", &syncsafe(frame.len())[..], &frame].concat();
+        let flac = std::fs::read(test_file("flush_layouts", "track1.flac")).unwrap();
+        let path = dir.join("id3.flac");
+        std::fs::write(&path, [header.clone(), flac].concat()).unwrap();
+        for title in ["First", "Second Title"] {
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.tracktitle = Some(title.to_owned());
+            af.flush(false, true).unwrap();
+            assert_eq!(AudioTags::from_file(&path).unwrap(), af);
+            assert!(
+                std::fs::read(&path)
+                    .unwrap()
+                    .starts_with(&[&header[..], b"fLaC"].concat())
+            );
+        }
+
+        // An M4A file without padding, and one without tags.
+        flush_twice(&layout_file("flush_layouts", "unpadded.m4a"));
+        let path = layout_file("flush_layouts", "untagged.m4a");
+        assert_eq!(AudioTags::from_file(&path).unwrap().tracktitle, None);
+        flush_twice(&path);
+    }
+
+    /// Tags which are larger than the part of the file that we read first are read.
+    #[test]
+    fn test_read_large_tags() {
+        for filename in ["track1.flac", "track2.m4a", "track3.mp3"] {
+            let path = test_file("read_large_tags", filename);
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.tracktitle = Some("t".repeat(300_000));
+            af.genre = vec!["g".repeat(300_000), "Last Genre".to_owned()];
+            af.flush(false, true).unwrap();
+
+            assert!(AudioTags::from_file(&path).unwrap() == af, "{filename}");
+            assert!(raw_title(&path) == "t".repeat(300_000), "{filename}");
         }
     }
 }
