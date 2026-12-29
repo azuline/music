@@ -540,6 +540,15 @@ mod tests {
     }
 
     #[test]
+    fn test_sanitize_diacritics() {
+        assert_eq!(sanitize_dirname_within("Préludes", None, true), "Preludes");
+        assert_eq!(sanitize_filename_within("Préludes.mp3", None, true), "Preludes.mp3");
+        // The diacritics are kept unless they are asked to go.
+        assert_eq!(sanitize_dirname_within("Préludes", None, false), "Préludes");
+        assert_eq!(sanitize_filename_within("Préludes.mp3", None, false), "Préludes.mp3");
+    }
+
+    #[test]
     fn test_artist_mapping_all() {
         let a = |name: &str| Artist::new(name);
         let alias = Artist {
