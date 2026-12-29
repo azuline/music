@@ -5,13 +5,6 @@
 , py-deps
 }:
 
-, version
-, py-deps
-}:
-
-let
-  crate = dir: lib.fileset.fileFilter (file: file.hasExt "rs" || file.name == "Cargo.toml") dir;
-in
 python-pin.pkgs.buildPythonPackage {
   pname = "music";
   version = version;
