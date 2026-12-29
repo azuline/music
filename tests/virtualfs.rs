@@ -7,12 +7,17 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use music::audiotags::AudioTags;
-use music::cache::connect;
+use music::cache::{connect, list_collages, list_playlists, update_cache};
 use music::collages::add_release_to_collage;
+use music::common::{Artist, ArtistMapping};
 use music::testing::{TestLibrary, retry_for};
+use music::virtualfs::{FsError, VirtualFS};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::common::{TIMEOUT, entry_names, mount};
 
@@ -434,4 +439,230 @@ fn test_write_files() {
         AudioTags::from_file(&path).unwrap().tracktitle.as_deref(),
         Some("Hahahaha!!")
     );
+}
+
+/// Copy with `cp`, which is the tool that a user copies with.
+fn cp(flags: &str, from: &Path, to: &Path) {
+    let status = Command::new("cp").arg(flags).arg(from).arg(to).status().unwrap();
+    assert!(status.success(), "cp {flags} {} {}", from.display(), to.display());
+}
+
+#[test]
+fn test_collage_actions() {
+    let library = TestLibrary::seeded();
+    let root = library.mount_dir();
+    let collages = library.source_dir().join("!collages");
+    let Some(_mount) = mount(&library) else { return };
+    // Create collage.
+    fs::create_dir(root.join("7. Collages/New Tee")).unwrap();
+    assert!(collages.join("New Tee.toml").is_file());
+    // Rename collage.
+    fs::rename(root.join("7. Collages/New Tee"), root.join("7. Collages/New Jeans")).unwrap();
+    assert!(collages.join("New Jeans.toml").is_file());
+    assert!(!collages.join("New Tee.toml").exists());
+    // Add release to collage.
+    let collage_dir = root.join("7. Collages/New Jeans");
+    let release_dir = collage_dir.join(format!("1. {R1_VNAME}"));
+    cp("-rp", &root.join("1. Releases").join(R1_VNAME), &release_dir);
+    assert!(release_dir.is_dir());
+    assert!(release_dir.join("01. Track 1.m4a").is_file());
+    let collage = || fs::read_to_string(collages.join("New Jeans.toml")).unwrap();
+    assert!(collage().contains("r1"));
+    // Delete release from collage. The directory still resolves for a grace period.
+    fs::remove_dir(&release_dir).unwrap();
+    assert!(release_dir.exists());
+    assert!(!ls(&collage_dir, "").contains(&format!("1. {R1_VNAME}")));
+    assert!(!collage().contains("r1"));
+    // Delete collage.
+    fs::remove_dir(&collage_dir).unwrap();
+    assert!(!collages.join("New Jeans.toml").exists());
+}
+
+/// A release can be added to a collage from any view, whatever the name of the new directory.
+#[test]
+fn test_add_collage_release_with_any_dirname() {
+    let library = TestLibrary::seeded();
+    let root = library.mount_dir();
+    let Some(_mount) = mount(&library) else { return };
+    cp(
+        "-r",
+        &root.join("1. Releases").join(R1_VNAME),
+        &root.join("7. Collages/Ruby Red/LALA HAHA"),
+    );
+    let release_dir = root.join("7. Collages/Ruby Red").join(format!("1. {R1_VNAME}"));
+    assert!(release_dir.is_dir());
+    assert!(release_dir.join(".rose.r1.toml").is_file());
+}
+
+#[test]
+fn test_playlist_actions() {
+    let library = TestLibrary::new();
+    let root = library.mount_dir();
+    let playlists = library.source_dir().join("!playlists");
+    let release_dir = root.join("1. Releases/BLACKPINK - 1990. I Love Blackpink [NEW]");
+    let filename = "01. Track 1.m4a";
+    let Some(_mount) = mount(&library) else { return };
+    // Create playlist.
+    fs::create_dir(root.join("8. Playlists/New Tee")).unwrap();
+    assert!(playlists.join("New Tee.toml").is_file());
+    // Rename playlist.
+    let playlist_dir = root.join("8. Playlists/New Jeans");
+    fs::rename(root.join("8. Playlists/New Tee"), &playlist_dir).unwrap();
+    assert!(playlists.join("New Jeans.toml").is_file());
+    assert!(!playlists.join("New Tee.toml").exists());
+    // Add track to playlist. A plain copy stops after it closes the file, but `cp -p` then sets
+    // the attributes of the file that it wrote, which fails if the file vanishes once it is
+    // closed. So the written file lingers as a ghost file.
+    cp("-p", &release_dir.join(filename), &playlist_dir.join(filename));
+    // The attributes of the ghost file are served.
+    assert!(playlist_dir.join(filename).is_file());
+    let track = playlist_dir.join("1. BLACKPINK - Track 1.m4a");
+    assert!(track.is_file());
+    let playlist = || fs::read_to_string(playlists.join("New Jeans.toml")).unwrap();
+    assert!(playlist().contains("BLACKPINK - Track 1"));
+    // Delete track from playlist.
+    fs::remove_file(&track).unwrap();
+    assert!(!track.exists());
+    assert!(!playlist().contains("BLACKPINK - Track 1"));
+    // Delete playlist.
+    fs::remove_dir(&playlist_dir).unwrap();
+    assert!(!playlists.join("New Jeans.toml").exists());
+}
+
+fn nfd(name: &str) -> String {
+    name.nfd().collect()
+}
+
+/// A library with names outside of ASCII: a release, its artist and label, and a collage and a
+/// playlist whose files have decomposed names, as programs on macOS often create them.
+fn unicode_library() -> TestLibrary {
+    let library = TestLibrary::new();
+    let c = &library.config;
+    let source_dir = library.source_dir();
+    for filename in ["01.m4a", "02.m4a"] {
+        let mut tags = AudioTags::from_file(&source_dir.join("Test Release 1").join(filename)).unwrap();
+        let artists = ArtistMapping {
+            main: vec![Artist::new("Hallé")],
+            ..ArtistMapping::default()
+        };
+        tags.releasetitle = Some("Ænima é".to_owned());
+        tags.label = vec!["Édition".to_owned()];
+        tags.releaseartists = artists.clone();
+        tags.trackartists = artists;
+        tags.flush(c.write_parent_genres, true).unwrap();
+    }
+    for (from, to) in [
+        ("!collages/Rose Gold.toml", "!collages/Rosé.toml"),
+        ("!playlists/Lala Lisa.toml", "!playlists/Café.toml"),
+        ("!playlists/Lala Lisa.jpg", "!playlists/Café.jpg"),
+    ] {
+        fs::rename(source_dir.join(from), source_dir.join(nfd(to))).unwrap();
+    }
+    update_cache(c, false, false).unwrap();
+    library
+}
+
+/// A program that decomposes names, like Finder does, can use every path that we list in NFC.
+#[test]
+fn test_nfd_paths() {
+    let library = unicode_library();
+    let root = library.mount_dir();
+    let release = "Hallé - 1990. Ænima é [NEW]";
+    let Some(_mount) = mount(&library) else { return };
+    for parent in ["1. Releases", "2. Artists/Hallé", "5. Labels/Édition"] {
+        assert!(ls(&root, &nfd(parent)).contains(release), "{parent}");
+        let track = root.join(nfd(&format!("{parent}/{release}/01. Track 1.m4a")));
+        assert!(fs::read(&track).unwrap().iter().any(|byte| *byte != 0), "{parent}");
+    }
+    assert_eq!(entry_names(&root.join("7. Collages")), ["Rosé"]);
+    assert_eq!(entry_names(&root.join("8. Playlists")), ["Café"]);
+    assert!(root.join(nfd("7. Collages/Rosé")).is_dir());
+    assert!(root.join(nfd("8. Playlists/Café/cover.jpg")).is_file());
+
+    // Create, fill, rename, and delete with NFD names.
+    fs::create_dir(root.join(nfd("7. Collages/Olé"))).unwrap();
+    assert!(library.source_dir().join("!collages/Olé.toml").is_file());
+    cp(
+        "-r",
+        &root.join(nfd(&format!("1. Releases/{release}"))),
+        &root.join(nfd(&format!("7. Collages/Olé/{release}"))),
+    );
+    assert!(root.join(format!("7. Collages/Olé/1. {release}")).is_dir());
+    fs::rename(root.join(nfd("7. Collages/Olé")), root.join(nfd("7. Collages/Voilà"))).unwrap();
+    assert_eq!(ls(&root, "7. Collages"), set(&["Rosé", "Voilà"]));
+    fs::remove_dir(root.join(nfd("7. Collages/Voilà"))).unwrap();
+    fs::remove_dir(root.join(nfd("7. Collages/Rosé"))).unwrap();
+    assert_eq!(entry_names(&root.join("7. Collages")), Vec::<String>::new());
+
+    // Rename a playlist whose files on disk have NFD names.
+    fs::rename(root.join(nfd("8. Playlists/Café")), root.join(nfd("8. Playlists/Thé"))).unwrap();
+    assert_eq!(ls(&library.source_dir(), "!playlists"), set(&["Thé.toml", "Thé.jpg"]));
+}
+
+/// The inode of the root of the virtual filesystem.
+const ROOT_INODE: u64 = 1;
+
+/// The inode of a path, found by looking up each name of it.
+fn walk(vfs: &mut VirtualFS, path: &str) -> Result<u64, FsError> {
+    path.split('/')
+        .try_fold(ROOT_INODE, |inode, name| Ok(vfs.lookup(inode, name.as_bytes())?.ino))
+}
+
+/// The entries of an open directory, without `.` and `..`, and their inodes.
+fn read_entries(vfs: &mut VirtualFS, fh: u64) -> Vec<(String, u64)> {
+    let mut entries: Vec<(String, u64)> = vfs
+        .readdir(fh, 0)
+        .into_iter()
+        .filter(|(name, _, _)| name != "." && name != "..")
+        .map(|(name, attributes, _)| (name, attributes.ino))
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// The names of the entries of a directory.
+fn list(vfs: &mut VirtualFS, inode: u64) -> Vec<String> {
+    let fh = vfs.opendir(inode).unwrap();
+    let entries = read_entries(vfs, fh);
+    vfs.releasedir(fh);
+    entries.into_iter().map(|(name, _)| name).collect()
+}
+
+/// NFD names against the FUSE operations without a mount: the CI of macOS cannot mount a FUSE
+/// filesystem, and the host filesystem there treats names differently than on Linux.
+#[test]
+fn test_nfd_operations() {
+    let library = unicode_library();
+    let c = &library.config;
+    let mut vfs = VirtualFS::new(Arc::new(c.clone()));
+    let vfs = &mut vfs;
+    let release = "Hallé - 1990. Ænima é [NEW]";
+    for parent in ["1. Releases", "2. Artists/Hallé", "5. Labels/Édition"] {
+        // Look up before listing, so that the lookup is not served from the cache of the listing.
+        let inode = walk(vfs, &nfd(&format!("{parent}/{release}"))).unwrap();
+        let parent_inode = walk(vfs, &nfd(parent)).unwrap();
+        let fh = vfs.opendir(parent_inode).unwrap();
+        assert!(read_entries(vfs, fh).contains(&(release.to_owned(), inode)), "{parent}");
+        vfs.releasedir(fh);
+        let track = walk(vfs, &nfd(&format!("{parent}/{release}/01. Track 1.m4a"))).unwrap();
+        let fh = vfs.open(track, libc::O_RDONLY).unwrap();
+        assert!(vfs.read(fh, 0, 256).unwrap().iter().any(|byte| *byte != 0), "{parent}");
+        vfs.release(fh).unwrap();
+    }
+    let collages = walk(vfs, "7. Collages").unwrap();
+    let playlists = walk(vfs, "8. Playlists").unwrap();
+    vfs.mkdir(collages, nfd("Olé").as_bytes()).unwrap();
+    vfs.rename(collages, nfd("Olé").as_bytes(), collages, nfd("Voilà").as_bytes())
+        .unwrap();
+    vfs.rename(playlists, nfd("Café").as_bytes(), playlists, nfd("Thé").as_bytes())
+        .unwrap();
+    assert_eq!(list(vfs, collages), ["Rosé", "Voilà"]);
+    assert_eq!(list_collages(c).unwrap(), ["Rosé", "Voilà"]);
+    assert_eq!(list(vfs, playlists), ["Thé"]);
+    assert_eq!(list_playlists(c).unwrap(), ["Thé"]);
+    let playlist = walk(vfs, &nfd("8. Playlists/Thé")).unwrap();
+    assert!(list(vfs, playlist).contains(&"cover.jpg".to_owned()));
+    vfs.rmdir(collages, nfd("Rosé").as_bytes()).unwrap();
+    vfs.rmdir(collages, nfd("Voilà").as_bytes()).unwrap();
+    assert_eq!(list(vfs, collages), Vec::<String>::new());
 }
