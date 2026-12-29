@@ -1535,7 +1535,7 @@ mod tests {
     use super::*;
     use crate::audiotags::tests::RawTags;
     use crate::cache::{get_tracks_of_release, list_releases, update_cache};
-    use crate::rule_parser::Matcher;
+    use crate::rule_parser::{Matcher, Pattern};
     use crate::templates::PathTemplate;
     use crate::testing::TestLibrary;
 
@@ -2766,5 +2766,244 @@ mod tests {
         for tags in library.tags("Test Release 2") {
             assert_eq!(tags.tracktitle.as_deref(), Some("Bop"));
         }
+    }
+
+    fn ids(releases: std::result::Result<Vec<Release>, RulesError>) -> Vec<String> {
+        let mut ids: Vec<String> = releases.unwrap().into_iter().map(|r| r.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// The IDs of the releases that the matcher matches, with the loose tracks.
+    fn find(c: &Config, matcher: &str) -> Vec<String> {
+        ids(find_releases_matching_rule(
+            c,
+            &Matcher::parse(matcher, "matcher").unwrap(),
+            true,
+        ))
+    }
+
+    /// The IDs of the releases that have a track which the matcher matches.
+    fn find_by_track(c: &Config, matcher: &str) -> Vec<String> {
+        ids(find_releases_with_matching_track(
+            c,
+            &Matcher::parse(matcher, "matcher").unwrap(),
+        ))
+    }
+
+    fn rejects_track_tag(c: &Config, matcher: &str) -> bool {
+        let matcher = Matcher::parse(matcher, "matcher").unwrap();
+        matches!(
+            find_releases_matching_rule(c, &matcher, true),
+            Err(RulesError::TrackTagNotAllowed(_))
+        )
+    }
+
+    /// Every release but the given ones.
+    fn all_but(everything: &[String], excluded: &[&str]) -> Vec<String> {
+        everything
+            .iter()
+            .filter(|id| !excluded.contains(&id.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn test_find_releases_matching_rule() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        for (matcher, expected) in [
+            ("'releasetitle:Release 2'", &["r2"][..]),
+            ("'artist:^Techno Man$'", &["r1"]),
+            ("'artist:Techno Man'", &["r1"]),
+            ("'genre:^Deep House$'", &["r1"]),
+            ("'genre:Deep House'", &["r1"]),
+            ("descriptor:^Wet$", &["r2"]),
+            ("descriptor:Wet", &["r2"]),
+            ("'label:^Native State$'", &["r2"]),
+            ("'label:Native State'", &["r2"]),
+            // Strict matchers respect case insensitivity, and do not treat an empty needle as no
+            // filter.
+            ("'label:^native state$:i'", &["r2"]),
+            ("'label:^native state$'", &[]),
+            ("label:^$", &[]),
+            // An empty value matches the releases that do not have the tag.
+            ("media:^$", &["r1", "r3", "r4"]),
+            ("artist:x", &[]),
+        ] {
+            assert_eq!(find(c, matcher), expected, "{matcher}");
+        }
+
+        // Case insensitive strict matchers also match child genres and aliases, like the case
+        // sensitive ones do.
+        let mut aliased = c.clone();
+        aliased.artist_aliases_map = IndexMap::from([("Abakus".to_owned(), vec!["Techno Man".to_owned()])]);
+        aliased.label_aliases_map = IndexMap::from([("Group".to_owned(), vec!["Native State".to_owned()])]);
+        for (matcher, expected) in [
+            ("genre:^electronic$", "r1"),
+            ("artist:^abakus$", "r1"),
+            ("releaseartist:^abakus$", "r1"),
+            ("label:^group$", "r2"),
+        ] {
+            assert!(find(&aliased, matcher).is_empty(), "{matcher}");
+            assert_eq!(find(&aliased, &format!("{matcher}:i")), [expected], "{matcher}");
+        }
+
+        // Track tags are rejected, whether or not the artist exists.
+        for matcher in [
+            "tracktitle:x",
+            "trackartist:x",
+            "'trackartist:^techno man$:i'",
+            "'trackartist:^lalala$:i'",
+        ] {
+            assert!(rejects_track_tag(c, matcher), "{matcher}");
+        }
+    }
+
+    #[test]
+    fn test_find_releases_matching_rule_boolean_expression() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        let everything = ids(list_releases(c, None, true).map_err(RulesError::Cache));
+        let (a, g, d) = ("'artist:^Techno Man$'", "'genre:Deep House'", "descriptor:^Wet$");
+        let cases: Vec<(String, Vec<String>)> = vec![
+            (a.to_owned(), all_but(&everything, &["r2", "r3", "r4"])),
+            (d.to_owned(), vec!["r2".to_owned()]),
+            (format!("{a} or {d}"), vec!["r1".to_owned(), "r2".to_owned()]),
+            (format!("{a} and {d}"), vec![]),
+            (format!("{a} and {g}"), vec!["r1".to_owned()]),
+            (format!("not {a}"), all_but(&everything, &["r1"])),
+            (format!("not ({a} or {d})"), all_but(&everything, &["r1", "r2"])),
+            (format!("not not {d}"), vec!["r2".to_owned()]),
+            (format!("not not not {d}"), all_but(&everything, &["r2"])),
+            // De Morgan: negating a group is the same as negating its matchers and swapping the
+            // operator.
+            (format!("not ({a} and {g})"), all_but(&everything, &["r1"])),
+            (format!("not {a} or not {g}"), all_but(&everything, &["r1"])),
+            (format!("not ({a} and {d})"), everything.clone()),
+            (format!("not {a} and not {d}"), all_but(&everything, &["r1", "r2"])),
+            (format!("not (not {a} or not {g})"), vec!["r1".to_owned()]),
+            (
+                format!("not (not {a} and not {d})"),
+                vec!["r1".to_owned(), "r2".to_owned()],
+            ),
+            // A contradiction matches nothing and a tautology matches everything.
+            (format!("{d} and not {d}"), vec![]),
+            (format!("{d} or not {d}"), everything.clone()),
+            (
+                format!("releasetitle:Release and not {d}"),
+                all_but(&find(c, "releasetitle:Release"), &["r2"]),
+            ),
+            ("disctotal:^1$".to_owned(), everything.clone()),
+            ("not disctotal:^1$".to_owned(), vec![]),
+        ];
+        for (matcher, expected) in &cases {
+            assert_eq!(&find(c, matcher), expected, "{matcher}");
+        }
+        assert_eq!(find(c, a), ["r1"]);
+        let negated = Matcher::parse("not releasetitle:lalala", "matcher").unwrap();
+        assert_eq!(
+            ids(find_releases_matching_rule(c, &negated, false)),
+            ids(list_releases(c, None, false).map_err(RulesError::Cache))
+        );
+
+        // Track tags are rejected anywhere in the expression.
+        assert!(rejects_track_tag(c, "descriptor:^Wet$ or not tracktitle:x"));
+        // Unless the search is for the releases with a matching track.
+        assert_eq!(
+            find_by_track(c, "descriptor:^Wet$ or 'tracktitle:^Track 2$'"),
+            ["r1", "r2"]
+        );
+        let neither = all_but(&everything, &["r1", "r2"]);
+        assert_eq!(find_by_track(c, "not descriptor:^Wet$ and not genre:House"), neither);
+        assert_eq!(find_by_track(c, "not (descriptor:^Wet$ or genre:House)"), neither);
+        // A release is found if any of its tracks match, so a negated track matcher excludes a
+        // release only if all of its tracks match the negated matcher.
+        assert_eq!(find_by_track(c, "not 'tracktitle:^Track 2$'"), everything);
+        assert!(!find_by_track(c, "not tracktitle:Track").contains(&"r1".to_owned()));
+    }
+
+    #[test]
+    fn test_find_releases_with_matching_track() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        for (matcher, expected) in [
+            // A single matching track is enough.
+            ("'tracktitle:^Track 2$'", &["r1"][..]),
+            ("trackartist[guest]:Conductor", &["r2"]),
+            ("tracktitle:lalala", &[]),
+            // Release tags, also when they are mixed with track tags.
+            ("genre:^Techno$", &["r1"]),
+            ("releasetitle,tracktitle:2", &["r1", "r2"]),
+            // Collages and playlists, also when they are mixed with other tags.
+            ("'collage:^Rose Gold$'", &["r1", "r2"]),
+            ("'collage:^Ruby Red$'", &[]),
+            ("collage:^Rose$", &[]),
+            ("collage:^$", &[]),
+            ("'playlist:^Lala Lisa$'", &["r1", "r2"]),
+            ("playlist:lala:i", &["r1", "r2"]),
+            ("collage,catalognumber:^DG-002$", &["r3", "r4"]),
+            ("collage,releasetitle:R", &["r1", "r2", "r3", "r4"]),
+            // Loose tracks are included.
+            ("tracknumber:^01$", &["r1", "r2", "r3", "r4"]),
+        ] {
+            assert_eq!(find_by_track(c, matcher), expected, "{matcher}");
+        }
+    }
+
+    #[test]
+    fn test_list_tag_entities_of_releases() {
+        let library = TestLibrary::seeded();
+        let aliases = |pairs: &[(&str, &str)]| -> IndexMap<String, Vec<String>> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), vec![(*value).to_owned()]))
+                .collect()
+        };
+        let mut c = library.config.clone();
+        c.artist_aliases_map = aliases(&[("Abakus", "Techno Man")]);
+        c.artist_aliases_parents_map = aliases(&[("Techno Man", "Abakus")]);
+        c.label_aliases_map = aliases(&[("Group", "Silk"), ("Silk", "Silk Music")]);
+        c.label_aliases_parents_map = aliases(&[("Silk Music", "Silk"), ("Silk", "Group")]);
+        let r1 = vec![get_release(&c, "r1").unwrap().unwrap()];
+        let set = |names: &[&str]| -> HashSet<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+
+        assert_eq!(
+            list_tag_entities_of_releases(&c, TagEntity::Artist, &r1),
+            set(&["Techno Man", "Bass Man", "Abakus"])
+        );
+        assert_eq!(
+            list_tag_entities_of_releases(&c, TagEntity::Descriptor, &r1),
+            set(&["Warm", "Hot"])
+        );
+        assert_eq!(
+            list_tag_entities_of_releases(&c, TagEntity::Label, &r1),
+            set(&["Silk Music", "Silk", "Group"])
+        );
+        let genres = list_tag_entities_of_releases(&c, TagEntity::Genre, &r1);
+        assert!(genres.is_superset(&set(&[
+            "Techno",
+            "Deep House",
+            "House",
+            "Electronic",
+            "Rominimal",
+            "Ambient"
+        ])));
+        assert!(!genres.contains("Modern Classical"));
+        // Every listed genre finds the release again.
+        for genre in &genres {
+            let matcher = MatcherExpression::Matcher(Matcher {
+                tags: vec![Tag::Genre],
+                pattern: Pattern {
+                    needle: genre.clone(),
+                    strict_start: true,
+                    strict_end: true,
+                    case_insensitive: false,
+                },
+            });
+            let found = ids(find_releases_matching_rule(&c, &matcher, true));
+            assert!(found.contains(&"r1".to_owned()), "{genre}");
+        }
+        assert!(list_tag_entities_of_releases(&c, TagEntity::Artist, &[]).is_empty());
     }
 }
