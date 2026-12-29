@@ -2549,4 +2549,222 @@ mod tests {
             ["BLACKPINK - Track 1 (1).m4a", "BLACKPINK - Track 2 (1).m4a"]
         );
     }
+
+    /// Arbitrarily nested files are renamed and the directories that they leave empty are removed.
+    #[test]
+    fn test_reflush_releases_rename_source_files_nested_file_directories() {
+        let (library, release) = renaming_library();
+        let c = &library.config;
+        let old_dir = library.source_dir().join("Test Release 1");
+        crate::testing::copy_dir(&release, &old_dir);
+        fs::create_dir(old_dir.join("lala")).unwrap();
+        fs::rename(old_dir.join("01.m4a"), old_dir.join("lala/1.m4a")).unwrap();
+        update_cache(c, false, false).unwrap();
+        reflush_releases(c, None, None, None).unwrap();
+
+        let expected_dir = library.source_dir().join("BLACKPINK - 1990. I Love Blackpink [NEW]");
+        assert_eq!(m4a_names(&expected_dir), ["01. Track 1.m4a", "02. Track 2.m4a"]);
+        assert!(!expected_dir.join("lala").exists());
+        let releases = list_releases(c, None, false).unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].source_path, expected_dir);
+        assert_eq!(
+            cached_track_paths(c),
+            [
+                expected_dir.join("01. Track 1.m4a"),
+                expected_dir.join("02. Track 2.m4a")
+            ]
+        );
+    }
+
+    /// Name collisions between releases and between tracks get a numeric suffix.
+    #[test]
+    fn test_reflush_releases_rename_source_files_collisions() {
+        let (library, release) = renaming_library();
+        let c = &library.config;
+        let source = library.source_dir();
+        // Three copies of the same directory, and two instances of Track 1.
+        for dirname in ["Test Release 1", "Number 2", "Number 3"] {
+            crate::testing::copy_dir(&release, &source.join(dirname));
+            fs::copy(release.join("01.m4a"), source.join(dirname).join("haha.m4a")).unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        reflush_releases(c, None, None, None).unwrap();
+
+        let releases = list_releases(c, None, false).unwrap();
+        for suffix in ["", " [2]", " [3]"] {
+            let expected_dir = source.join(format!("BLACKPINK - 1990. I Love Blackpink [NEW]{suffix}"));
+            let tracks = ["01. Track 1 [2].m4a", "01. Track 1.m4a", "02. Track 2.m4a"];
+            assert_eq!(m4a_names(&expected_dir), tracks);
+            let release = releases.iter().find(|r| r.source_path == expected_dir).unwrap();
+            let mut cached: Vec<PathBuf> = get_tracks_of_release(c, &Arc::new(release.clone()))
+                .unwrap()
+                .into_iter()
+                .map(|t| t.source_path)
+                .collect();
+            cached.sort();
+            assert_eq!(cached, tracks.map(|track| expected_dir.join(track)));
+        }
+    }
+
+    /// A reflush rewrites the tags in the canonical format, and does not rename by default.
+    #[test]
+    fn test_reflush_releases_rewrites_tags() {
+        const PRODUCER: &str = "----:com.apple.iTunes:PRODUCER";
+        let (library, release_dir, id) = single_release_library();
+        let c = &library.config;
+        let first = release_dir.join("01.m4a");
+
+        // Tag a producer in a role-specific field, as an external tagger would. The cache update
+        // reads it but leaves the tags of the file alone.
+        RawTags::open(&first).set(PRODUCER, &["Teddy"]).save();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(RawTags::read(&first, PRODUCER), Some(vec!["Teddy".to_owned()]));
+
+        // After a reflush, the producer is encoded in the main artist tag and the role-specific
+        // field is gone.
+        reflush_releases(c, Some(std::slice::from_ref(&id)), None, None).unwrap();
+        assert_eq!(RawTags::read(&first, PRODUCER), None);
+        assert_eq!(
+            RawTags::read(&first, "©ART"),
+            Some(vec!["BLACKPINK produced by Teddy".to_owned()])
+        );
+        let expected_artists = ArtistMapping {
+            producer: vec![Artist::new("Teddy")],
+            ..main_artists(&["BLACKPINK"])
+        };
+        assert_eq!(AudioTags::from_file(&first).unwrap().trackartists, expected_artists);
+
+        // And nothing was renamed.
+        assert_eq!(m4a_names(&release_dir), ["01.m4a", "02.m4a"]);
+        let release = Arc::new(get_release(c, &id).unwrap().unwrap());
+        assert_eq!(release.source_path, release_dir);
+        let tracks = get_tracks_of_release(c, &release).unwrap();
+        let paths: Vec<&PathBuf> = tracks.iter().map(|t| &t.source_path).collect();
+        assert_eq!(paths, [&first, &release_dir.join("02.m4a")]);
+        assert_eq!(tracks[0].trackartists, expected_artists);
+    }
+
+    #[test]
+    fn test_reflush_releases_rename_flag_and_nonexistent_release() {
+        let (library, _, _) = single_release_library();
+        let c = &library.config;
+        let expected_dir = library.source_dir().join("BLACKPINK - 1990. I Love Blackpink [NEW]");
+
+        // The argument overrides the configuration.
+        let mut renaming = c.clone();
+        renaming.rename_source_files = true;
+        reflush_releases(&renaming, None, Some(false), None).unwrap();
+        assert!(!expected_dir.exists());
+        reflush_releases(c, None, Some(true), None).unwrap();
+        assert!(expected_dir.join("01. Track 1.m4a").is_file());
+
+        // A second reflush is a no-op for the paths.
+        reflush_releases(c, None, Some(true), None).unwrap();
+        assert!(expected_dir.join("01. Track 1.m4a").is_file());
+        assert!(
+            !library
+                .source_dir()
+                .join("BLACKPINK - 1990. I Love Blackpink [NEW] [2]")
+                .exists()
+        );
+
+        assert!(matches!(
+            reflush_releases(c, Some(&["lalala".to_owned()]), None, None),
+            Err(ReleasesError::ReleaseDoesNotExist(_))
+        ));
+    }
+
+    #[test]
+    fn test_create_single_release() {
+        use std::os::unix::fs::PermissionsExt;
+        let (library, release_dir, _) = single_release_library();
+        let c = &library.config;
+        let cover = release_dir.join("cover.jpg");
+        fs::write(&cover, "").unwrap();
+        update_cache(c, false, false).unwrap();
+
+        // The single of a read-only track is writable: its tags are rewritten.
+        let track = release_dir.join("02.m4a");
+        fs::set_permissions(&track, fs::Permissions::from_mode(0o444)).unwrap();
+        create_single_release(c, &track, SingleReleaseType::Single, false).unwrap();
+        // Nothing happened to the files that the single was created from.
+        assert!(track.is_file());
+        assert!(cover.is_file());
+        // The track and the cover art were copied to the new release.
+        let single_dir = library.source_dir().join("BLACKPINK - 1990. Track 2");
+        assert!(single_dir.join("cover.jpg").is_file());
+        let tags = AudioTags::from_file(&single_dir.join("01. Track 2.m4a")).unwrap();
+        assert_eq!(tags.releasetitle.as_deref(), Some("Track 2"));
+        assert_eq!(tags.tracknumber.as_deref(), Some("1"));
+        assert_eq!(tags.discnumber.as_deref(), Some("1"));
+        assert_eq!(tags.releasetype, "single");
+        assert_eq!(tags.releaseartists, tags.trackartists);
+
+        // A trailing space of the title is not part of the paths.
+        let (library, release_dir, _) = single_release_library();
+        let mut tags = AudioTags::from_file(&release_dir.join("02.m4a")).unwrap();
+        tags.tracktitle = Some("Trailing Space ".to_owned());
+        tags.flush(false, true).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+        create_single_release(
+            &library.config,
+            &release_dir.join("02.m4a"),
+            SingleReleaseType::Single,
+            false,
+        )
+        .unwrap();
+        let single_dir = library.source_dir().join("BLACKPINK - 1990. Trailing Space");
+        assert!(single_dir.join("01. Trailing Space.m4a").is_file());
+    }
+
+    #[test]
+    fn test_create_single_release_update_references() {
+        // Each case is the track of the playlist, and whether it is the track that the single is
+        // created from.
+        for extracted in [true, false] {
+            let (library, release_dir, _) = single_release_library();
+            let c = &library.config;
+            let track_path = release_dir.join("02.m4a");
+            let old_track_id = if extracted {
+                AudioTags::from_file(&track_path).unwrap().id.unwrap()
+            } else {
+                "some-other-uuid".to_owned()
+            };
+            let playlists_dir = library.source_dir().join("!playlists");
+            fs::create_dir_all(&playlists_dir).unwrap();
+            let playlist = playlists_dir.join("Test Playlist.toml");
+            fs::write(
+                &playlist,
+                format!("[[tracks]]\nuuid = \"{old_track_id}\"\ndescription_meta = \"test track\"\n"),
+            )
+            .unwrap();
+            update_cache(c, false, false).unwrap();
+
+            create_single_release(c, &track_path, SingleReleaseType::Single, true).unwrap();
+            let data: toml::Table = fs::read_to_string(&playlist).unwrap().parse().unwrap();
+            let tracks = data["tracks"].as_array().unwrap();
+            assert_eq!(tracks.len(), 1);
+            let uuid = tracks[0]["uuid"].as_str().unwrap();
+            if extracted {
+                // The playlist now refers to the track of the single.
+                assert_ne!(uuid, old_track_id);
+                let single = library.source_dir().join("BLACKPINK - 1990. Track 2/01. Track 2.m4a");
+                assert_eq!(AudioTags::from_file(&single).unwrap().id.as_deref(), Some(uuid));
+            } else {
+                // A playlist of other tracks is left alone.
+                assert_eq!(uuid, "some-other-uuid");
+            }
+        }
+    }
+
+    #[test]
+    fn test_run_actions_on_release() {
+        let library = TestLibrary::new();
+        let action = Action::parse("tracktitle/replace:Bop", None, None).unwrap();
+        run_actions_on_release(&library.config, "ilovecarly", &[action], &mut ExecuteOptions::default()).unwrap();
+        for tags in library.tags("Test Release 2") {
+            assert_eq!(tags.tracktitle.as_deref(), Some("Bop"));
+        }
+    }
 }
