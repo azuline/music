@@ -2756,4 +2756,192 @@ mod tests {
         execute(&library, "disctotal:^2$", &["tracktitle/replace:lalala"]);
         assert_eq!(three_titles(&library), ["lalala", "lalala", "Track 1"]);
     }
+
+    /// The number of matched tracks above which the rules engine filters the matches with the read
+    /// cache before it reads their tags.
+    const READ_CACHE_FILTER_THRESHOLD: usize = 400;
+
+    /// Add a release of enough tracks for a broad match to take the read cache path. The cache is
+    /// not updated.
+    fn add_big_release(library: &TestLibrary) -> PathBuf {
+        let big_release = library.source_dir().join("Big Release");
+        std::fs::create_dir(&big_release).unwrap();
+        let source = crate::testing::testdata().join("Tagger/track5.opus.ogg");
+        for i in 0..READ_CACHE_FILTER_THRESHOLD {
+            std::fs::copy(&source, big_release.join(format!("{i:03}.opus"))).unwrap();
+        }
+        big_release
+    }
+
+    #[test]
+    fn test_rules_execution_on_broad_match_writes_only_changes() {
+        let library = TestLibrary::new();
+        let big_release = add_big_release(&library);
+        // The cache deduplicates genres, so this duplicate is only visible in the tags.
+        let mut tags = first_track(&library);
+        tags.genre = vec!["K-Pop".to_owned(), "K-Pop".to_owned(), "Pop".to_owned()];
+        tags.flush(false, true).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+        let big_tags = AudioTags::from_file(&big_release.join("000.opus")).unwrap();
+
+        // Only Test Release 2 has the genre: it is rewritten, and every other track is left alone.
+        execute(&library, "label:Cool", &["genre:^Dream Pop$/replace:Shoegaze"]);
+        for tags in library.tags("Test Release 2") {
+            assert_eq!(tags.genre, ["Pop", "Shoegaze"]);
+        }
+        assert_eq!(first_track(&library).genre, ["K-Pop", "K-Pop", "Pop"]);
+        assert_eq!(AudioTags::from_file(&big_release.join("000.opus")).unwrap(), big_tags);
+
+        // The cached genres are unchanged by this action, yet the write still deduplicates the
+        // tags.
+        execute(&library, "label:Cool", &["genre:^K-Pop$/replace:K-Pop"]);
+        assert_eq!(first_track(&library).genre, ["K-Pop", "Pop"]);
+        assert_eq!(AudioTags::from_file(&big_release.join("000.opus")).unwrap(), big_tags);
+    }
+
+    #[test]
+    fn test_collage_and_playlist_matchers() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let genres =
+            |release: &str| -> Vec<Vec<String>> { library.tags(release).into_iter().map(|t| t.genre).collect() };
+        let run = |matcher: &str, action: &str, ignore: &[&str]| {
+            let ignore: Vec<String> = ignore.iter().map(|i| (*i).to_owned()).collect();
+            let rule = Rule::parse(matcher, &[action.to_owned()], &ignore).unwrap();
+            execute_metadata_rule(c, &rule, &mut ExecuteOptions::default()).unwrap();
+        };
+        let title = |title: &str| Some(title.to_owned());
+
+        crate::collages::create_collage(c, "Road Trip").unwrap();
+        crate::playlists::create_playlist(c, "Gym").unwrap();
+        let track1 = first_track(&library);
+        let release_id = track1.release_id.as_deref().unwrap();
+        crate::collages::add_release_to_collage(c, "Road Trip", release_id).unwrap();
+        crate::playlists::add_track_to_playlist(c, "Gym", track1.id.as_deref().unwrap()).unwrap();
+
+        // A collage matches all tracks of its releases.
+        let other_genres = genres("Test Release 2");
+        run("'collage:^Road Trip$'", "genre/replace:Driving", &[]);
+        assert_eq!(genres("Test Release 1"), [["Driving"], ["Driving"]]);
+        assert_eq!(genres("Test Release 2"), other_genres);
+        // A playlist only matches its tracks.
+        run("playlist:gym:i", "tracktitle/replace:Lift", &[]);
+        assert_eq!(titles(&library, "Test Release 1"), [title("Lift"), title("Track 2")]);
+        // And both can be ignored.
+        run("genre:^Driving$", "tracktitle/replace:x", &["collage:Road"]);
+        assert_eq!(titles(&library, "Test Release 1"), [title("Lift"), title("Track 2")]);
+        run("genre:^Driving$", "tracktitle/replace:x", &["playlist:Gym"]);
+        assert_eq!(titles(&library, "Test Release 1"), [title("Lift"), title("x")]);
+        // Changes to a collage take effect immediately.
+        crate::collages::remove_release_from_collage(c, "Road Trip", release_id).unwrap();
+        run("'collage:^Road Trip$'", "genre/replace:Pop", &[]);
+        assert_eq!(genres("Test Release 1"), [["Driving"], ["Driving"]]);
+    }
+
+    /// Run a rule that sets the track number to `value`, and return the tracks of the three test
+    /// releases that it was set on.
+    fn run_and_list_changed_tracks(library: &TestLibrary, matcher: &str, value: &str) -> Vec<String> {
+        execute(library, matcher, &[&format!("tracknumber/replace:{value}")]);
+        let mut changed = Vec::new();
+        for release in ["Test Release 1", "Test Release 2", "Test Release 3"] {
+            for tags in library.tags(release) {
+                if tags.tracknumber.as_deref() == Some(value) {
+                    let name = tags.path.file_name().unwrap().to_string_lossy();
+                    changed.push(format!("{release}/{name}"));
+                }
+            }
+        }
+        changed
+    }
+
+    #[test]
+    fn test_rules_execution_negated_matcher_on_missing_tags() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        // Test Release 1 has no genres, and its first track has no title. The cache stores a
+        // missing title as `Unknown Title`, but the rule engine matches on the tags, where the
+        // title is empty.
+        for (i, mut tags) in library.tags("Test Release 1").into_iter().enumerate() {
+            if i == 0 {
+                tags.tracktitle = None;
+            }
+            tags.genre = vec![];
+            tags.flush(false, true).unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+        assert!(
+            list_tracks(c, None)
+                .unwrap()
+                .iter()
+                .any(|t| t.tracktitle == "Unknown Title")
+        );
+
+        let (r1t1, r1t2) = ("Test Release 1/01.m4a", "Test Release 1/02.m4a");
+        let (r2t1, r2t2) = ("Test Release 2/01.m4a", "Test Release 2/02.m4a");
+        let (r3t1, r3t2) = ("Test Release 3/01.m4a", "Test Release 3/02.m4a");
+        let all = vec![r1t1, r1t2, r2t1, r2t2, r3t1, r3t2];
+        let titled = vec![r1t2, r2t1, r2t2, r3t1, r3t2];
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            // A missing title is not matched by a pattern, so it is matched by the negated pattern.
+            ("not tracktitle:Track", vec![r1t1]),
+            ("not not tracktitle:Track", titled.clone()),
+            // The missing title is not `Unknown Title`: that is only how the cache stores it.
+            ("'tracktitle:^Unknown Title$'", vec![]),
+            ("not 'tracktitle:^Unknown Title$'", all.clone()),
+            ("not 'tracktitle:^Unknown Title$' and not tracktitle:Track", vec![r1t1]),
+            // A missing title is an empty title.
+            ("tracktitle:^$", vec![r1t1]),
+            ("not tracktitle:^$", titled),
+            ("not not tracktitle:^$", vec![r1t1]),
+            // A tag with no values has no value that matches a pattern, not even the empty pattern.
+            ("not genre:^Pop$", vec![r1t1, r1t2, r3t1, r3t2]),
+            ("not genre:Pop", vec![r1t1, r1t2]),
+            ("genre:^$", vec![]),
+            ("not genre:^$", all),
+            // De Morgan holds for missing tags too.
+            ("not (tracktitle:Track or genre:^K-Pop$)", vec![r1t1]),
+            ("not tracktitle:Track and not genre:^K-Pop$", vec![r1t1]),
+            ("not (tracktitle:Track and genre:Pop)", vec![r1t1, r1t2]),
+            ("not tracktitle:Track or not genre:Pop", vec![r1t1, r1t2]),
+            // A positive matcher next to the negated one does not change what the negated one
+            // matches.
+            (
+                "not 'tracktitle:^Unknown Title$' and releasetitle:Blackpink",
+                vec![r1t1, r1t2],
+            ),
+            ("releasetitle:Carly or not tracktitle:Track", vec![r1t1, r2t1, r2t2]),
+        ];
+        for (i, (matcher, expected)) in cases.iter().enumerate() {
+            let value = (101 + i).to_string();
+            assert_eq!(
+                &run_and_list_changed_tracks(&library, matcher, &value),
+                expected,
+                "{matcher}"
+            );
+        }
+
+        // A negated matcher matches every track in the fast search, so with a library that is large
+        // enough, the matches are filtered with the read cache. The results are the same, since the
+        // cached values of the missing tags are not trusted. The tracks of the big release are
+        // excluded by their release title, and none of them are written to.
+        let big_release = add_big_release(&library);
+        update_cache(c, false, false).unwrap();
+        let read_big_tags = || -> Vec<AudioTags> {
+            [0, READ_CACHE_FILTER_THRESHOLD - 1]
+                .iter()
+                .map(|i| AudioTags::from_file(&big_release.join(format!("{i:03}.opus"))).unwrap())
+                .collect()
+        };
+        let big_tags = read_big_tags();
+        for (i, (matcher, expected)) in cases.iter().enumerate() {
+            let value = (201 + i).to_string();
+            let matcher = format!("({matcher}) and not 'releasetitle:^A Cool Album$'");
+            assert_eq!(
+                &run_and_list_changed_tracks(&library, &matcher, &value),
+                expected,
+                "{matcher}"
+            );
+        }
+        assert_eq!(read_big_tags(), big_tags);
+    }
 }
