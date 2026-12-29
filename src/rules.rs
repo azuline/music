@@ -2484,4 +2484,276 @@ mod tests {
         execute_stored_metadata_rules(&c, &mut ExecuteOptions::default()).unwrap();
         assert_eq!(first_track(&library).tracktitle.as_deref(), Some("lalala"));
     }
+
+    /// The titles of the tracks of the first release and of the first track of the second.
+    fn three_titles(library: &TestLibrary) -> Vec<String> {
+        [
+            "Test Release 1/01.m4a",
+            "Test Release 1/02.m4a",
+            "Test Release 2/01.m4a",
+        ]
+        .iter()
+        .map(|path| {
+            AudioTags::from_file(&library.source_dir().join(path))
+                .unwrap()
+                .tracktitle
+                .unwrap()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn test_rules_execution_boolean_expression() {
+        let library = TestLibrary::new();
+        let run = |matcher: &str, value: &str, ignore: &[&str]| -> Vec<String> {
+            let ignore: Vec<String> = ignore.iter().map(|i| (*i).to_owned()).collect();
+            let rule = Rule::parse(matcher, &[format!("tracktitle/replace:{value}")], &ignore).unwrap();
+            execute_metadata_rule(&library.config, &rule, &mut ExecuteOptions::default()).unwrap();
+            three_titles(&library)
+        };
+        assert_eq!(three_titles(&library), ["Track 1", "Track 2", "Track 1"]);
+
+        // Both sides of an `and` must match. A release tag and a track tag can be combined.
+        assert_eq!(
+            run("'tracktitle:^Track 1$' and releaseartist:BLACKPINK", "a", &[]),
+            ["a", "Track 2", "Track 1"]
+        );
+        assert_eq!(
+            run("tracktitle:^a$ and releaseartist:lalala", "x", &[]),
+            ["a", "Track 2", "Track 1"]
+        );
+        // Either side of an `or` may match.
+        assert_eq!(
+            run("tracktitle:^a$ or 'tracktitle:^Track 2$'", "b", &[]),
+            ["b", "b", "Track 1"]
+        );
+        // A `not` matches the tracks that its matcher does not match, which the fast search cannot
+        // find by searching for the matcher.
+        assert_eq!(
+            run("not releaseartist:BLACKPINK and tracktitle:Track", "c", &[]),
+            ["b", "b", "c"]
+        );
+        assert_eq!(run("not (tracktitle:^b$ or tracktitle:^c$)", "x", &[]), ["b", "b", "c"]);
+        assert_eq!(run("not not tracktitle:^c$", "d", &[]), ["b", "b", "d"]);
+        assert_eq!(run("tracktitle:b and not tracknumber:^1$", "e", &[]), ["b", "e", "d"]);
+        // `and` binds tighter than `or`, unless parentheses say otherwise.
+        assert_eq!(
+            run("tracktitle:^d$ or tracktitle:^b$ and tracktitle:^e$", "f", &[]),
+            ["b", "e", "f"]
+        );
+        assert_eq!(
+            run(
+                "(tracktitle:^f$ or tracktitle:^b$) and tracknumber:^1$ and releaseartist:BLACK",
+                "g",
+                &[]
+            ),
+            ["g", "e", "f"]
+        );
+        // Quoted operators and parentheses are part of the pattern.
+        assert_eq!(run("tracktitle:^g$", "not (and) or", &[]), ["not (and) or", "e", "f"]);
+        assert_eq!(
+            run("'tracktitle:not (and) or' or tracktitle:lalala", "h", &[]),
+            ["h", "e", "f"]
+        );
+        // Ignore matchers are expressions too.
+        assert_eq!(
+            run("tracktitle:^", "i", &["tracktitle:^h$ or tracktitle:^e$"]),
+            ["h", "e", "i"]
+        );
+        assert_eq!(run("tracktitle:^", "j", &["not tracktitle:^h$"]), ["j", "e", "i"]);
+    }
+
+    #[test]
+    fn test_rules_execution_boolean_expression_with_collections() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        crate::collages::create_collage(c, "Road Trip").unwrap();
+        crate::playlists::create_playlist(c, "Gym").unwrap();
+        let track1 = first_track(&library);
+        crate::collages::add_release_to_collage(c, "Road Trip", track1.release_id.as_deref().unwrap()).unwrap();
+        crate::playlists::add_track_to_playlist(c, "Gym", track1.id.as_deref().unwrap()).unwrap();
+
+        execute(&library, "collage:Road and not playlist:Gym", &["tracktitle/replace:a"]);
+        assert_eq!(three_titles(&library), ["Track 1", "a", "Track 1"]);
+        execute(&library, "not collage:Road or playlist:Gym", &["tracktitle/replace:b"]);
+        assert_eq!(three_titles(&library), ["b", "a", "b"]);
+    }
+
+    #[test]
+    fn test_artist_matcher_on_trackartist_only() {
+        let library = TestLibrary::new();
+        let mut tags = first_track(&library);
+        tags.trackartists.main = vec![Artist::new("BIGBANG & 2NE1")];
+        tags.releaseartists.main = vec![Artist::new("BIGBANG"), Artist::new("2NE1")];
+        tags.flush(false, true).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+
+        execute(&library, "'artist: & '", &["split: & "]);
+        assert_eq!(
+            first_track(&library).trackartists.main,
+            [Artist::new("BIGBANG"), Artist::new("2NE1")]
+        );
+    }
+
+    #[test]
+    fn test_release_actions() {
+        let both = |library: &TestLibrary| library.tags("Test Release 1");
+
+        // Only the second track matches, but the genre is a release tag, so the whole release is
+        // updated, while the track tag action only applies to the matched track.
+        let library = TestLibrary::new();
+        execute(
+            &library,
+            "'tracktitle:^Track 2$'",
+            &["genre/replace:lalala", "tracktitle/replace:hahaha"],
+        );
+        let tags = both(&library);
+        assert_eq!(tags[0].genre, ["lalala"]);
+        assert_eq!(tags[1].genre, ["lalala"]);
+        assert_eq!(tags[0].tracktitle.as_deref(), Some("Track 1"));
+        assert_eq!(tags[1].tracktitle.as_deref(), Some("hahaha"));
+        let release = crate::cache::get_release(&library.config, tags[0].release_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(release.genres, ["lalala"]);
+
+        // So is a release tag action that runs on a single track.
+        let library = TestLibrary::new();
+        let second = both(&library).remove(1);
+        crate::tracks::run_actions_on_track(
+            &library.config,
+            second.id.as_deref().unwrap(),
+            &[Action::parse("releasetitle/replace:lalala", None, None).unwrap()],
+            &mut ExecuteOptions::default(),
+        )
+        .unwrap();
+        for tags in both(&library) {
+            assert_eq!(tags.releasetitle.as_deref(), Some("lalala"));
+        }
+        let release = crate::cache::get_release(&library.config, second.release_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(release.releasetitle, "lalala");
+
+        // A copy of a track tag to a release tag reads the first matched track.
+        let library = TestLibrary::new();
+        execute(&library, "'tracktitle:^Track 2$'", &["releasetitle/copy:tracktitle"]);
+        for tags in both(&library) {
+            assert_eq!(tags.releasetitle.as_deref(), Some("Track 2"));
+        }
+
+        // Actions run in order, so a copy reads the release title that the action before it set.
+        let library = TestLibrary::new();
+        execute(
+            &library,
+            "tracknumber:^2$",
+            &["releasetitle/replace:lalala", "tracktitle/copy:releasetitle"],
+        );
+        assert_eq!(
+            titles(&library, "Test Release 1"),
+            [Some("Track 1".to_owned()), Some("lalala".to_owned())]
+        );
+
+        // The source of a copy can also be one of its destinations. The track artist is copied from
+        // the release artist as it was before the action, not from the one that the action wrote.
+        let library = TestLibrary::new();
+        execute(
+            &library,
+            "artist:^BLACKPINK$",
+            &["copy:releaseartist[main]:sed:BLACKPINK:BLACKPINK2"],
+        );
+        for tags in both(&library) {
+            assert_eq!(tags.releaseartists.main, [Artist::new("BLACKPINK2")]);
+            assert_eq!(tags.trackartists.main, [Artist::new("BLACKPINK2")]);
+        }
+    }
+
+    #[test]
+    fn test_release_tags_are_read_from_first_track() {
+        let library = TestLibrary::new();
+        // Make the second track disagree with the release on a release tag, behind the back of the
+        // cache.
+        let mut second = library.tags("Test Release 1").remove(1);
+        second.label = vec!["Stray Label".to_owned()];
+        second.flush(false, true).unwrap();
+
+        // A release tag action that does not change the release leaves the stray value alone.
+        execute(
+            &library,
+            "'releasetitle:^I Love Blackpink$'",
+            &["label/add:A Cool Label"],
+        );
+        assert_eq!(library.tags("Test Release 1")[1].label, ["Stray Label"]);
+
+        // The release matches on its own value with all of its tracks, and a changed release tag is
+        // computed from the value of the release and written to every track.
+        execute(
+            &library,
+            "'label:^A Cool Label$'",
+            &["label/add:Another Label", "tracktitle/replace:lalala"],
+        );
+        for tags in library.tags("Test Release 1") {
+            assert_eq!(tags.label, ["A Cool Label", "Another Label"]);
+            assert_eq!(tags.tracktitle.as_deref(), Some("lalala"));
+        }
+    }
+
+    #[test]
+    fn test_release_changes_are_displayed_once_per_release() {
+        let library = TestLibrary::new();
+        let mut displayed = Vec::new();
+        let mut preview = |c: &Config, plan: &MetadataMutationPlan| {
+            for (path, changes) in plan.describe(c) {
+                let tags: Vec<String> = changes.iter().map(|(tag, _, _)| tag.to_string()).collect();
+                displayed.push((path, tags));
+            }
+            Ok(())
+        };
+        let mut options = ExecuteOptions {
+            dry_run: true,
+            preview: Some(&mut preview),
+            ..Default::default()
+        };
+        execute_metadata_rule(
+            &library.config,
+            &rule(
+                "'releasetitle:^I Love Blackpink$'",
+                &["genre/add:lalala", "new/replace:false"],
+            ),
+            &mut options,
+        )
+        .unwrap();
+        assert_eq!(
+            displayed,
+            [("Test Release 1".to_owned(), vec!["genre".to_owned(), "new".to_owned()])]
+        );
+    }
+
+    #[test]
+    fn test_ignore_values_on_another_tag() {
+        let library = TestLibrary::new();
+        let rule = Rule::parse(
+            "tracktitle:rack",
+            &["replace:lalala".to_owned()],
+            &["'releasetitle:^I Love Blackpink$'".to_owned()],
+        )
+        .unwrap();
+        execute_metadata_rule(&library.config, &rule, &mut ExecuteOptions::default()).unwrap();
+        assert_eq!(three_titles(&library), ["Track 1", "Track 2", "lalala"]);
+    }
+
+    #[test]
+    fn test_disctotal_matches_on_cached_count() {
+        let library = TestLibrary::new();
+        // The first track has a stale embedded disc total, but the release has two discs.
+        let mut tags = library.tags("Test Release 1");
+        tags[0].disctotal = Some(1);
+        tags[0].flush(false, true).unwrap();
+        tags[1].discnumber = Some("2".to_owned());
+        tags[1].flush(false, true).unwrap();
+        update_cache(&library.config, false, false).unwrap();
+
+        execute(&library, "disctotal:^2$", &["tracktitle/replace:lalala"]);
+        assert_eq!(three_titles(&library), ["lalala", "lalala", "Track 1"]);
+    }
 }
