@@ -329,7 +329,7 @@ fn test_web_sync() {
         );
         assert_eq!(
             page.header("content-security-policy"),
-            "default-src 'self'; frame-ancestors 'none'"
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
         );
         assert_eq!(page.header("x-content-type-options"), "nosniff");
         assert_eq!(page.header("x-frame-options"), "DENY");

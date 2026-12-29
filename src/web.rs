@@ -62,7 +62,8 @@ use tower_http::services::ServeFile;
 
 use crate::cache::{
     Release, Track, connect, get_collage, get_collage_releases, get_playlist, get_playlist_tracks, get_release,
-    get_track, list_collages, list_playlists, list_releases, list_tracks, try_write_lock, update_cache,
+    get_track, list_collages, list_playlists, list_releases, list_tracks, maybe_invalidate_cache_database,
+    try_write_lock, update_cache,
 };
 use crate::collages::{
     add_release_to_collage, create_collage, delete_collage, remove_release_from_collage, rename_collage,
@@ -616,19 +617,23 @@ fn apply_mutation(c: &Config, config_path: &Path, mutation: Mutation) -> Result<
         }
         Mutation::RenameCollage { name, new_name } => {
             validate_name(&new_name)?;
+            validate_name(&name)?;
             if has_collage(&name)? || !has_collage(&new_name)? {
                 rename_collage(c, &name, &new_name)?;
             }
         }
         Mutation::DeleteCollage { name } => {
+            validate_name(&name)?;
             if has_collage(&name)? {
                 delete_collage(c, &name)?;
             }
         }
         Mutation::AddReleaseToCollage { name, release } => {
+            validate_name(&name)?;
             add_release_to_collage(c, &name, &release)?;
         }
         Mutation::RemoveReleaseFromCollage { name, release } => {
+            validate_name(&name)?;
             remove_release_from_collage(c, &name, &release)?;
         }
         Mutation::CreatePlaylist { name } => {
@@ -639,20 +644,29 @@ fn apply_mutation(c: &Config, config_path: &Path, mutation: Mutation) -> Result<
         }
         Mutation::RenamePlaylist { name, new_name } => {
             validate_name(&new_name)?;
+            validate_name(&name)?;
             if has_playlist(&name)? || !has_playlist(&new_name)? {
                 rename_playlist(c, &name, &new_name)?;
             }
         }
         Mutation::DeletePlaylist { name } => {
+            validate_name(&name)?;
             if has_playlist(&name)? {
                 delete_playlist(c, &name)?;
             }
         }
-        Mutation::AddTrackToPlaylist { name, track } => add_track_to_playlist(c, &name, &track)?,
+        Mutation::AddTrackToPlaylist { name, track } => {
+            validate_name(&name)?;
+            add_track_to_playlist(c, &name, &track)?;
+        }
         Mutation::RemoveTrackFromPlaylist { name, track } => {
+            validate_name(&name)?;
             remove_track_from_playlist(c, &name, &track)?;
         }
-        Mutation::DeletePlaylistCover { name } => delete_playlist_cover_art(c, &name)?,
+        Mutation::DeletePlaylistCover { name } => {
+            validate_name(&name)?;
+            delete_playlist_cover_art(c, &name)?;
+        }
         Mutation::SetUi { key, value } => return set_ui_option(config_path, &key, &value).map(Some).map_err(Refused),
     }
     Ok(None)
@@ -763,13 +777,16 @@ fn set_ui_option(config_path: &Path, key: &str, value: &Value) -> Result<Config,
             config_path.display()
         )
     };
-    if fs::metadata(&config_path).map_err(unwritable)?.permissions().readonly() {
+    let metadata = fs::metadata(&config_path).map_err(unwritable)?;
+    if metadata.permissions().readonly() {
         return Err(unwritable(io::Error::from(io::ErrorKind::PermissionDenied)));
     }
     let mut temporary = config_path.clone().into_os_string();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
     fs::write(&temporary, document.to_string()).map_err(unwritable)?;
+    // The configuration file may be private: the file that replaces it is as private.
+    fs::set_permissions(&temporary, metadata.permissions()).map_err(unwritable)?;
     let config = match Config::parse(Some(&temporary)) {
         Ok(config) => config,
         Err(e) => {
@@ -865,6 +882,7 @@ async fn put_playlist_cover(
     image: Bytes,
 ) -> Response {
     write(&server, move |c, _| {
+        validate_name(&name)?;
         set_cover(c, &headers, &image, |path| {
             set_playlist_cover_art(c, &name, path).map_err(MutationError::refused)
         })
@@ -1159,7 +1177,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"),
+        HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -1299,8 +1317,21 @@ async fn reload_config(server: &Arc<Server>) {
             if (&config.web.host, config.web.port) != (&current.web.host, current.web.port) {
                 warn!("The address of the web app changed in the configuration: restart the web app to move it");
             }
-            *server.config.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(config);
+            let config = Arc::new(config);
+            *server.config.write().unwrap_or_else(PoisonError::into_inner) = config.clone();
             info!("Reloaded the configuration of the web app");
+            // The cache is derived from the configuration: drop it if the new configuration
+            // invalidates it, and pick up whatever the new configuration changes in it.
+            let updated = tokio::task::spawn_blocking(move || {
+                maybe_invalidate_cache_database(&config)?;
+                update_cache(&config, false, false)
+            })
+            .await;
+            match updated {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => error!("Failed to update the read cache after reloading the configuration: {e}"),
+                Err(e) => error!("Failed to update the read cache after reloading the configuration: {e}"),
+            }
             if let Err(e) = server.refresh().await {
                 error!("Failed to load the library after reloading the configuration: {e}");
             }
