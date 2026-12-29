@@ -5225,4 +5225,155 @@ mod tests {
         update_release(c, &release_dir);
         assert_eq!(count(c, "releases"), 0);
     }
+
+    /// Artists, genres, and labels that are no longer in the tags leave the cache on an update.
+    #[test]
+    fn test_update_cache_releases_evicts_relations() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 2");
+        update_release(c, &release_dir);
+        // Pretend that the cache has more relations than the tags.
+        execute_batch(
+            c,
+            "
+            INSERT INTO releases_genres (release_id, genre, position) VALUES ('ilovecarly', 'lalala', 2);
+            INSERT INTO releases_labels (release_id, label, position) VALUES ('ilovecarly', 'lalala', 1);
+            INSERT INTO releases_artists (release_id, artist, role, position)
+            VALUES ('ilovecarly', 'lalala', 'main', 1);
+            INSERT INTO tracks_artists (track_id, artist, role, position)
+            SELECT id, 'lalala', 'main', 1 FROM tracks;
+            ",
+        );
+        let stale = "
+            SELECT genre FROM releases_genres WHERE genre = 'lalala'
+            UNION ALL SELECT label FROM releases_labels WHERE label = 'lalala'
+            UNION ALL SELECT artist FROM releases_artists WHERE artist = 'lalala'
+            UNION ALL SELECT artist FROM tracks_artists WHERE artist = 'lalala'
+        ";
+        assert_eq!(query(c, stale).len(), 5);
+        update_cache_for_releases(c, Some(std::slice::from_ref(&release_dir)), true, false).unwrap();
+        assert_eq!(query(c, stale).len(), 0);
+    }
+
+    #[test]
+    fn test_update_cache_releases_ignored_and_deleted_files() {
+        // The directories of `ignore_release_directories` are not read, whether or not the update
+        // names them.
+        let mut library = TestLibrary::empty();
+        library.config.ignore_release_directories = vec!["lalala".to_owned()];
+        let c = &library.config;
+        let release_dir = library.source_dir().join("lalala");
+        crate::testing::copy_dir(&testdata("Test Release 1"), &release_dir);
+        update_cache_for_releases(c, None, false, false).unwrap();
+        assert_eq!(count(c, "releases"), 0);
+        update_release(c, &release_dir);
+        assert_eq!(count(c, "releases"), 0);
+
+        // A deleted track leaves the cache.
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_cache(c, false, false).unwrap();
+        fs::remove_file(release_dir.join("02.m4a")).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(track_paths(c), [release_dir.join("01.m4a")]);
+
+        // A release that is replaced by another release at the same path does not conflict on
+        // the path.
+        fs::remove_dir_all(&release_dir).unwrap();
+        crate::testing::copy_dir(&testdata("Test Release 2"), &release_dir);
+        update_cache(c, false, false).unwrap();
+        assert_eq!(release_rows(c), [("ilovecarly".to_owned(), release_dir)]);
+    }
+
+    /// A directory whose tracks have IDs but which has no datafile is taken to be partially written,
+    /// and is not read.
+    #[test]
+    fn test_update_cache_releases_ignores_partially_written_directory() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        // 1. Write the directory and update the cache, which gives it its IDs.
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_cache(c, false, false).unwrap();
+        // 2. Move the directory and take the datafile away.
+        let renamed_release_dir = library.source_dir().join("lalala");
+        fs::rename(&release_dir, &renamed_release_dir).unwrap();
+        let datafile_name = format!(".rose.{}.toml", datafile_ids(&renamed_release_dir)[0]);
+        let datafile = renamed_release_dir.join(&datafile_name);
+        fs::rename(&datafile, renamed_release_dir.join("tmp")).unwrap();
+        // 3. The cache is now empty.
+        update_cache(c, false, false).unwrap();
+        assert_eq!(count(c, "releases"), 0);
+        // 4. Put the datafile back, and the release is cached again.
+        fs::rename(renamed_release_dir.join("tmp"), &datafile).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(release_rows(c).len(), 1);
+        // 5. Rename the directory and remove the datafile again. The cache is empty again.
+        let release_dir = renamed_release_dir;
+        let renamed_release_dir = library.source_dir().join("bahaha");
+        fs::rename(&release_dir, &renamed_release_dir).unwrap();
+        fs::remove_file(renamed_release_dir.join(&datafile_name)).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(count(c, "releases"), 0);
+        // 6. A forced update reads the directory and writes a new datafile.
+        update_cache(c, true, false).unwrap();
+        assert!(renamed_release_dir.join(&datafile_name).is_file());
+        assert_eq!(release_rows(c).len(), 1);
+    }
+
+    #[test]
+    fn test_update_cache_leaves_source_files() {
+        // The cache update never renames source files, even if `rename_source_files` is on.
+        let mut library = TestLibrary::empty();
+        library.config.rename_source_files = true;
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        update_cache(c, false, false).unwrap();
+        update_cache(c, true, false).unwrap();
+        let dirs: Vec<String> = entry_names(&library.source_dir())
+            .into_iter()
+            .filter(|name| !name.starts_with('!'))
+            .collect();
+        assert_eq!(dirs, ["Test Release 1"]);
+        let tracks = [release_dir.join("01.m4a"), release_dir.join("02.m4a")];
+        assert!(tracks.iter().all(|track| track.is_file()));
+        assert_eq!(track_paths(c), tracks);
+
+        // A new cover art, which changes the release and not its tracks, does not affect the
+        // tracks.
+        fs::write(release_dir.join("cover.jpg"), "").unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            query(c, "SELECT source_path, cover_image_path FROM releases"),
+            rows(&[&[
+                release_dir.to_str().unwrap(),
+                release_dir.join("cover.jpg").to_str().unwrap()
+            ]])
+        );
+        assert_eq!(track_paths(c), tracks);
+    }
+
+    #[test]
+    fn test_update_cache_releases_updates_full_text_search() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let release_dir = copy_release(&library, "Test Release 1");
+        let search = "
+            SELECT t.source_path
+            FROM rules_engine_fts s
+            JOIN tracks t ON t.rowid = s.rowid
+            WHERE s.tracktitle MATCH 'r a c k'
+            ORDER BY t.source_path
+        ";
+        let expected: Vec<Vec<String>> = ["01.m4a", "02.m4a"]
+            .iter()
+            .map(|track| vec![release_dir.join(track).to_str().unwrap().to_owned()])
+            .collect();
+        update_release(c, &release_dir);
+        assert_eq!(query(c, search), expected);
+        // The search still works after an update which deletes the rows and inserts them again.
+        update_cache_for_releases(c, Some(std::slice::from_ref(&release_dir)), true, false).unwrap();
+        assert_eq!(query(c, search), expected);
+    }
 }
