@@ -4123,4 +4123,383 @@ mod tests {
         assert_eq!(count(&c, "releases"), 0);
         assert_eq!(count(&c, "tracks"), 0);
     }
+
+    use crate::testing::TestLibrary;
+
+    /// The rows of a query, with every value as text.
+    fn query(c: &Config, sql: &str) -> Vec<Vec<String>> {
+        let conn = connect(c).unwrap();
+        let mut stmt = conn.prepare(sql).unwrap();
+        let columns = stmt.column_count();
+        stmt.query_map([], |row| {
+            (0..columns)
+                .map(|i| {
+                    Ok(match row.get::<_, rusqlite::types::Value>(i)? {
+                        rusqlite::types::Value::Null => "NULL".to_owned(),
+                        rusqlite::types::Value::Integer(x) => x.to_string(),
+                        rusqlite::types::Value::Real(x) => x.to_string(),
+                        rusqlite::types::Value::Text(x) => x,
+                        rusqlite::types::Value::Blob(x) => format!("{x:?}"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+    }
+
+    /// A list of rows, written out as string literals.
+    fn rows(expected: &[&[&str]]) -> Vec<Vec<String>> {
+        expected
+            .iter()
+            .map(|row| row.iter().map(|value| (*value).to_owned()).collect())
+            .collect()
+    }
+
+    fn execute_batch(c: &Config, sql: &str) {
+        connect(c).unwrap().execute_batch(sql).unwrap();
+    }
+
+    const STALE_SCHEMA_HASH: &str = "
+        CREATE TABLE _schema_hash (
+            schema_hash TEXT
+          , config_hash TEXT
+          , version TEXT
+          , PRIMARY KEY (schema_hash, config_hash, version)
+        );
+        INSERT INTO _schema_hash (schema_hash, config_hash, version) VALUES ('haha', 'lala', 'blabla');
+    ";
+
+    /// The cache is created with the current schema, and a cache of another schema, configuration,
+    /// or version is dropped and created again.
+    #[test]
+    fn test_maybe_invalidate_cache_database() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let current = rows(&[&[&sha256_hex(CACHE_SCHEMA.as_bytes()), &config_hash(c), VERSION]]);
+        let schema_hash = "SELECT schema_hash, config_hash, version FROM _schema_hash";
+        assert_eq!(query(c, schema_hash), current);
+
+        fs::remove_file(c.cache_database_path()).unwrap();
+        execute_batch(c, STALE_SCHEMA_HASH);
+        maybe_invalidate_cache_database(c).unwrap();
+        assert_eq!(query(c, schema_hash), current);
+
+        // A cache that was created with an older definition of the views is rebuilt with the
+        // current ones: the stale rows are gone, and the views have the current columns.
+        fs::remove_file(c.cache_database_path()).unwrap();
+        execute_batch(
+            c,
+            &format!(
+                "
+                CREATE TABLE releases (id TEXT PRIMARY KEY);
+                INSERT INTO releases (id) VALUES ('stale');
+                CREATE VIEW releases_view AS SELECT id AS stale_id FROM releases;
+                CREATE VIEW tracks_view AS SELECT id AS stale_id FROM releases;
+                {STALE_SCHEMA_HASH}
+                "
+            ),
+        );
+        maybe_invalidate_cache_database(c).unwrap();
+        let none: Vec<Vec<String>> = vec![];
+        assert_eq!(
+            query(
+                c,
+                "SELECT id, genres, releaseartist_names, releaseartist_roles FROM releases_view"
+            ),
+            none
+        );
+        assert_eq!(
+            query(
+                c,
+                "SELECT id, release_id, trackartist_names, trackartist_roles FROM tracks_view"
+            ),
+            none
+        );
+    }
+
+    /// The releases view joins each relation of a release into one delimited column.
+    #[test]
+    fn test_releases_view_aggregates_relations() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        // Positions are inserted out of order and have gaps, and differ from the alphabetical order.
+        // `full` and `other` share values, to check that the relations of one release do not leak
+        // into another. `bare` has no relations at all.
+        execute_batch(
+            c,
+            "
+            INSERT INTO releases
+                   (id     , source_path, added_at, datafile_mtime, title  , releasetype, disctotal, metahash)
+            VALUES ('bare' , '/bare'    , '0000'  , '999'         , 'Bare' , 'album'    , 1        , '1')
+                 , ('full' , '/full'    , '0000'  , '999'         , 'Full' , 'album'    , 1        , '2')
+                 , ('other', '/other'   , '0000'  , '999'         , 'Other', 'album'    , 1        , '3');
+            INSERT INTO releases_genres (release_id, genre, position)
+            VALUES ('full', 'Techno', 7), ('other', 'Techno', 1), ('full', 'Ambient, Dub', 9), ('full', 'K-Pop', 2);
+            INSERT INTO releases_secondary_genres (release_id, genre, position)
+            VALUES ('full', 'Electronic', 3), ('other', 'Dance', 1), ('full', 'Pop', 1);
+            INSERT INTO releases_descriptors (release_id, descriptor, position)
+            VALUES ('full', 'warm', 2), ('other', 'cold', 1), ('full', 'lush', 1);
+            INSERT INTO releases_labels (release_id, label, position)
+            VALUES ('full', 'Warp', 2), ('other', 'Warp', 1), ('full', 'A Label', 4), ('full', 'Zzz', 1);
+            -- An artist can have multiple roles. The names and the roles must stay aligned.
+            INSERT INTO releases_artists (release_id, artist, role, position)
+            VALUES ('full' , 'Zed'   , 'producer', 4)
+                 , ('other', 'Zed'   , 'main'    , 1)
+                 , ('full' , 'Abel'  , 'guest'   , 6)
+                 , ('full' , 'Zed'   , 'main'    , 1)
+                 , ('full' , 'Middle', 'main'    , 2);
+            ",
+        );
+        assert_eq!(
+            query(
+                c,
+                "
+                SELECT id, genres, secondary_genres, descriptors, labels, releaseartist_names, releaseartist_roles
+                FROM releases_view
+                ORDER BY id
+                "
+            ),
+            rows(&[
+                &["bare", "", "", "", "", "", ""],
+                &[
+                    "full",
+                    "K-Pop ¬ Techno ¬ Ambient, Dub",
+                    "Pop ¬ Electronic",
+                    "lush ¬ warm",
+                    "Zzz ¬ Warp ¬ A Label",
+                    "Zed ¬ Middle ¬ Zed ¬ Abel",
+                    "main ¬ main ¬ producer ¬ guest",
+                ],
+                &["other", "Techno", "Dance", "cold", "Warp", "Zed", "main"],
+            ])
+        );
+        // A lookup of one release returns the same row as the listing.
+        assert_eq!(
+            query(
+                c,
+                "SELECT id, genres, releaseartist_names FROM releases_view WHERE id = 'full'"
+            ),
+            rows(&[&["full", "K-Pop ¬ Techno ¬ Ambient, Dub", "Zed ¬ Middle ¬ Zed ¬ Abel"]])
+        );
+        // The aggregated columns are filterable.
+        assert_eq!(
+            query(
+                c,
+                "SELECT id FROM releases_view WHERE genres = '' OR labels = 'Warp' ORDER BY id"
+            ),
+            rows(&[&["bare"], &["other"]])
+        );
+    }
+
+    /// The tracks view joins the artists of a track into delimited columns.
+    #[test]
+    fn test_tracks_view_aggregates_artists() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        execute_batch(
+            c,
+            "
+            INSERT INTO releases
+                   (id  , source_path, added_at, datafile_mtime, title, releasetype, disctotal, metahash)
+            VALUES ('r1', '/r1'      , '0000'  , '999'         , 'R1' , 'album'    , 1        , '1')
+                 , ('r2', '/r2'      , '0000'  , '999'         , 'R2' , 'album'    , 1        , '2');
+            INSERT INTO tracks
+                   (id     , source_path, source_mtime, title  , release_id, tracknumber, tracktotal, discnumber, duration_seconds, needs_tag_flush, has_embedded_art, metahash)
+            VALUES ('bare' , '/r1/1'    , '999'       , 'Bare' , 'r1'      , '1'        , 2         , '1'       , 1               , false          , false           , '1')
+                 , ('full' , '/r1/2'    , '999'       , 'Full' , 'r1'      , '2'        , 2         , '1'       , 1               , false          , false           , '2')
+                 , ('other', '/r2/1'    , '999'       , 'Other', 'r2'      , '1'        , 1         , '1'       , 1               , false          , false           , '3');
+            -- The release artists must not show up on the tracks.
+            INSERT INTO releases_artists (release_id, artist, role, position)
+            VALUES ('r1', 'Release Artist', 'main', 1);
+            INSERT INTO tracks_artists (track_id, artist, role, position)
+            VALUES ('full' , 'Zed'   , 'remixer', 5)
+                 , ('other', 'Zed'   , 'main'   , 1)
+                 , ('full' , 'Abel'  , 'guest'  , 8)
+                 , ('full' , 'Zed'   , 'main'   , 1)
+                 , ('full' , 'Middle', 'main'   , 3);
+            ",
+        );
+        let expected = rows(&[
+            &["bare", "r1", "", ""],
+            &[
+                "full",
+                "r1",
+                "Zed ¬ Middle ¬ Zed ¬ Abel",
+                "main ¬ main ¬ remixer ¬ guest",
+            ],
+            &["other", "r2", "Zed", "main"],
+        ]);
+        let select = "SELECT id, release_id, trackartist_names, trackartist_roles FROM tracks_view";
+        assert_eq!(query(c, &format!("{select} ORDER BY id")), expected);
+        // Lookups of one track and of the tracks of one release return the same rows as the
+        // listing.
+        assert_eq!(query(c, &format!("{select} WHERE id = 'full'")), expected[1..2]);
+        assert_eq!(
+            query(c, &format!("{select} WHERE release_id = 'r1' ORDER BY id")),
+            expected[..2]
+        );
+        // The two views can be joined.
+        assert_eq!(
+            query(
+                c,
+                "
+                SELECT t.id, t.trackartist_names, r.releaseartist_names
+                FROM tracks_view t
+                JOIN releases_view r ON r.id = t.release_id
+                WHERE t.id IN ('full', 'other')
+                ORDER BY t.id
+                "
+            ),
+            rows(&[
+                &["full", "Zed ¬ Middle ¬ Zed ¬ Abel", "Release Artist"],
+                &["other", "Zed", ""]
+            ])
+        );
+    }
+
+    /// A lookup of specific releases or tracks seeks into indexes, instead of reading or
+    /// aggregating the tables of the whole library.
+    #[test]
+    fn test_views_lookups_do_not_scan_library() {
+        let library = TestLibrary::seeded();
+        let c = &library.config;
+        let library_tables = [
+            "releases",
+            "releases_genres",
+            "releases_secondary_genres",
+            "releases_descriptors",
+            "releases_labels",
+            "releases_artists",
+            "tracks",
+            "tracks_artists",
+        ];
+        for sql in [
+            "SELECT * FROM releases_view WHERE id = 'r1'",
+            "SELECT * FROM releases_view WHERE id IN ('r1', 'r2')",
+            "SELECT * FROM releases_view WHERE source_path = '/r1'",
+            "SELECT * FROM tracks_view WHERE id = 't1'",
+            "SELECT * FROM tracks_view WHERE id IN ('t1', 't2')",
+            "SELECT * FROM tracks_view WHERE release_id = 'r1'",
+            "SELECT * FROM tracks_view WHERE release_id IN ('r1', 'r2')",
+            "SELECT * FROM tracks_view WHERE source_path = '/r1/1'",
+            "SELECT t.*, r.* FROM tracks_view t JOIN releases_view r ON r.id = t.release_id WHERE t.id = 't1'",
+            "SELECT r.* FROM releases_view r
+             JOIN collages_releases cr ON cr.release_id = r.id
+             WHERE cr.collage_name = 'c' AND NOT cr.missing",
+            "SELECT t.* FROM tracks_view t
+             JOIN playlists_tracks pt ON pt.track_id = t.id
+             WHERE pt.playlist_name = 'p' AND NOT pt.missing",
+        ] {
+            let plan: Vec<String> = query(c, &format!("EXPLAIN QUERY PLAN {sql}"))
+                .into_iter()
+                .map(|mut row| row.pop().unwrap())
+                .collect();
+            let accesses: Vec<(&str, &str)> = plan
+                .iter()
+                .filter_map(|step| {
+                    let mut words = step.split_whitespace();
+                    let (kind, table) = (words.next()?, words.next()?);
+                    (library_tables.contains(&table) || table == "r" || table == "t").then_some((kind, table))
+                })
+                .collect();
+            // Every relation is read, and every read is an index seek.
+            assert!(!accesses.is_empty(), "{sql}: {plan:?}");
+            assert!(accesses.iter().all(|(kind, _)| *kind == "SEARCH"), "{sql}: {plan:?}");
+            // Nothing is aggregated up front and then joined against.
+            assert!(
+                !plan
+                    .iter()
+                    .any(|step| step.contains("MATERIALIZE") || step.contains("AUTOMATIC")),
+                "{sql}: {plan:?}"
+            );
+            let mut relations: Vec<&str> = vec![];
+            if sql.contains("releases_view") {
+                relations.extend(&library_tables[1..6]);
+            }
+            if sql.contains("tracks_view") {
+                relations.push("tracks_artists");
+            }
+            for relation in relations {
+                assert!(accesses.iter().any(|(_, table)| *table == relation), "{sql}: {plan:?}");
+            }
+        }
+    }
+
+    /// Start a thread that takes the write lock, and tells when it has it.
+    fn start_waiter(c: &Config) -> (thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
+        let (acquired, has_acquired) = std::sync::mpsc::channel();
+        let c = c.clone();
+        let handle = thread::spawn(move || {
+            let _lock = write_lock(&c).unwrap();
+            acquired.send(()).unwrap();
+        });
+        (handle, has_acquired)
+    }
+
+    const HOLD_WRITE_LOCK_ENV: &str = "MUSIC_TEST_HOLD_WRITE_LOCK_OF";
+
+    /// Not a test of its own: `test_write_lock` runs this in another process, which takes the write
+    /// lock of the given cache directory and holds it until it is killed.
+    #[test]
+    fn hold_write_lock_in_another_process() {
+        let Some(cache_dir) = std::env::var_os(HOLD_WRITE_LOCK_ENV) else {
+            return;
+        };
+        let mut library = TestLibrary::empty();
+        library.config.cache_dir = PathBuf::from(cache_dir);
+        let _lock = write_lock(&library.config).unwrap();
+        println!("held");
+        thread::sleep(std::time::Duration::from_secs(600));
+    }
+
+    /// The write lock excludes the other threads and processes until it is released.
+    #[test]
+    fn test_write_lock() {
+        use std::io::BufRead;
+        use std::time::Duration;
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        let short = Duration::from_millis(300);
+        let long = Duration::from_secs(30);
+
+        // The thread that holds the lock can take it again. Another thread waits until the holder
+        // has released every one of its acquisitions.
+        let outer = write_lock(c).unwrap();
+        let inner = write_lock(c).unwrap();
+        let (waiter, acquired) = start_waiter(c);
+        assert!(acquired.recv_timeout(short).is_err());
+        drop(inner);
+        assert!(acquired.recv_timeout(short).is_err());
+        drop(outer);
+        acquired.recv_timeout(long).unwrap();
+        waiter.join().unwrap();
+
+        // Another process excludes us too. The lock of a process that is killed is released: no one
+        // is locked out by a crash.
+        let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cache::tests::hold_write_lock_in_another_process",
+                "--nocapture",
+            ])
+            .env(HOLD_WRITE_LOCK_ENV, &c.cache_dir)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = std::io::BufReader::new(process.stdout.take().unwrap()).lines();
+        let held = output.any(|line| line.unwrap().contains("held"));
+        let (waiter, acquired) = start_waiter(c);
+        let excluded = acquired.recv_timeout(short).is_err();
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert!(held);
+        assert!(excluded);
+        acquired.recv_timeout(long).unwrap();
+        waiter.join().unwrap();
+
+        // And a released lock is free to take.
+        drop(write_lock(c).unwrap());
+    }
 }
