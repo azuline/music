@@ -2620,8 +2620,8 @@ mod tests {
             }
         }
 
-        /// Replace the values of a tag, or delete the tag if there are no values. Unlike the writers
-        /// of `AudioTags`, this stores empty values.
+        /// Replace the values of a tag, or delete the tag if there are no values. Lofty does not
+        /// write an empty value: the files of `testdata/EmptyTags` have them.
         fn set(&mut self, key: &str, values: &[&str]) -> &mut RawTags {
             match &mut self.file {
                 AudioFile::Mp3(m) => {
@@ -2689,34 +2689,52 @@ mod tests {
         read_audio_file_state(false, path).unwrap().needs_tag_flush
     }
 
+    /// A copy of a file of `testdata/EmptyTags`. They are the first 200 milliseconds of the files
+    /// of `testdata/Tagger`, flushed by `AudioTags` and then edited with Mutagen, which can write an
+    /// empty value.
+    fn empty_tags_file(test: &str, filename: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("music-audiotags-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(filename);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/EmptyTags")
+            .join(filename);
+        std::fs::copy(source, &path).unwrap();
+        path
+    }
+
     #[test]
     fn test_flush_empty_tags() {
-        for (filename, media_key, edition_key, catalognumber_key) in [
-            ("track1.flac", "media", "edition", "catalognumber"),
+        // Each file looks like one that an older version flushed: it has no media tag, and where
+        // `empty_edition` is set, it has an edition tag with an empty value.
+        for (filename, empty_edition, media_key, edition_key, catalognumber_key) in [
+            ("empty-edition1.flac", true, "media", "edition", "catalognumber"),
             (
-                "track2.m4a",
+                "empty-edition2.m4a",
+                true,
                 "----:com.apple.iTunes:MEDIA",
                 "----:net.sunsetglow.rose:EDITION",
                 "----:com.apple.iTunes:CATALOGNUMBER",
             ),
-            ("track3.mp3", "TMED", "TXXX:EDITION", "TXXX:CATALOGNUMBER"),
-            ("track4.vorbis.ogg", "media", "edition", "catalognumber"),
-            ("track5.opus.ogg", "media", "edition", "catalognumber"),
+            ("empty-edition5.opus.ogg", true, "media", "edition", "catalognumber"),
+            // ID3 cannot store an empty frame.
+            ("track3.mp3", false, "TMED", "TXXX:EDITION", "TXXX:CATALOGNUMBER"),
+            ("track4.vorbis.ogg", false, "media", "edition", "catalognumber"),
         ] {
-            let path = test_file("flush_empty_tags", filename);
-            AudioTags::from_file(&path).unwrap().flush(false, true).unwrap();
-
-            // Make the file look like one that an older version flushed: no media tag, and an empty
-            // edition tag.
-            let mut raw = RawTags::open(&path);
-            raw.delete(media_key);
-            if filename.ends_with(".mp3") {
-                // ID3 cannot store an empty frame.
-                raw.delete(edition_key);
+            let path = if empty_edition {
+                let path = empty_tags_file("flush_empty_tags", filename);
+                assert_eq!(RawTags::read(&path, media_key), None, "{filename}");
+                // Lofty does not read the empty values of an MP4 atom.
+                if !filename.ends_with(".m4a") {
+                    assert_eq!(RawTags::read(&path, edition_key), raw_values(&[""]), "{filename}");
+                }
+                path
             } else {
-                raw.set(edition_key, &[""]);
-            }
-            raw.save();
+                let path = test_file("flush_empty_tags", filename);
+                AudioTags::from_file(&path).unwrap().flush(false, true).unwrap();
+                RawTags::open(&path).delete(media_key).delete(edition_key).save();
+                path
+            };
             let before = file_state(&path);
 
             // Neither the missing tag nor the empty tag make the file worth rewriting.
@@ -3081,6 +3099,184 @@ mod tests {
                 Some(year),
                 "{filename}"
             );
+        }
+    }
+
+    /// A file whose Vorbis comment keys only differ in case from ours is not rewritten.
+    #[test]
+    fn test_flush_ignores_vorbis_comment_key_case() {
+        for filename in VORBIS_COMMENT_FILES {
+            let path = test_file("flush_ignores_key_case", filename);
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.media = Some("Digital Media".to_owned());
+            af.flush(false, true).unwrap();
+
+            // Rewrite every key in uppercase, as other taggers do.
+            let mut raw = RawTags::open(&path);
+            let t = raw.vorbis_comments_mut();
+            let comments: Vec<(String, String)> = t.take_items().map(|(k, v)| (k.to_uppercase(), v)).collect();
+            assert!(comments.contains(&("MEDIA".to_owned(), "Digital Media".to_owned())));
+            for (k, v) in comments {
+                t.push(k, v);
+            }
+            raw.save();
+            let stored = RawTags::open(&path);
+            let keys: Vec<&str> = stored.file.vorbis_comments().unwrap().items().map(|(k, _)| k).collect();
+            assert!(keys.contains(&"MEDIA") && !keys.contains(&"media"), "{filename}");
+            let before = file_state(&path);
+
+            assert!(!needs_tag_flush(&path), "{filename}");
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.media.as_deref(), Some("Digital Media"), "{filename}");
+            af.flush(false, true).unwrap();
+            assert!(file_state(&path) == before, "{filename}");
+
+            // A real change still rewrites the file.
+            af.media = Some("CD".to_owned());
+            af.flush(false, true).unwrap();
+            assert_eq!(
+                AudioTags::from_file(&path).unwrap().media.as_deref(),
+                Some("CD"),
+                "{filename}"
+            );
+            assert!(!needs_tag_flush(&path), "{filename}");
+        }
+    }
+
+    /// A cleared label does not come back from the other tags that we read the label from.
+    #[test]
+    fn test_flush_cleared_label_with_alternate_label_tag() {
+        for filename in VORBIS_COMMENT_FILES {
+            let path = test_file("flush_cleared_label", filename);
+            // The test file stores its label in the organization tag.
+            assert_eq!(RawTags::read(&path, "label"), None, "{filename}");
+
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.label, ["A Cool Label"], "{filename}");
+            af.label = vec![];
+            af.flush(false, true).unwrap();
+            assert!(AudioTags::from_file(&path).unwrap().label.is_empty(), "{filename}");
+        }
+    }
+
+    /// An empty value next to a nonempty value of the same tag is not ignored.
+    #[test]
+    fn test_flush_tag_with_empty_and_nonempty_values() {
+        for (filename, key) in [
+            ("empty-title1.flac", "title"),
+            ("empty-title2.m4a", "\u{a9}nam"),
+            ("empty-title5.opus.ogg", "title"),
+        ] {
+            let path = empty_tags_file("flush_empty_and_nonempty", filename);
+            // Lofty does not read the empty values of an MP4 atom.
+            if !filename.ends_with(".m4a") {
+                assert_eq!(RawTags::read(&path, key), raw_values(&["", "Title"]), "{filename}");
+            }
+
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.tracktitle = Some("Title".to_owned());
+            af.flush(false, true).unwrap();
+            assert_eq!(RawTags::read(&path, key), raw_values(&["Title"]), "{filename}");
+        }
+    }
+
+    #[test]
+    fn test_write_parent_genres() {
+        let path = test_file("write_parent_genres", "track1.flac");
+        let mut af = AudioTags::from_file(&path).unwrap();
+        // Modify the djmixer artist too. This checks that we also clear the original djmixer tag,
+        // so that the next read does not contain the artists that it had.
+        af.trackartists.djmixer = artists(&["New"]);
+        // Also test date writing.
+        af.originaldate = Some(date(1990, 4, 20));
+        af.flush(true, true).unwrap();
+
+        // The parents show up in the raw tags, or not if there are no parents.
+        assert_eq!(
+            RawTags::read(&path, "genre"),
+            raw_values(&["Electronic;House\\\\PARENTS:\\\\Dance;Electronic Dance Music"])
+        );
+        assert_eq!(RawTags::read(&path, "secondarygenre"), raw_values(&["Minimal;Ambient"]));
+
+        let af = AudioTags::from_file(&path).unwrap();
+        assert_eq!(af.genre, ["Electronic", "House"]);
+        assert_eq!(af.secondarygenre, ["Minimal", "Ambient"]);
+        assert_eq!(af.trackartists.djmixer, artists(&["New"]));
+        assert_eq!(af.originaldate, Some(date(1990, 4, 20)));
+    }
+
+    /// Tags encoded in NFD are read in NFC.
+    #[test]
+    fn test_unicode_normalization() {
+        let (nfc, nfd) = ("Hall\u{e9}", "Halle\u{301}");
+        for (filename, _, _) in TEST_FILES {
+            let path = test_file("unicode_normalization", filename);
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.tracktitle = Some(nfd.to_owned());
+            af.releasetitle = Some(nfd.to_owned());
+            af.label = vec![nfd.to_owned()];
+            af.edition = Some(nfd.to_owned());
+            af.trackartists = ArtistMapping {
+                main: artists(&[nfd]),
+                producer: artists(&[nfd]),
+                ..Default::default()
+            };
+            af.flush(false, true).unwrap();
+
+            let af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.tracktitle.as_deref(), Some(nfc), "{filename}");
+            assert_eq!(af.releasetitle.as_deref(), Some(nfc), "{filename}");
+            assert_eq!(af.label, [nfc], "{filename}");
+            assert_eq!(af.edition.as_deref(), Some(nfc), "{filename}");
+            assert_eq!(
+                af.trackartists,
+                ArtistMapping {
+                    main: artists(&[nfc]),
+                    producer: artists(&[nfc]),
+                    ..Default::default()
+                },
+                "{filename}"
+            );
+        }
+    }
+
+    /// The nonstandard ID tags are read and written.
+    #[test]
+    fn test_id_assignment() {
+        for (filename, _, _) in TEST_FILES {
+            let path = test_file("id_assignment", filename);
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.id = Some("ahaha".to_owned());
+            af.release_id = Some("bahaha".to_owned());
+            af.flush(false, true).unwrap();
+
+            let af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.id.as_deref(), Some("ahaha"), "{filename}");
+            assert_eq!(af.release_id.as_deref(), Some("bahaha"), "{filename}");
+        }
+    }
+
+    #[test]
+    fn test_releasetype_normalization() {
+        for (filename, _, _) in TEST_FILES {
+            let path = test_file("releasetype_normalization", filename);
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.releasetype, "album", "{filename}");
+            // Flushing a value that is not a release type fails.
+            af.releasetype = "lalala".to_owned();
+            assert!(
+                matches!(af.flush(false, true), Err(AudioTagsError::UnsupportedTagValueType(_))),
+                "{filename}"
+            );
+            // Unless it is not validated, and then it is read as unknown.
+            af.releasetype = "lalala".to_owned();
+            af.flush(false, false).unwrap();
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.releasetype, "unknown", "{filename}");
+            // The read is case insensitive.
+            af.releasetype = "ALBUM".to_owned();
+            af.flush(false, false).unwrap();
+            assert_eq!(AudioTags::from_file(&path).unwrap().releasetype, "album", "{filename}");
         }
     }
 }
