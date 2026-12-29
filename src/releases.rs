@@ -1925,4 +1925,346 @@ mod tests {
             Some(release_dir.join("front.jpeg"))
         );
     }
+
+    /// The IDs of the tracks of a release, in the order of the release.
+    fn track_ids_of(c: &Config, release_id: &str) -> Vec<String> {
+        let release = Arc::new(get_release(c, release_id).unwrap().unwrap());
+        get_tracks_of_release(c, &release)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The edited metadata of the first test release, with the given lines for its release type,
+    /// its dates and its other single-valued tags.
+    fn edited_toml(track_ids: &[String], head: &str) -> String {
+        format!(
+            r#"
+        title = "I Really Love Blackpink"
+        new = false
+        favorite = false
+        {head}
+        artists = [
+            {{ name = "BLACKPINK", role = "main" }},
+            {{ name = "JISOO", role = "main" }},
+        ]
+        labels = [
+            "YG Entertainment",
+        ]
+        genres = [
+            "J-Pop",
+            "Pop Rap",
+        ]
+        [tracks.{}]
+        discnumber = "1"
+        tracknumber = "1"
+        title = "I Do Like That"
+        artists = [
+            {{ name = "BLACKPINK", role = "main" }},
+        ]
+        [tracks.{}]
+        discnumber = "1"
+        tracknumber = "2"
+        title = "All Eyes On Me"
+        artists = [
+            {{ name = "JISOO", role = "main" }},
+        ]
+    "#,
+            track_ids[0], track_ids[1]
+        )
+    }
+
+    fn main_artists(names: &[&str]) -> ArtistMapping {
+        ArtistMapping {
+            main: names.iter().map(|name| Artist::new(*name)).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Check the release and the tracks that `edited_toml` leaves in the cache. `expected` is the
+    /// release, whose timestamps and hash are taken from the cache.
+    fn assert_edited(library: &TestLibrary, release_id: &str, track_ids: &[String], expected: Release) {
+        let c = &library.config;
+        let release_path = library.source_dir().join("Test Release 1");
+        let release = get_release(c, release_id).unwrap().unwrap();
+        assert_eq!(
+            release,
+            Release {
+                id: release_id.to_owned(),
+                source_path: release_path.clone(),
+                cover_image_path: None,
+                added_at: release.added_at.clone(),
+                datafile_mtime: release.datafile_mtime.clone(),
+                releasetitle: "I Really Love Blackpink".to_owned(),
+                releasetype: "single".to_owned(),
+                releasedate: Some(MusicDate::new(2222, None, None)),
+                new: false,
+                favorite: false,
+                rating: None,
+                disctotal: 1,
+                genres: vec!["J-Pop".to_owned(), "Pop Rap".to_owned()],
+                parent_genres: vec!["Hip Hop".to_owned(), "Pop".to_owned()],
+                labels: vec!["YG Entertainment".to_owned()],
+                releaseartists: main_artists(&["BLACKPINK", "JISOO"]),
+                metahash: release.metahash.clone(),
+                ..expected
+            }
+        );
+        let release = Arc::new(release);
+        let tracks = get_tracks_of_release(c, &release).unwrap();
+        let expected: Vec<Track> = [
+            ("01.m4a", "I Do Like That", "BLACKPINK"),
+            ("02.m4a", "All Eyes On Me", "JISOO"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (filename, title, artist))| Track {
+            id: track_ids[i].clone(),
+            source_path: release_path.join(filename),
+            source_mtime: tracks[i].source_mtime.clone(),
+            tracktitle: (*title).to_owned(),
+            tracknumber: (i + 1).to_string(),
+            tracktotal: 2,
+            discnumber: "1".to_owned(),
+            duration_seconds: 2,
+            trackartists: main_artists(&[artist]),
+            metahash: tracks[i].metahash.clone(),
+            release: release.clone(),
+        })
+        .collect();
+        assert_eq!(tracks, expected);
+    }
+
+    /// A release whose fields are all empty, for the struct update syntax.
+    fn blank_release() -> Release {
+        Release {
+            id: String::new(),
+            source_path: PathBuf::new(),
+            cover_image_path: None,
+            added_at: String::new(),
+            datafile_mtime: String::new(),
+            releasetitle: String::new(),
+            releasetype: String::new(),
+            releasedate: None,
+            originaldate: None,
+            compositiondate: None,
+            recordingdate: None,
+            edition: None,
+            catalognumber: None,
+            media: None,
+            new: false,
+            favorite: false,
+            rating: None,
+            disctotal: 0,
+            genres: vec![],
+            parent_genres: vec![],
+            secondary_genres: vec![],
+            parent_secondary_genres: vec![],
+            descriptors: vec![],
+            labels: vec![],
+            releaseartists: ArtistMapping::default(),
+            metahash: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_edit_release() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let id = library.release_id("Test Release 1");
+        let track_ids = track_ids_of(c, &id);
+        assert_eq!(track_ids.len(), 2);
+
+        let toml = edited_toml(
+            &track_ids,
+            r#"
+        releasetype = "single"
+        releasedate = "2222"
+        originaldate = "2000"
+        compositiondate = "1800"
+        recordingdate = ""
+        catalognumber = "Lalala"
+        edition = "Blabla"
+        media = "Vinyl"
+        secondary_genres = [
+            "Twerk",
+        ]
+        descriptors = [
+            "Playful",
+            "Cryptic",
+        ]"#,
+        );
+        upsert_release_metadata(c, &id, &toml, None, None).unwrap();
+        assert_edited(
+            &library,
+            &id,
+            &track_ids,
+            Release {
+                originaldate: Some(MusicDate::new(2000, None, None)),
+                compositiondate: Some(MusicDateOrRange::Date(MusicDate::new(1800, None, None))),
+                catalognumber: Some("Lalala".to_owned()),
+                media: Some("Vinyl".to_owned()),
+                edition: Some("Blabla".to_owned()),
+                secondary_genres: vec!["Twerk".to_owned()],
+                parent_secondary_genres: ["Dance", "Electronic", "Electronic Dance Music", "Trap [EDM]"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                descriptors: vec!["Playful".to_owned(), "Cryptic".to_owned()],
+                ..blank_release()
+            },
+        );
+    }
+
+    /// When release tags differ between tracks, the TOML takes them from the same file as the
+    /// cache, so that applying an unrelated edit does not replace the release tags shown in the
+    /// cache.
+    #[test]
+    fn test_serialize_release_metadata_mismatched_release_tags() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let release_path = library.source_dir().join("Test Release 1");
+        let id = library.release_id("Test Release 1");
+        let (first_file, second_file) = (release_path.join("01.m4a"), release_path.join("02.m4a"));
+
+        // Make the first file in path order the last track in track number order.
+        let mut tags = AudioTags::from_file(&first_file).unwrap();
+        tags.releasetitle = Some("Original".to_owned());
+        tags.tracknumber = Some("2".to_owned());
+        tags.flush(false, true).unwrap();
+        // Touch only the second file afterwards, so that an unforced cache update rereads it alone.
+        update_cache_for_releases(c, Some(std::slice::from_ref(&release_path)), false, false).unwrap();
+        let mut tags = AudioTags::from_file(&second_file).unwrap();
+        tags.releasetitle = Some("Alternate".to_owned());
+        tags.tracknumber = Some("1".to_owned());
+        tags.flush(false, true).unwrap();
+
+        let toml = serialize_release_metadata(c, &id, None).unwrap();
+        let mut metadata = MetadataRelease::from_toml(&toml, None).unwrap();
+        let release = Arc::new(get_release(c, &id).unwrap().unwrap());
+        let tracks = get_tracks_of_release(c, &release).unwrap();
+        let paths: Vec<&PathBuf> = tracks.iter().map(|t| &t.source_path).collect();
+        assert_eq!(paths, [&second_file, &first_file]);
+        assert_eq!(metadata.title, "Original");
+        assert_eq!(release.releasetitle, "Original");
+
+        // An edit to a track title alone keeps the release title that the cache displayed.
+        metadata.tracks[&tracks[0].id].title = "New Title".to_owned();
+        upsert_release_metadata(c, &id, &metadata.serialize(), None, None).unwrap();
+        assert_eq!(get_release(c, &id).unwrap().unwrap().releasetitle, "Original");
+        let first = AudioTags::from_file(&first_file).unwrap();
+        let second = AudioTags::from_file(&second_file).unwrap();
+        assert_eq!(first.releasetitle.as_deref(), Some("Original"));
+        assert_eq!(second.releasetitle.as_deref(), Some("Original"));
+        assert_eq!(second.tracktitle.as_deref(), Some("New Title"));
+    }
+
+    #[test]
+    fn test_edit_release_modified_during_edit() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let id = library.release_id("Test Release 1");
+        let edit = |original: &str| {
+            let edited = original.replace("title = \"I Love Blackpink\"", "title = \"Edited\"");
+            assert_ne!(edited, original);
+            upsert_release_metadata(c, &id, &edited, None, Some(original))
+        };
+
+        // The release is rated while the edit is in progress. The edit fails instead of undoing it.
+        let original = serialize_release_metadata(c, &id, None).unwrap();
+        set_release_rating(c, &id, Some(5)).unwrap();
+        let Err(ReleasesError::ReleaseEditFailed(message)) = edit(&original) else {
+            panic!("the edit of a modified release succeeded");
+        };
+        assert!(message.contains("modified while it was being edited"), "{message}");
+        let release = get_release(c, &id).unwrap().unwrap();
+        assert_eq!(release.rating, Some(5));
+        assert_eq!(release.releasetitle, "I Love Blackpink");
+
+        // Without a concurrent change, the same edit applies.
+        edit(&serialize_release_metadata(c, &id, None).unwrap()).unwrap();
+        let release = get_release(c, &id).unwrap().unwrap();
+        assert_eq!(release.rating, Some(5));
+        assert_eq!(release.releasetitle, "Edited");
+    }
+
+    #[test]
+    fn test_edit_release_failure_and_resume() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let release_path = library.source_dir().join("Test Release 1");
+        let id = library.release_id("Test Release 1");
+        let track_ids = track_ids_of(c, &id);
+
+        // The release has a media tag, written by another tagger before the field existed here.
+        for mut tags in library.tags("Test Release 1") {
+            tags.media = Some("CD".to_owned());
+            tags.flush(false, true).unwrap();
+        }
+        update_cache(c, false, false).unwrap();
+
+        // The TOML omits `media`: resume files from before the field existed must still load, and
+        // must leave the media tag of the release untouched.
+        let toml = |releasetype: &str| {
+            edited_toml(
+                &track_ids,
+                &format!(
+                    r#"
+        releasetype = "{releasetype}"
+        releasedate = "2222"
+        originaldate = ""
+        compositiondate = ""
+        recordingdate = ""
+        catalognumber = ""
+        edition = ""
+        secondary_genres = []
+        descriptors = []"#
+                ),
+            )
+        };
+        let (bad_toml, correct_toml) = (toml("bullshit"), toml("single"));
+
+        // A failed edit is saved to a file that the edit can be resumed from.
+        let Err(ReleasesError::ReleaseEditFailed(message)) = upsert_release_metadata(c, &id, &bad_toml, None, None)
+        else {
+            panic!("the edit to an invalid release type succeeded");
+        };
+        let resume_file = Regex::new(r"--resume ([^ ]+)").unwrap().captures(&message).unwrap()[1].to_owned();
+        let resume_file = Path::new(&resume_file);
+
+        // An edit that lacks one of the tracks of the release fails before any tag is written.
+        let partial_toml = &correct_toml[..correct_toml.find(&format!("[tracks.{}]", track_ids[1])).unwrap()];
+        assert!(matches!(
+            upsert_release_metadata(c, &id, partial_toml, None, None),
+            Err(ReleasesError::ReleaseEditFailed(_))
+        ));
+        let titles: Vec<Option<String>> = library
+            .tags("Test Release 1")
+            .into_iter()
+            .map(|t| t.tracktitle)
+            .collect();
+        assert_eq!(titles, [Some("Track 1".to_owned()), Some("Track 2".to_owned())]);
+        assert_eq!(
+            AudioTags::from_file(&release_path.join("01.m4a"))
+                .unwrap()
+                .releasetitle
+                .as_deref(),
+            Some("I Love Blackpink")
+        );
+
+        // Reattempt the first failed edit. The resume file is deleted once the edit succeeds.
+        fs::write(resume_file, &bad_toml).unwrap();
+        assert_eq!(serialize_release_metadata(c, &id, Some(resume_file)).unwrap(), bad_toml);
+        upsert_release_metadata(c, &id, &correct_toml, Some(resume_file), None).unwrap();
+        assert!(!resume_file.exists());
+        assert_edited(
+            &library,
+            &id,
+            &track_ids,
+            Release {
+                media: Some("CD".to_owned()),
+                ..blank_release()
+            },
+        );
+    }
 }
