@@ -1293,20 +1293,18 @@ pub fn serve_web(c: Config, config_path: PathBuf) -> Result<(), WebError> {
         let mut reload = signal(SignalKind::user_defined2())?;
         let app = router(server.clone());
         info!("Serving the web app at http://{address}");
-        let serving = async { axum::serve(listener, app).await };
-        tokio::pin!(serving);
-        loop {
-            tokio::select! {
-                result = &mut serving => return Ok(result?),
-                // The event streams never end, so the server does not wait for its connections.
-                _ = interrupt.recv() => return Ok(()),
-                _ = terminate.recv() => return Ok(()),
-                // The reload may rebuild the cache: the server keeps serving meanwhile.
-                _ = reload.recv() => {
-                    let server = server.clone();
-                    tokio::spawn(async move { reload_config(&server).await });
-                }
+        // The reloads run one after the other in a task of their own: a reload may rebuild the
+        // cache, and the server keeps serving meanwhile.
+        tokio::spawn(async move {
+            while reload.recv().await.is_some() {
+                reload_config(&server).await;
             }
+        });
+        tokio::select! {
+            result = axum::serve(listener, app) => Ok(result?),
+            // The event streams never end, so the server does not wait for its connections.
+            _ = interrupt.recv() => Ok(()),
+            _ = terminate.recv() => Ok(()),
         }
     })
 }
