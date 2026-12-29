@@ -5,13 +5,19 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use music::testing::{TestLibrary, copy_dir, testdata};
+use music::audiotags::AudioTags;
+use music::testing::{TestLibrary, copy_dir, retry_for, testdata};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
-use crate::common::{Output, music, music_with_config, release, strings, walkthrough_library};
+use crate::common::{
+    Output, TIMEOUT, entries_with, entry_names, music, music_with_config, release, strings, wait_for_unmount,
+    walkthrough_library,
+};
 
 fn run(library: &TestLibrary, args: &[&str]) -> Output {
     music(library, args).run()
@@ -427,4 +433,265 @@ fn test_cache_update_picks_up_source_changes() {
     );
     run(&library, &["cache", "update", "--force"]);
     assert_eq!(count(&library, &["releases", "print-all"]), 4);
+}
+
+/// Whether this machine can mount the virtual filesystem; see `common::mount`.
+fn can_mount() -> bool {
+    let library = TestLibrary::empty();
+    crate::common::mount(&library).is_some()
+}
+
+/// The virtual filesystem that `music fs mount` mounted, which is unmounted when this is dropped.
+/// The configuration file is restored before that, as the unmount command reads it.
+struct DaemonMount<'a> {
+    library: &'a TestLibrary,
+    config: String,
+}
+
+impl<'a> DaemonMount<'a> {
+    /// Mount the virtual filesystem and wait for a release to show up: mounting updates the cache
+    /// in the background. Returns the directory of that release in the mount.
+    fn new(library: &'a TestLibrary) -> (Self, PathBuf) {
+        let config = fs::read_to_string(&library.config_path).unwrap();
+        // The mount command leaves a daemon behind, and returns immediately.
+        music(library, &["fs", "mount"]).run_daemon();
+        let mount = Self { library, config };
+        let releases = library.mount_dir().join("1. Releases");
+        let mut release_dirs = vec![];
+        assert!(
+            retry_for(TIMEOUT, || {
+                release_dirs = entries_with(&releases, "I Love NewJeans");
+                !release_dirs.is_empty()
+            }),
+            "timed out waiting for the virtual filesystem to mount and the cache to update"
+        );
+        (mount, release_dirs.remove(0))
+    }
+
+    fn unmount(self) {
+        let library = self.library;
+        drop(self);
+        wait_for_unmount(library);
+    }
+}
+
+impl Drop for DaemonMount<'_> {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.library.config_path, &self.config);
+        let unmount = music(self.library, &["fs", "unmount"]);
+        if std::thread::panicking() {
+            // Do not hide the failure of the test behind a failure to unmount.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unmount.run()));
+        } else {
+            unmount.run();
+        }
+    }
+}
+
+#[test]
+fn test_fs_mount_unmount() {
+    if !can_mount() {
+        return;
+    }
+    let library = walkthrough_library();
+    let (mount, release_dir) = DaemonMount::new(&library);
+    // Releases can be addressed by their path in the virtual filesystem.
+    let printed = json(&library, &["releases", "print", release_dir.to_str().unwrap()]);
+    assert_eq!(printed["releasetitle"], "I Love NewJeans");
+    mount.unmount();
+}
+
+#[test]
+fn test_fs_mount_operations() {
+    if !can_mount() {
+        return;
+    }
+    let mut library = walkthrough_library();
+    library.configure("", "artists_pinned = [\"BLACKPINK\"]\npinned_prefix = \"+ \"\n");
+    let mount_dir = library.mount_dir();
+    let source_dir = library.source_dir();
+    let (mount, release_dir) = DaemonMount::new(&library);
+
+    // The mount belongs to the user that mounted it, who can read the files of the library in it.
+    assert_eq!(fs::metadata(&mount_dir).unwrap().uid(), nix::unistd::getuid().as_raw());
+    let track = entries_with(&release_dir, ".m4a").remove(0);
+    let printed = json(&library, &["tracks", "print", track.to_str().unwrap()]);
+    let source_track = PathBuf::from(printed["source_path"].as_str().unwrap());
+    assert_eq!(fs::read(&track).unwrap(), fs::read(&source_track).unwrap());
+
+    // Pinned artists are listed under the configured prefix.
+    assert!(mount_dir.join("2. Artists/+ BLACKPINK").is_dir());
+    assert!(!mount_dir.join("2. Artists/BLACKPINK").exists());
+
+    // Create a collage with a decomposed name, as Finder does. The collage has the composed name,
+    // and both names find it.
+    let nfc: String = "Olé".nfc().collect();
+    let nfd: String = "Olé".nfd().collect();
+    assert_ne!(nfc, nfd);
+    let collages = mount_dir.join("7. Collages");
+    fs::create_dir(collages.join(&nfd)).unwrap();
+    assert!(source_dir.join(format!("!collages/{nfc}.toml")).is_file());
+    assert!(collages.join(&nfd).is_dir());
+    assert!(collages.join(&nfc).is_dir());
+
+    // Add the release to the collage, rename the collage, and remove the release from it.
+    let status = std::process::Command::new("cp")
+        .arg("-rp")
+        .arg(&release_dir)
+        .arg(collages.join(&nfd).join("anything"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        strings(
+            &json(&library, &["collages", "print", &nfc])["releases"],
+            "releasetitle"
+        ),
+        ["I Love NewJeans"]
+    );
+    fs::rename(collages.join(&nfd), collages.join("Hype")).unwrap();
+    assert!(!source_dir.join(format!("!collages/{nfc}.toml")).exists());
+    let collage_releases = entries_with(&collages.join("Hype"), "I Love NewJeans");
+    assert_eq!(collage_releases.len(), 1);
+    assert!(
+        collage_releases[0]
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("1. ")
+    );
+    fs::remove_dir(&collage_releases[0]).unwrap();
+    assert_eq!(
+        json(&library, &["collages", "print", "Hype"])["releases"],
+        serde_json::json!([])
+    );
+    fs::remove_dir(collages.join("Hype")).unwrap();
+    assert!(!source_dir.join("!collages/Hype.toml").exists());
+
+    // Write new tags to a track through the mount. They are applied once the file is closed.
+    let edited = library.dir().join("edited.m4a");
+    fs::copy(&source_track, &edited).unwrap();
+    let mut tags = AudioTags::from_file(&edited).unwrap();
+    tags.tracktitle = Some("Through The Mount".to_owned());
+    tags.flush(library.config.write_parent_genres, false).unwrap();
+    fs::write(&track, fs::read(&edited).unwrap()).unwrap();
+    assert_eq!(
+        AudioTags::from_file(&source_track).unwrap().tracktitle.as_deref(),
+        Some("Through The Mount")
+    );
+    assert!(
+        retry_for(TIMEOUT, || !entries_with(&release_dir, "Through The Mount.m4a")
+            .is_empty()),
+        "timed out waiting for the virtual filesystem to show the written tags"
+    );
+
+    // Delete the release.
+    let source_release_dir = source_track.parent().unwrap();
+    let printed = json(&library, &["releases", "print", source_release_dir.to_str().unwrap()]);
+    fs::remove_dir(&release_dir).unwrap();
+    assert!(!source_release_dir.exists());
+    let ids = strings(&json(&library, &["releases", "print-all"]), "id");
+    assert!(!ids.contains(&printed["id"].as_str().unwrap().to_owned()));
+    mount.unmount();
+}
+
+#[test]
+fn test_fs_reload() {
+    if !can_mount() {
+        return;
+    }
+    let library = walkthrough_library();
+    let mount_dir = library.mount_dir();
+    let config_path = &library.config_path;
+    let base_config = fs::read_to_string(config_path).unwrap();
+    // Without a mounted virtual filesystem, there is nothing to reload.
+    music(&library, &["fs", "reload"]).exits(1).run();
+
+    let (mount, release_dir) = DaemonMount::new(&library);
+    let track = entries_with(&release_dir, ".m4a").remove(0);
+    assert!(mount_dir.join("2. Artists/BLACKPINK").is_dir());
+    // Hold a track open across the reloads.
+    let mut file = fs::File::open(&track).unwrap();
+    let mut head = [0; 64];
+    file.read_exact(&mut head).unwrap();
+
+    // A broken configuration fails in the command, and the mount keeps its configuration.
+    fs::write(config_path, format!("{base_config}views = 3")).unwrap();
+    let output = music(&library, &["fs", "reload"]).exits(1).run();
+    assert!(output.stdout.contains("InvalidConfigValueError"));
+    assert!(mount_dir.join("1. Releases").is_dir());
+    // So does a configuration that the mount cannot serve. These two also invalidate the cache,
+    // which the mount restores as it keeps its configuration.
+    for (broken, error) in [
+        (
+            "cover_art_stems = [\"art\"]\npath_templates.default.release = \"{{ title\"\n",
+            "Invalid path template",
+        ),
+        ("music_source_dir = \"/nonexistent\"\n#", "not a directory"),
+    ] {
+        fs::write(config_path, format!("{broken}{base_config}")).unwrap();
+        let output = music(&library, &["fs", "reload"]).exits(1).run();
+        assert!(output.stdout.contains(error), "{error}: {}", output.stdout);
+        assert!(
+            retry_for(TIMEOUT, || entries_with(&mount_dir.join("1. Releases"), "I Love").len()
+                == 3),
+            "timed out waiting for the virtual filesystem to restore the cache"
+        );
+    }
+
+    // Replace the default views with two custom ones and hide an artist.
+    fs::write(
+        config_path,
+        format!(
+            "{base_config}artists_blacklist = [\"BLACKPINK\"]\n\
+             [[vfs.views]]\nname = \"Albums\"\nentity = \"release\"\n\
+             path_templates.release = \"{{{{ releasetitle }}}}\"\n\
+             [[vfs.views]]\nname = \"People\"\nentity = \"artist\"\n"
+        ),
+    )
+    .unwrap();
+    music(&library, &["fs", "reload"]).run();
+    assert!(
+        retry_for(TIMEOUT, || entry_names(&mount_dir) == ["Albums", "People"]),
+        "timed out waiting for the virtual filesystem to reload its configuration"
+    );
+    // The paths of the old configuration go away, including the ones the kernel had cached. The
+    // kernel drops its cached entries asynchronously, shortly after the swap. Without the
+    // invalidation they would linger for the entry timeout, which is longer than we wait.
+    let stale = [
+        mount_dir.join("1. Releases"),
+        track.clone(),
+        mount_dir.join("2. Artists/BLACKPINK"),
+    ];
+    assert!(
+        retry_for(TIMEOUT, || !stale.iter().any(|path| path.exists())),
+        "timed out waiting for the old paths to disappear"
+    );
+    // And the new configuration is served.
+    assert_eq!(
+        entry_names(&mount_dir.join("Albums")),
+        ["!All Tracks", "I Love Blackpink", "I Love Carly", "I Love NewJeans"]
+    );
+    assert_eq!(entry_names(&mount_dir.join("People")), ["Carly Rae Jepsen", "NewJeans"]);
+    // The file opened before the reload is still readable.
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut again = [0; 64];
+    file.read_exact(&mut again).unwrap();
+    assert_eq!(again, head);
+    let mut rest = vec![];
+    file.read_to_end(&mut rest).unwrap();
+    assert!(!rest.is_empty());
+    drop(file);
+
+    // A second reload works too: back to the default views.
+    fs::write(config_path, &base_config).unwrap();
+    music(&library, &["fs", "reload"]).run();
+    assert!(
+        retry_for(TIMEOUT, || track.exists() && !mount_dir.join("Albums").exists()),
+        "timed out waiting for the virtual filesystem to reload its configuration"
+    );
+    mount.unmount();
+    // The unmounted process is no longer signalled.
+    music(&library, &["fs", "reload"]).exits(1).run();
 }
