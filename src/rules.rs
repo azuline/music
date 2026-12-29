@@ -2324,7 +2324,7 @@ mod tests {
             let release = crate::cache::get_release(c, id).unwrap().unwrap();
             (release.new, release.favorite)
         };
-        // No release of the test data is new or a favorite.
+        // Neither release is new or a favorite.
         assert_eq!(flags("ilovecarly"), (false, false));
         assert_eq!(flags("ilovenewjeans"), (false, false));
 
@@ -2347,5 +2347,141 @@ mod tests {
         execute(&library, "releasetitle:Carly", &["favorite/replace:true"]);
         assert_eq!(flags("ilovecarly"), (true, true));
         assert_eq!(flags("ilovenewjeans"), (false, false));
+    }
+
+    #[test]
+    fn test_actions() {
+        let strings = |values: &[&str]| -> Vec<String> { values.iter().map(|v| (*v).to_owned()).collect() };
+        // Each case is a rule and the genres of the first track after it. The track starts with the
+        // genres K-Pop and Pop.
+        for (matcher, action, genre) in [
+            // A replacement with a delimiter is several values. Its empty values are dropped.
+            ("genre:K-Pop", "replace:Hip-Hop;Rap", &["Hip-Hop", "Rap", "Pop"][..]),
+            ("genre:K-Pop", "matched:/replace:Hip-Hop;;;;", &["Hip-Hop"]),
+            // An action without a pattern acts on every value of the tag.
+            ("genre:P", r"matched:/sed:^(.*)$:i\1", &["iK-Pop", "iPop"]),
+            ("genre:K-Pop", "matched:/sed:P:B", &["K-Bop", "Bop"]),
+            ("genre:K-Pop", "matched:/split:P", &["K-", "op"]),
+            ("genre:^Pop$", "matched:/delete", &[]),
+            // An action with the pattern of the matcher leaves the other values alone.
+            ("genre:^Pop$", "delete", &["K-Pop"]),
+            ("genre:^Pop$", "replace:lalala", &["K-Pop", "lalala"]),
+            // An action on another tag than the matched one acts on every value.
+            ("'label:A Cool Label'", "genre/replace:hi", &["hi"]),
+        ] {
+            assert_eq!(
+                first_track_after(matcher, &[action]).genre,
+                strings(genre),
+                "{matcher} {action}"
+            );
+        }
+
+        // The track starts with the label A Cool Label.
+        for (matcher, action, label) in [
+            ("label:Cool", "split:Cool", &["A", "Label"][..]),
+            (
+                "label:Cool",
+                "add:Even Cooler Label",
+                &["A Cool Label", "Even Cooler Label"],
+            ),
+            // A copy overwrites the values of the destination.
+            ("tracktitle:Track", "label/copy:tracktitle", &["Track 1"]),
+            ("tracktitle:Track", "label/copy:genre", &["K-Pop", "Pop"]),
+        ] {
+            assert_eq!(
+                first_track_after(matcher, &[action]).label,
+                strings(label),
+                "{matcher} {action}"
+            );
+        }
+
+        // The track starts without descriptors.
+        for (action, descriptor) in [
+            ("descriptor/copy:genre", &["K-Pop", "Pop"][..]),
+            ("descriptor/copy:genre:sed:Pop:Rock", &["K-Rock", "Rock"]),
+            // Only the source values that match the pattern of the action are copied.
+            ("descriptor:^Pop$/copy:genre", &["Pop"]),
+        ] {
+            assert_eq!(
+                first_track_after("tracktitle:Track", &[action]).descriptor,
+                strings(descriptor),
+                "{action}"
+            );
+        }
+
+        for (action, edition) in [
+            ("edition/copy:releasetitle", "I Love Blackpink"),
+            ("edition/copy:releasetitle:sed:Blackpink:BLACKPINK", "I Love BLACKPINK"),
+            // A copy reads the tags of the datafile too.
+            ("edition/copy:new", "true"),
+        ] {
+            assert_eq!(
+                first_track_after("tracktitle:Track", &[action]).edition.as_deref(),
+                Some(edition),
+                "{action}"
+            );
+        }
+
+        assert_eq!(
+            first_track_after("tracktitle:Track", &["sed:ack:ip"])
+                .tracktitle
+                .as_deref(),
+            Some("Trip 1")
+        );
+
+        // Each action of a rule sees the changes of the actions before it.
+        let tags = first_track_after(
+            "'label:A Cool Label'",
+            &[
+                "replace:Jennie",
+                "label:^Jennie$/replace:Jisoo",
+                "label:nomatch/replace:Rose",
+                "genre/replace:haha",
+            ],
+        );
+        assert_eq!(tags.label, ["Jisoo"]);
+        assert_eq!(tags.genre, ["haha"]);
+    }
+
+    #[test]
+    fn test_confirmation_and_stored_rules() {
+        let replace = rule("tracktitle:Track", &["replace:lalala"]);
+
+        // A confirmed run writes the changes.
+        let library = TestLibrary::new();
+        let mut asked = Vec::new();
+        let mut confirm = |num_changes: usize| {
+            asked.push(num_changes);
+            Ok(true)
+        };
+        let mut options = ExecuteOptions {
+            confirm_yes: true,
+            confirm: Some(&mut confirm),
+            ..Default::default()
+        };
+        execute_metadata_rule(&library.config, &replace, &mut options).unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(first_track(&library).tracktitle.as_deref(), Some("lalala"));
+
+        // The values that the rule ignores are not matched.
+        let library = TestLibrary::new();
+        let ignoring = Rule::parse(
+            "tracktitle:rack",
+            &["replace:lalala".to_owned()],
+            &["'tracktitle:^Track 1$'".to_owned()],
+        )
+        .unwrap();
+        execute_metadata_rule(&library.config, &ignoring, &mut ExecuteOptions::default()).unwrap();
+        assert_eq!(
+            titles(&library, "Test Release 1"),
+            [Some("Track 1".to_owned()), Some("lalala".to_owned())]
+        );
+
+        // The rules of the configuration run without a confirmation.
+        let library = TestLibrary::new();
+        let mut c = library.config.clone();
+        c.stored_metadata_rules = vec![replace];
+        execute_stored_metadata_rules(&c, &mut ExecuteOptions::default()).unwrap();
+        assert_eq!(first_track(&library).tracktitle.as_deref(), Some("lalala"));
     }
 }
