@@ -5506,4 +5506,74 @@ mod tests {
         );
         assert_eq!(file_entries(&playlist, "tracks"), (2, 0));
     }
+
+    /// An update of the releases rewrites the descriptions of the collage and playlist files that
+    /// refer to them, whether or not the files are new to the cache.
+    #[test]
+    fn test_update_cache_releases_updates_description_meta() {
+        const COLLAGE: &str = "\
+releases = [
+    { uuid = \"ilovecarly\", description_meta = \"[1990-02-05] Carly Rae Jepsen - I Love Carly\" },
+    { uuid = \"ilovenewjeans\", description_meta = \"[1990-02-05] NewJeans - I Love NewJeans\" },
+]
+";
+        const PLAYLIST: &str = "\
+tracks = [
+    { uuid = \"iloveloona\", description_meta = \"[1990-02-05] Carly Rae Jepsen - Track 1\" },
+    { uuid = \"ilovetwice\", description_meta = \"[1990-02-05] Carly Rae Jepsen - Track 2\" },
+]
+";
+        for force_parallel in [true, false] {
+            // `TestLibrary::new` runs the first update: the releases and the files are new.
+            let library = TestLibrary::new();
+            let c = &library.config;
+            let collage = library.source_dir().join("!collages/Rose Gold.toml");
+            let playlist = library.source_dir().join("!playlists/Lala Lisa.toml");
+            assert_eq!(fs::read_to_string(&collage).unwrap(), COLLAGE);
+            assert_eq!(fs::read_to_string(&playlist).unwrap(), PLAYLIST);
+
+            // Write garbage descriptions, and update the releases, which the cache already has.
+            fs::write(
+                &collage,
+                "[[releases]]\nuuid = \"ilovecarly\"\ndescription_meta = \"lalala\"\n\
+                 [[releases]]\nuuid = \"ilovenewjeans\"\ndescription_meta = \"hahaha\"\n",
+            )
+            .unwrap();
+            fs::write(
+                &playlist,
+                "[[tracks]]\nuuid = \"iloveloona\"\ndescription_meta = \"lalala\"\n\
+                 [[tracks]]\nuuid = \"ilovetwice\"\ndescription_meta = \"hahaha\"\n",
+            )
+            .unwrap();
+            update_cache_for_releases(c, None, true, force_parallel).unwrap();
+            assert_eq!(fs::read_to_string(&collage).unwrap(), COLLAGE);
+            assert_eq!(fs::read_to_string(&playlist).unwrap(), PLAYLIST);
+        }
+    }
+
+    /// The tracks of a renamed release directory, which the cache deletes and then inserts, stay in
+    /// their playlists.
+    #[test]
+    fn test_update_cache_playlists_on_release_rename() {
+        let library = TestLibrary::empty();
+        let c = &library.config;
+        crate::testing::copy_dir(&testdata("Playlist 1"), &library.source_dir().join("!playlists"));
+        let release_dir = copy_release(&library, "Test Release 2");
+        update_cache(c, false, false).unwrap();
+        fs::rename(&release_dir, library.source_dir().join("lalala")).unwrap();
+        update_cache(c, false, false).unwrap();
+        assert_eq!(
+            query(
+                c,
+                "SELECT playlist_name, track_id, position, missing FROM playlists_tracks ORDER BY position"
+            ),
+            rows(&[
+                &["Lala Lisa", "iloveloona", "1", "0"],
+                &["Lala Lisa", "ilovetwice", "2", "0"]
+            ])
+        );
+        // The file of the playlist still has both tracks.
+        let playlist = library.source_dir().join("!playlists/Lala Lisa.toml");
+        assert_eq!(file_entries(&playlist, "tracks"), (2, 0));
+    }
 }
