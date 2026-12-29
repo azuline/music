@@ -855,7 +855,14 @@ def test_flush_in_place_file_layouts(config: Config, isolated_dir: Path) -> None
     fpath = isolated_dir / "untagged.mp3"
     shutil.copyfile(TEST_TAGGER / "track3.mp3", fpath)
     mutagen.id3.ID3(fpath).delete()
+    untagged = fpath.read_bytes()
     flush_twice(fpath)
+
+    # An MP3 file without tags, whose audio starts behind padding. It is read as what its extension
+    # says it is.
+    fpath = isolated_dir / "zeros.mp3"
+    fpath.write_bytes(bytes(4096) + untagged)
+    assert AudioTags.from_file(fpath).tracktitle is None
 
     # An MP3 file with an ID3v1 tag behind the audio, which is written along with the ID3v2 tag.
     fpath = isolated_dir / "v1.mp3"
@@ -877,11 +884,12 @@ def test_flush_in_place_file_layouts(config: Config, isolated_dir: Path) -> None
     m.save(padding=lambda _: 0)
     flush_twice(fpath)
 
-    # A FLAC file with an ID3v2 tag in front of it, which stays there.
+    # A FLAC file with an ID3v2 tag in front of it, which stays there. The tag has the FLAC marker in
+    # its text.
     fpath = isolated_dir / "id3.flac"
     shutil.copyfile(TEST_TAGGER / "track1.flac", fpath)
     id3 = mutagen.id3.ID3()
-    id3.add(mutagen.id3.TIT2(encoding=3, text="ID3 Title"))
+    id3.add(mutagen.id3.TIT2(encoding=3, text="ID3 fLaC Title"))
     header = isolated_dir / "id3.header"
     header.touch()
     id3.save(header, padding=lambda _: 0)

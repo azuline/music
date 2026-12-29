@@ -571,7 +571,8 @@ fn open_audio_file(p: &Path, check_extension: bool) -> Result<AudioFile> {
     let probe = Probe::new(HeaderReader::open(p).map_err(open_error)?)
         .guess_file_type()
         .map_err(open_error)?;
-    let file_type = probe.file_type();
+    // A file whose content does not identify it is read as what its extension says it is.
+    let file_type = probe.file_type().or_else(|| FileType::from_path(p));
     let mut reader = probe.into_inner();
     reader.rewind().map_err(open_error)?;
     // A malformed frame that we do not manage must not fail the whole file.
@@ -1254,7 +1255,18 @@ fn flac_metadata_end(file: &File) -> io::Result<u64> {
 /// its padding blocks and end it with one of the size that is left. Returns None if the metadata
 /// does not fit.
 fn flac_fit_metadata(metadata: &[u8], target_len: Option<usize>) -> Option<Vec<u8>> {
-    let marker = metadata.windows(4).position(|w| w == b"fLaC")? + 4;
+    // An ID3 tag in front of the marker stays as it is.
+    let id3_len = match metadata.get(..10) {
+        Some(header) if &header[..3] == b"ID3" => {
+            let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
+            10 + synchsafe_decode(&header[6..10]) as usize + footer
+        }
+        _ => 0,
+    };
+    if metadata.get(id3_len..id3_len + 4)? != b"fLaC" {
+        return None;
+    }
+    let marker = id3_len + 4;
     let mut out = metadata[..marker].to_vec();
     let mut pos = marker;
     let mut last_header = None;
@@ -1322,7 +1334,8 @@ fn mp3_save_in_place(m: &MpegFile, file: &File) -> Result<bool> {
     let mut new = vec![];
     tag.dump_to(&mut new, WriteOptions::default().preferred_padding(0))
         .map_err(write_error)?;
-    if new.len() as u64 > old_len {
+    // Lofty writes nothing for a tag without frames, and removes the tag from the file.
+    if new.is_empty() || new.len() as u64 > old_len {
         return Ok(false);
     }
     let file_len = file.metadata().map_err(write_error)?.len();

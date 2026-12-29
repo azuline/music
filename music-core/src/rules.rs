@@ -25,7 +25,7 @@ use crate::audiotags::{AudioTags, AudioTagsError, MusicDate, MusicDateOrRange, M
 use crate::cache::{
     CacheError, Release, StoredDataFile, Track, connect, find_release_datafile, init_thread_pool, list_collages,
     list_playlists, list_release_ids_in_collages, list_releases_of_tracks, list_track_ids_in_playlists, list_tracks,
-    update_releases_of_written_tracks, write_lock,
+    update_cache_for_releases, update_releases_of_written_tracks, write_lock,
 };
 use crate::common::{Artist, ArtistMapping, parse_int, strip, toml_dumps, uniq};
 use crate::config::Config;
@@ -1007,23 +1007,45 @@ pub fn execute_metadata_actions(
     let _lock = write_lock(c)?;
     init_thread_pool(c);
     // Each track is its own file, so we write them in parallel.
-    let written: Vec<WrittenTrack> = mutation_plan
+    // Each track is its own file, so we write them in parallel. The datafile of a release is
+    // written after its tracks.
+    let results: Vec<Result<Vec<WrittenTrack>>> = mutation_plan
         .releases
         .par_iter_mut()
-        .flat_map_iter(|release_plan| release_plan.tracks_to_write.iter_mut())
-        .map(|tags| {
-            let written = tags.flush(c.write_parent_genres, true)?;
-            info!("Wrote tag changes to {}", pathtext(c, &tags.path));
+        .map(|release_plan| {
+            let written = release_plan
+                .tracks_to_write
+                .par_iter_mut()
+                .map(|tags| {
+                    let written = tags.flush(c.write_parent_genres, true)?;
+                    info!("Wrote tag changes to {}", pathtext(c, &tags.path));
+                    Ok(written)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if release_plan.write_datafile {
+                release_plan.release.write_datafile()?;
+                info!(
+                    "Wrote datafile changes to {}",
+                    pathtext(c, &release_plan.release.source_path)
+                );
+            }
             Ok(written)
         })
-        .collect::<Result<_>>()?;
-    for release_plan in &mut mutation_plan.releases {
-        if release_plan.write_datafile {
-            release_plan.release.write_datafile()?;
-            info!(
-                "Wrote datafile changes to {}",
-                pathtext(c, &release_plan.release.source_path)
-            );
+        .collect();
+    let dirs: Vec<PathBuf> = mutation_plan
+        .releases
+        .iter()
+        .map(|p| p.release.source_path.clone())
+        .collect();
+    let mut written = vec![];
+    for result in results {
+        match result {
+            Ok(tracks) => written.extend(tracks),
+            Err(e) => {
+                // The other writes went through, so the cache reads the releases from their files.
+                update_cache_for_releases(c, Some(&dirs), false, false)?;
+                return Err(e);
+            }
         }
     }
 
@@ -1032,11 +1054,6 @@ pub fn execute_metadata_actions(
     // == Step 6: Trigger cache update ===
 
     // The cache takes the tags that we wrote, instead of reading the files again.
-    let dirs: Vec<PathBuf> = mutation_plan
-        .releases
-        .iter()
-        .map(|p| p.release.source_path.clone())
-        .collect();
     update_releases_of_written_tracks(c, &dirs, written)?;
     Ok(())
 }
