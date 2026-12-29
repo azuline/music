@@ -298,85 +298,225 @@ pub fn collage_path(c: &Config, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::{get_collage, get_collage_releases, list_collages};
+    use crate::cache::{connect, get_collage, get_collage_releases, list_collages, update_cache};
     use crate::testing::TestLibrary;
 
-    fn release_ids(c: &Config, collage: &str) -> Vec<String> {
-        get_collage_releases(c, collage)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.id)
+    /// The IDs of the releases of a collage in the read cache, in order.
+    fn cached_release_ids(c: &Config, collage: &str) -> Vec<String> {
+        let conn = connect(c).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT release_id FROM collages_releases WHERE collage_name = ?1 ORDER BY position")
+            .unwrap();
+        stmt.query_map([collage], |row| row.get(0)).unwrap().map(|x| x.unwrap()).collect()
+    }
+
+    /// The IDs of the releases in the file of a collage, in order.
+    fn file_release_ids(c: &Config, collage: &str) -> Vec<String> {
+        entries(&read_toml(&collage_path(c, collage)).unwrap(), "releases")
+            .iter()
+            .map(|r| entry_str(r, "uuid").to_string())
             .collect()
+    }
+
+    fn collage_is_cached(c: &Config, collage: &str) -> bool {
+        get_collage(c, collage).unwrap().is_some()
+    }
+
+    #[test]
+    fn test_remove_release_from_collage() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        remove_release_from_collage(c, "Rose Gold", "ilovecarly").unwrap();
+        assert_eq!(file_release_ids(c, "Rose Gold"), ["ilovenewjeans"]);
+        assert_eq!(cached_release_ids(c, "Rose Gold"), ["ilovenewjeans"]);
     }
 
     #[test]
     fn test_collage_lifecycle() {
         let library = TestLibrary::new();
         let c = &library.config;
-        let first = library.release_id("Test Release 1");
-        let second = library.release_id("Test Release 2");
+        let filepath = library.source_dir().join("!collages/All Eyes.toml");
 
-        // Creating a collage writes its file and caches it.
-        create_collage(c, "Mixed").unwrap();
-        assert!(collage_path(c, "Mixed").is_file());
-        assert_eq!(list_collages(c).unwrap(), vec!["Mixed".to_string()]);
+        // Create collage.
+        assert!(!filepath.exists());
+        create_collage(c, "All Eyes").unwrap();
+        assert!(filepath.is_file());
+        assert!(collage_is_cached(c, "All Eyes"));
+
+        // Add one release.
+        add_release_to_collage(c, "All Eyes", "ilovecarly").unwrap();
+        assert_eq!(file_release_ids(c, "All Eyes"), ["ilovecarly"]);
+        assert_eq!(cached_release_ids(c, "All Eyes"), ["ilovecarly"]);
+
+        // Add another release.
+        add_release_to_collage(c, "All Eyes", "ilovenewjeans").unwrap();
+        assert_eq!(file_release_ids(c, "All Eyes"), ["ilovecarly", "ilovenewjeans"]);
+        assert_eq!(cached_release_ids(c, "All Eyes"), ["ilovecarly", "ilovenewjeans"]);
+
+        // Delete one release.
+        remove_release_from_collage(c, "All Eyes", "ilovenewjeans").unwrap();
+        assert_eq!(file_release_ids(c, "All Eyes"), ["ilovecarly"]);
+        assert_eq!(cached_release_ids(c, "All Eyes"), ["ilovecarly"]);
+
+        // And delete the collage.
+        delete_collage(c, "All Eyes").unwrap();
+        assert!(!filepath.exists());
+        assert!(!collage_is_cached(c, "All Eyes"));
+    }
+
+    #[test]
+    fn test_collage_errors() {
+        let library = TestLibrary::new();
+        let c = &library.config;
         assert!(matches!(
-            create_collage(c, "Mixed"),
+            create_collage(c, "Rose Gold"),
             Err(CollagesError::CollageAlreadyExists(_))
         ));
-
-        // Adding a release is idempotent, and the releases keep the order that they were added in.
-        add_release_to_collage(c, "Mixed", &first).unwrap();
-        add_release_to_collage(c, "Mixed", &second).unwrap();
-        add_release_to_collage(c, "Mixed", &first).unwrap();
-        assert_eq!(release_ids(c, "Mixed"), vec![first.clone(), second.clone()]);
         assert!(matches!(
-            add_release_to_collage(c, "Mixed", "nope"),
+            add_release_to_collage(c, "Rose Gold", "nope"),
             Err(CollagesError::ReleaseDoesNotExist(_))
         ));
         assert!(matches!(
-            add_release_to_collage(c, "Nope", &first),
+            add_release_to_collage(c, "Nope", "ilovecarly"),
             Err(CollagesError::CollageDoesNotExist(_))
         ));
-
-        // An edit reorders and removes the releases by their descriptions.
-        let descriptions = serialize_collage(c, "Mixed").unwrap();
-        let lines: Vec<&str> = descriptions.lines().collect();
-        assert_eq!(lines.len(), 2);
-        upsert_collage(c, "Mixed", &format!("{}\n{}", lines[1], lines[0]), Some(&descriptions)).unwrap();
-        assert_eq!(release_ids(c, "Mixed"), vec![second.clone(), first.clone()]);
         assert!(matches!(
-            upsert_collage(c, "Mixed", "Not a release", None),
+            remove_release_from_collage(c, "Nope", "ilovecarly"),
+            Err(CollagesError::CollageDoesNotExist(_))
+        ));
+        assert!(matches!(
+            upsert_collage(c, "Rose Gold", "Not a release", None),
             Err(CollagesError::DescriptionMismatch(_))
         ));
-        // An edit of a collage that changed since it was serialized is rejected.
-        assert!(matches!(
-            upsert_collage(c, "Mixed", lines[0], Some(&descriptions)),
-            Err(CollagesError::CollageModifiedDuringEdit(_))
-        ));
-        assert_eq!(release_ids(c, "Mixed"), vec![second.clone(), first.clone()]);
-
-        remove_release_from_collage(c, "Mixed", &second).unwrap();
-        assert_eq!(release_ids(c, "Mixed"), vec![first.clone()]);
-
-        // Renaming moves the file and the cached collage.
-        rename_collage(c, "Mixed", "Renamed").unwrap();
-        assert!(!collage_path(c, "Mixed").exists());
-        assert!(collage_path(c, "Renamed").is_file());
-        assert!(get_collage(c, "Mixed").unwrap().is_none());
-        assert_eq!(release_ids(c, "Renamed"), vec![first]);
         create_collage(c, "Other").unwrap();
         assert!(matches!(
-            rename_collage(c, "Renamed", "Other"),
+            rename_collage(c, "Rose Gold", "Other"),
             Err(CollagesError::CollageAlreadyExists(_))
         ));
-
-        delete_collage(c, "Renamed").unwrap();
-        assert!(!collage_path(c, "Renamed").exists());
-        assert_eq!(list_collages(c).unwrap(), vec!["Other".to_string()]);
         assert!(matches!(
-            delete_collage(c, "Renamed"),
+            rename_collage(c, "Nope", "Another"),
             Err(CollagesError::CollageDoesNotExist(_))
         ));
+        assert!(matches!(
+            delete_collage(c, "Nope"),
+            Err(CollagesError::CollageDoesNotExist(_))
+        ));
+        // None of the failures changed the library.
+        assert_eq!(list_collages(c).unwrap(), ["Other", "Rose Gold"]);
+        assert_eq!(file_release_ids(c, "Rose Gold"), ["ilovecarly", "ilovenewjeans"]);
+        assert_eq!(cached_release_ids(c, "Rose Gold"), ["ilovecarly", "ilovenewjeans"]);
+    }
+
+    #[test]
+    fn test_collage_add_duplicate() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        create_collage(c, "All Eyes").unwrap();
+        add_release_to_collage(c, "All Eyes", "ilovenewjeans").unwrap();
+        add_release_to_collage(c, "All Eyes", "ilovenewjeans").unwrap();
+        assert_eq!(file_release_ids(c, "All Eyes"), ["ilovenewjeans"]);
+        assert_eq!(cached_release_ids(c, "All Eyes"), ["ilovenewjeans"]);
+    }
+
+    #[test]
+    fn test_rename_collage() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let collages = library.source_dir().join("!collages");
+        // The files that are adjacent to the collage are renamed with it.
+        fs::write(collages.join("Rose Gold.txt"), "").unwrap();
+
+        rename_collage(c, "Rose Gold", "Black Pink").unwrap();
+        assert!(!collages.join("Rose Gold.toml").exists());
+        assert!(!collages.join("Rose Gold.txt").exists());
+        assert!(collages.join("Black Pink.toml").exists());
+        assert!(collages.join("Black Pink.txt").exists());
+        assert!(collage_is_cached(c, "Black Pink"));
+        assert!(!collage_is_cached(c, "Rose Gold"));
+        assert_eq!(cached_release_ids(c, "Black Pink"), ["ilovecarly", "ilovenewjeans"]);
+    }
+
+    #[test]
+    fn test_edit_collages_ordering() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let original = serialize_collage(c, "Rose Gold").unwrap();
+        let reversed: Vec<&str> = original.split('\n').rev().collect();
+        upsert_collage(c, "Rose Gold", &reversed.join("\n"), None).unwrap();
+        assert_eq!(file_release_ids(c, "Rose Gold"), ["ilovenewjeans", "ilovecarly"]);
+        assert_eq!(cached_release_ids(c, "Rose Gold"), ["ilovenewjeans", "ilovecarly"]);
+    }
+
+    #[test]
+    fn test_edit_collages_modified_during_edit() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let original = serialize_collage(c, "Rose Gold").unwrap();
+        // A release is removed from the collage while the edit is in progress.
+        remove_release_from_collage(c, "Rose Gold", "ilovecarly").unwrap();
+        let edited = original.split('\n').nth(1).unwrap();
+        assert!(matches!(
+            upsert_collage(c, "Rose Gold", edited, Some(&original)),
+            Err(CollagesError::CollageModifiedDuringEdit(_))
+        ));
+        assert_eq!(file_release_ids(c, "Rose Gold"), ["ilovenewjeans"]);
+    }
+
+    #[test]
+    fn test_edit_collages_remove_release() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let original = serialize_collage(c, "Rose Gold").unwrap();
+        upsert_collage(c, "Rose Gold", original.split('\n').next().unwrap(), None).unwrap();
+        assert_eq!(file_release_ids(c, "Rose Gold"), ["ilovecarly"]);
+        assert_eq!(cached_release_ids(c, "Rose Gold"), ["ilovecarly"]);
+    }
+
+    /// The lifecycle of the collage remains unimpeded despite a missing release.
+    #[test]
+    fn test_collage_handle_missing_release() {
+        let library = TestLibrary::new();
+        let c = &library.config;
+        let filepath = library.source_dir().join("!collages/Black Pink.toml");
+        fs::write(
+            &filepath,
+            r#"[[releases]]
+uuid = "ilovecarly"
+description_meta = "lalala"
+[[releases]]
+uuid = "ghost"
+description_meta = "lalala {MISSING}"
+missing = true
+"#,
+        )
+        .unwrap();
+        update_cache(c, false, false).unwrap();
+        let ghost_is_missing = || {
+            entries(&read_toml(&filepath).unwrap(), "releases")
+                .iter()
+                .find(|r| entry_str(r, "uuid") == "ghost")
+                .and_then(|r| r.get("missing"))
+                .and_then(Value::as_bool)
+        };
+
+        // Adding another release works.
+        add_release_to_collage(c, "Black Pink", "ilovenewjeans").unwrap();
+        assert_eq!(file_release_ids(c, "Black Pink"), ["ilovecarly", "ghost", "ilovenewjeans"]);
+        assert_eq!(ghost_is_missing(), Some(true));
+        assert_eq!(cached_release_ids(c, "Black Pink"), ["ilovecarly", "ghost", "ilovenewjeans"]);
+        // The missing release is not among the releases of the collage.
+        let present: Vec<String> = get_collage_releases(c, "Black Pink").unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(present, ["ilovecarly", "ilovenewjeans"]);
+
+        // Delete that release.
+        remove_release_from_collage(c, "Black Pink", "ilovenewjeans").unwrap();
+        assert_eq!(file_release_ids(c, "Black Pink"), ["ilovecarly", "ghost"]);
+        assert_eq!(ghost_is_missing(), Some(true));
+        assert_eq!(cached_release_ids(c, "Black Pink"), ["ilovecarly", "ghost"]);
+
+        // And delete the collage.
+        delete_collage(c, "Black Pink").unwrap();
+        assert!(!filepath.exists());
+        assert!(!collage_is_cached(c, "Black Pink"));
     }
 }
