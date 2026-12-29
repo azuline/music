@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TEST_TAGGER
+from conftest import TEST_TAGGER, connect
 from music.audiotags import AudioTags, MusicDate, MusicDateRange
 from music.cache import (
     get_release,
@@ -951,6 +951,62 @@ def test_rules_compositiondate_range(config: Config, source_dir: Path) -> None:
     run("compositiondate:^1804-1808$", ["compositiondate/delete"])
     assert compositiondates("Test Release 1") == [None, None]
     assert matched_releases("compositiondate:1804") == []
+
+
+def _dump_cache(config: Config) -> dict[str, list[dict[str, object]]]:
+    """
+    Read every row of the cache, apart from the metahashes: the metahash of a row that is updated
+    hashes the metahash that the row had, so it differs between a cache and its rebuild.
+    """
+    with connect(config) as conn:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+        tables = [t for t in tables if not t.startswith(("rules_engine_fts_", "_"))]
+        return {
+            t: sorted(
+                ({k: v for k, v in dict(r).items() if k != "metahash"} for r in conn.execute(f"SELECT * FROM {t}")),
+                key=repr,
+            )
+            for t in tables
+        }
+
+
+def test_rules_write_through_cache_matches_scan(config: Config, source_dir: Path) -> None:
+    """
+    Test that the cache which a rule execution leaves behind, which takes the tags that the rule
+    wrote without reading the files, is the cache that a scan of the files builds.
+    """
+    # Add a release with every supported filetype, and collect its tracks in a playlist.
+    shutil.copytree(TEST_TAGGER, source_dir / "Tagger")
+    update_cache(config)
+    create_playlist(config, "Rules")
+    for track in list_tracks(config):
+        add_track_to_playlist(config, "Rules", track.id)
+    before = _dump_cache(config)
+
+    rules = [
+        # Track tags, release tags, and tags that change the totals and the datafile.
+        Rule.parse("tracktitle:Track", ["tracktitle/sed:Track:Song"]),
+        Rule.parse("releasetitle:o", ["genre/add:New Genre", "releaseartist/replace:Them;Us"]),
+        Rule.parse("tracknumber:^1$", ["discnumber/replace:2", "trackartist/add:Guest"]),
+        Rule.parse("tracktitle:Song", ["new/replace:false", "label/delete"]),
+    ]
+    for rule in rules:
+        execute_metadata_rule(config, rule, confirm_yes=False)
+    written = _dump_cache(config)
+    assert written != before
+    assert any(row["title"] == "Song 1" for row in written["tracks"])
+
+    # A scan finds nothing to do: the mtimes that the cache took from the writes are those of the
+    # files.
+    update_cache(config)
+    assert _dump_cache(config) == written
+    # And a scan that reads every file again builds the same cache.
+    update_cache(config, force=True)
+    assert _dump_cache(config) == written
+    # Including the search index: the rules find the tracks by their new tags only.
+    assert len(find_tracks_matching_rule(config, Matcher.parse("tracktitle:Song"))) > 0
+    assert find_tracks_matching_rule(config, Matcher.parse("tracktitle:Track")) == []
+    assert len(find_tracks_matching_rule(config, Matcher.parse('"genre:New Genre"'))) == len(written["tracks"])
 
 
 def test_rules_recordingdate(config: Config, source_dir: Path) -> None:

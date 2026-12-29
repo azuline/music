@@ -130,7 +130,7 @@ class VirtualFSConfig:
 class Config:
     music_source_dir: Path
     cache_dir: Path
-    # Maximum parallel processes for cache updates. Defaults to nproc/2.
+    # Maximum parallel threads for cache updates and tag writes. Defaults to nproc.
     max_proc: int
     ignore_release_directories: list[str]
 

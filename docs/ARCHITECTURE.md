@@ -170,8 +170,30 @@ whether any files have changed with `readdir` and `stat` calls, and only reads a
 has changed. Throughout the update, it takes note of the changes to apply, and at the end it batches
 the writes into a few large SQL queries.
 
-The cache update is also parallelizable, so the work is sharded across multiple processes when 50
-or more releases need to be updated.
+The cache update is also parallel. The releases are scanned on a pool of `max_proc` threads, which
+only read: they `stat` the files, parse the changed ones, and send the rows to write to one writer.
+The writer holds the only connection that writes, and commits thousands of rows per transaction. The
+full text search index of a row is only rewritten when a searchable field of the row changed.
+
+## Writes
+
+The library has one write lock: an `flock` on `{cache_dir}/write.lock`. Every function that writes
+to the source files takes it once, at its start, and holds it until the read cache reflects its
+writes. Writes are rare and short, so they simply take turns: a second writer waits for the first.
+The kernel releases the lock of a process that dies, so there is no timeout and no stale lock.
+Readers never take the lock. They read the SQLite database, which is in WAL mode, while a writer
+writes.
+
+A function that writes tags does not read the files back to update the cache. Each write returns
+the tags that it wrote and the mtime of the file after the write, and the cache is updated from
+those. The files that someone else changed are found by the cache update, by their mtimes.
+
+Tags are written in place where the file has room for them: into the `PADDING` block of a FLAC
+file, the padding of an ID3v2 tag, or the `free` atom that follows the `ilst` atom of an M4A file.
+The audio is then not rewritten, so the cost of a tag edit does not depend on the size of the file.
+When the tags outgrow their room, the file is rewritten once, with new padding for the next edits.
+Reads are likewise bounded: the first 128KB of a file are read at once, which holds the tags of
+almost every file, and the rest is only read if the tags or cover art extend past them.
 
 # Logging
 
@@ -204,7 +226,7 @@ The repository is a Cargo workspace:
 - `music-py` binds the other crates into the Python extension module `music._rust` with PyO3.
   Maturin builds it, with the Python package around it, into the `music` wheel.
 
-The batches of a parallel cache update are threads of a Rayon pool. A list of IDs is bound to a query
+The parallel cache update and the parallel tag writes run on the global Rayon pool. A list of IDs is bound to a query
 as one `rarray` parameter, so a query has the same number of parameters however large the library
 is. The virtual filesystem holds no tree of the library in memory: every operation reads the cache,
 behind short-lived caches. A daemonized `fs mount` or `cache watch` starts the same command line as

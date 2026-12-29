@@ -175,10 +175,10 @@ ignore_release_directories = [ ".stversions" ]
 # - MacOS: `~/Library/Caches/music`
 cache_dir = "~/.cache/music"
 
-# Maximum number of processes to run in parallel. Defaults to $(nproc)/2.
+# Maximum number of threads to run in parallel. Defaults to $(nproc).
 #
-# This limits the parallelism of read cache updates and the number of workers
-# that the virtual filesystem starts to handle requests.
+# This limits the parallelism of read cache updates and tag writes, and the
+# number of workers that the virtual filesystem starts to handle requests.
 max_proc = 4
 
 # The templates used to format the release directory names and track filenames

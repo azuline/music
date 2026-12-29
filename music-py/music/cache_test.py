@@ -1,10 +1,13 @@
 import dataclasses
 import hashlib
+import multiprocessing
 import re
 import shutil
+import threading
 import time
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -49,7 +52,6 @@ from music.cache import (
     list_playlists,
     list_releases,
     list_tracks,
-    lock,
     maybe_invalidate_cache_database,
     release_within_collage,
     track_within_playlist,
@@ -57,6 +59,7 @@ from music.cache import (
     update_cache,
     update_cache_evict_nonexistent_releases,
     update_cache_for_releases,
+    write_lock,
 )
 from music.common import VERSION, Artist, ArtistMapping
 from music.config import Config
@@ -320,24 +323,55 @@ def test_views_lookups_do_not_scan_library(config: Config, query: str) -> None:
     assert {table for _, table in accesses} >= set(relations), plan
 
 
-def test_locks(config: Config) -> None:
-    """Test that taking locks works."""
-    lock_name = "lol"
+def _hold_write_lock(config: Config, held: Any) -> None:
+    with write_lock(config):
+        held.send(True)
+        time.sleep(600)
 
-    # A held lock blocks a second acquisition until its timeout expires. The timeout starts before
-    # the first lock is acquired, so measure from before that.
-    start = time.time()
-    with lock(config, lock_name, timeout=0.2), lock(config, lock_name, timeout=0.2):
-        lock2_acq = time.time()
-    assert lock2_acq - start >= 0.2
 
-    # A released lock does not: the second acquisition does not wait for the first one's timeout.
-    # The timeout is far longer than a slow CI runner can take to get here.
-    with lock(config, lock_name, timeout=60):
-        lock1_acq = time.time()
-    with lock(config, lock_name, timeout=60):
-        lock2_acq = time.time()
-    assert lock2_acq - lock1_acq < 30
+def test_write_lock(config: Config) -> None:
+    """Test that the write lock excludes the other threads and processes until it is released."""
+
+    def start_waiter() -> tuple[threading.Thread, threading.Event]:
+        acquired = threading.Event()
+
+        def wait_for_lock() -> None:
+            with write_lock(config):
+                acquired.set()
+
+        thread = threading.Thread(target=wait_for_lock)
+        thread.start()
+        return thread, acquired
+
+    # The thread that holds the lock can take it again. Another thread waits until the holder has
+    # released every one of its acquisitions.
+    with write_lock(config):
+        with write_lock(config):
+            thread, acquired = start_waiter()
+            assert not acquired.wait(0.3)
+        assert not acquired.wait(0.3)
+    assert acquired.wait(30)
+    thread.join()
+
+    # Another process excludes us too. The lock of a process that is killed is released: no one is
+    # locked out by a crash.
+    ctx = multiprocessing.get_context("spawn")
+    held, child_held = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=_hold_write_lock, args=(config, child_held))
+    process.start()
+    try:
+        assert held.poll(60)
+        thread, acquired = start_waiter()
+        assert not acquired.wait(0.3)
+    finally:
+        process.kill()
+        process.join()
+    assert acquired.wait(30)
+    thread.join()
+
+    # And a released lock is free to take.
+    with write_lock(config):
+        pass
 
 
 def test_update_cache_all(config: Config) -> None:

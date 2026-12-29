@@ -12,15 +12,17 @@ use log::{debug, error, info, warn};
 use regex::Regex;
 use toml::{Table, Value};
 
+use rayon::prelude::*;
+
 use crate::audiotags::{
-    AudioTags, AudioTagsError, MusicDate, MusicDateOrRange, MusicDateRange, read_embedded_arts, remove_embedded_arts,
+    AudioTags, AudioTagsError, MusicDate, MusicDateOrRange, MusicDateRange, WrittenTrack, read_embedded_arts,
+    remove_embedded_arts,
 };
 use crate::cache::{
-    CacheError, DEFAULT_LOCK_TIMEOUT, Release, ReleaseFilter, STORED_DATA_FILE_REGEX, Track, filter_releases,
-    find_release_datafile, get_release, get_tracks_of_release, get_tracks_of_releases, list_reflushable_track_ids,
-    list_releases, lock, make_release_logtext, playlist_lock_name, release_lock_name,
-    update_cache_evict_nonexistent_releases, update_cache_for_collages, update_cache_for_playlists,
-    update_cache_for_releases,
+    CacheError, Release, ReleaseFilter, STORED_DATA_FILE_REGEX, Track, filter_releases, find_release_datafile,
+    get_release, get_tracks_of_release, get_tracks_of_releases, init_thread_pool, list_reflushable_track_ids,
+    list_releases, make_release_logtext, update_cache_evict_nonexistent_releases, update_cache_for_collages,
+    update_cache_for_playlists, update_cache_for_releases, update_releases_of_written_tracks, write_lock,
 };
 use crate::common::{
     Artist, ArtistMapping, copyfile, sanitize_dirname, sanitize_filename, splitext, strip, toml_dumps, uniq,
@@ -117,10 +119,8 @@ fn release_logtext(release: &Release) -> String {
 
 pub fn delete_release(c: &Config, release_id: &str) -> Result<()> {
     let release = require_release(c, release_id)?;
-    {
-        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
-        send2trash(&release.source_path)?;
-    }
+    let _lock = write_lock(c)?;
+    send2trash(&release.source_path)?;
     info!("Trashed release {}", release_logtext(&release));
     update_cache_evict_nonexistent_releases(c)?;
     // Update all collages and playlists so that the release is removed from whichever it was in.
@@ -130,7 +130,7 @@ pub fn delete_release(c: &Config, release_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite the datafile of a release under its lock, and then update the cache. `edit` modifies the
+/// Rewrite the datafile of a release under the write lock, and then update the cache. `edit` modifies the
 /// datafile and returns the text to log.
 fn edit_release_datafile(c: &Config, release_id: &str, edit: impl FnOnce(&mut Table, &str) -> String) -> Result<()> {
     let release = require_release(c, release_id)?;
@@ -138,15 +138,12 @@ fn edit_release_datafile(c: &Config, release_id: &str, edit: impl FnOnce(&mut Ta
         error!("Failed to find .rose.toml in {}", release.source_path.display());
         return Ok(());
     };
-    let logtext = {
-        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
-        let mut data: Table = fs::read_to_string(&f)?
-            .parse()
-            .map_err(|e| CacheError::Decode(format!("Failed to read datafile {}: {e}", f.display())))?;
-        let logtext = edit(&mut data, &release_logtext(&release));
-        fs::write(&f, toml_dumps(&data))?;
-        logtext
-    };
+    let _lock = write_lock(c)?;
+    let mut data: Table = fs::read_to_string(&f)?
+        .parse()
+        .map_err(|e| CacheError::Decode(format!("Failed to read datafile {}: {e}", f.display())))?;
+    let logtext = edit(&mut data, &release_logtext(&release));
+    fs::write(&f, toml_dumps(&data))?;
     info!("{logtext}");
     update_cache_for_releases(c, Some(&[release.source_path]), true, false)?;
     Ok(())
@@ -746,15 +743,14 @@ pub fn upsert_release_metadata(
     update_cache_for_releases(c, Some(std::slice::from_ref(&release.source_path)), false, false)?;
     let release = Arc::new(require_release(c, release_id)?);
 
-    {
-        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
-        let tracks = get_tracks_of_release(c, &release)?;
-        if let Err(e) = apply_release_metadata(c, &release, &tracks, toml, original_toml) {
-            let new_resume_path = c.cache_dir.join(format!("failed-release-edit.{release_id}.toml"));
-            fs::write(&new_resume_path, toml)?;
-            let new_resume_path = fs::canonicalize(&new_resume_path).unwrap_or(new_resume_path);
-            return Err(ReleasesError::ReleaseEditFailed(format!(
-                "Failed to apply release edit: {e}
+    let _lock = write_lock(c)?;
+    let tracks = get_tracks_of_release(c, &release)?;
+    if let Err(e) = apply_release_metadata(c, &release, &tracks, toml, original_toml) {
+        let new_resume_path = c.cache_dir.join(format!("failed-release-edit.{release_id}.toml"));
+        fs::write(&new_resume_path, toml)?;
+        let new_resume_path = fs::canonicalize(&new_resume_path).unwrap_or(new_resume_path);
+        return Err(ReleasesError::ReleaseEditFailed(format!(
+            "Failed to apply release edit: {e}
 
 --------
 
@@ -764,11 +760,10 @@ You can reattempt the release edit and fix the metadata file with the command:
 
     $ music releases edit --resume {} {}
         ",
-                new_resume_path.display(),
-                shell_quote(&new_resume_path.to_string_lossy()),
-                shell_quote(release_id),
-            )));
-        }
+            new_resume_path.display(),
+            shell_quote(&new_resume_path.to_string_lossy()),
+            shell_quote(release_id),
+        )));
     }
 
     if let Some(resume_file) = resume_file {
@@ -1111,9 +1106,6 @@ pub fn run_actions_on_release(
     Ok(execute_metadata_actions(c, actions, audiotags, options)?)
 }
 
-/// The timeout of the lock that a reflush holds on a release while it rewrites its files.
-const REFLUSH_LOCK_TIMEOUT: f64 = 900.0;
-
 /// Rewrite the tags of the tracks in the given releases in Music's canonical tag format, move the
 /// cover arts embedded in the tracks into external cover art files, and rename the release
 /// directories and track files in the source directory to match the source path templates.
@@ -1136,6 +1128,9 @@ pub fn reflush_releases(
 ) -> Result<()> {
     let rename = rename.unwrap_or(c.rename_source_files);
     let extract_covers = extract_covers.unwrap_or(c.extract_embedded_cover_arts);
+    // The reflush is one workload, however many releases it rewrites.
+    let _lock = write_lock(c)?;
+    init_thread_pool(c);
     match release_ids {
         None => {
             update_cache_for_releases(c, None, false, false)?;
@@ -1169,29 +1164,27 @@ pub fn reflush_releases(
 
     let (needing_tag_flush, with_embedded_art) = list_reflushable_track_ids(c)?;
     let mut reflushed_dirs: Vec<PathBuf> = vec![];
+    let mut written: Vec<WrittenTrack> = vec![];
     for (release, tracks) in get_tracks_of_releases(c, &releases)? {
         let extract = extract_covers && tracks.iter().any(|t| with_embedded_art.contains(&t.id));
         if !extract && !tracks.iter().any(|t| needing_tag_flush.contains(&t.id)) {
             continue;
         }
         let logtext = release_logtext(&release);
-        {
-            let _lock = lock(c, &release_lock_name(&release.id), REFLUSH_LOCK_TIMEOUT)?;
-            // Fetch the tracks again now that we hold the lock. The flush itself reads the file and
-            // leaves it alone if it no longer needs a flush.
-            let tracks = get_tracks_of_release(c, &release)?;
-            for track in &tracks {
-                if needing_tag_flush.contains(&track.id) {
-                    AudioTags::from_file(&track.source_path)?.flush(c.write_parent_genres, true)?;
-                }
-            }
-            if extract {
-                let with_art: Vec<Track> = tracks
-                    .into_iter()
-                    .filter(|t| with_embedded_art.contains(&t.id))
-                    .collect();
-                extract_release_cover_art(c, &release, &with_art, &logtext)?;
-            }
+        // The flush itself reads the file and leaves it alone if it no longer needs a flush. Each
+        // track is its own file, so we write them in parallel.
+        let flushed: Vec<WrittenTrack> = tracks
+            .par_iter()
+            .filter(|track| needing_tag_flush.contains(&track.id))
+            .map(|track| Ok(AudioTags::from_file(&track.source_path)?.flush(c.write_parent_genres, true)?))
+            .collect::<Result<_>>()?;
+        written.extend(flushed);
+        if extract {
+            let with_art: Vec<Track> = tracks
+                .into_iter()
+                .filter(|t| with_embedded_art.contains(&t.id))
+                .collect();
+            extract_release_cover_art(c, &release, &with_art, &logtext)?;
         }
         reflushed_dirs.push(release.source_path.clone());
         info!("Reflushed release {logtext}");
@@ -1202,7 +1195,8 @@ pub fn reflush_releases(
         releases.len()
     );
     if !reflushed_dirs.is_empty() {
-        update_cache_for_releases(c, Some(&reflushed_dirs), false, false)?;
+        // The cache takes the tags that we wrote, instead of reading the files again.
+        update_releases_of_written_tracks(c, &reflushed_dirs, written)?;
         // Fetch the releases again: rewriting the tags may have normalized the values that the path
         // templates are evaluated with.
         let ids: Vec<String> = releases.iter().map(|r| r.id.clone()).collect();
@@ -1225,7 +1219,6 @@ pub fn reflush_releases(
         if unchanged {
             continue;
         }
-        let _lock = lock(c, &release_lock_name(&release.id), REFLUSH_LOCK_TIMEOUT)?;
         let mut tracks = get_tracks_of_release(c, &Arc::new(release.clone()))?;
         strip_artist_aliases(&mut release, &mut tracks);
         if rename_release_source_files(c, &mut release, &mut tracks)? {
@@ -1508,7 +1501,7 @@ fn update_playlist_references(c: &Config, old_track_id: &str, new_track_id: &str
             .file_stem()
             .map(|x| x.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let _lock = lock(c, &playlist_lock_name(&playlist_name), DEFAULT_LOCK_TIMEOUT)?;
+        let _lock = write_lock(c)?;
         let mut data: Table = fs::read_to_string(&playlist_file)?
             .parse()
             .map_err(|e| CacheError::Decode(format!("Failed to read playlist {}: {e}", playlist_file.display())))?;

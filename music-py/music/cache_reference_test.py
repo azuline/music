@@ -224,7 +224,6 @@ def _report(c: Config) -> dict[str, Any]:
                 WHERE type IN ('table', 'view')
                   AND name NOT LIKE 'sqlite_%'
                   AND name NOT LIKE 'rules_engine_fts_%'
-                  AND name != 'locks'
                 ORDER BY name
                 """
             )

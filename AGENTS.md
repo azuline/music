@@ -50,8 +50,12 @@ Rust is the only implementation; see "Language Choice" in `docs/ARCHITECTURE.md`
 - **`music-core` is a library; `music-cli`, `music-vfs`, and `music-watch` are frontends.** A
   function that a script could use belongs to the library, and is bound in `music-py` and exported
   from `music`'s `__init__.py`.
-- **Take the lock around writes.** Writes to a release, collage, or playlist happen inside
-  `with lock(c, release_lock_name(...))` (or the collage/playlist equivalent).
+- **Take the write lock once per workload.** A function that writes to the source files takes the
+  one lock of the library, `write_lock(c)`, at its start and holds it through the cache update that
+  follows its writes. The lock is reentrant, so the function can call others that take it.
+- **Scans do not write to the cache.** The cache update scans releases in parallel on the global
+  Rayon pool and writes through one connection. A tag write returns a `WrittenTrack`; pass it to the
+  cache update instead of reading the file again.
 
 ## Code conventions
 
@@ -86,7 +90,7 @@ files, and the cache, which a stub cannot reproduce.
    example `editor_fn`), rather than adding a `monkeypatch`.
 4. **Do not test wiring.** A test must be able to fail because the user-visible behavior broke.
    Whether a code path takes a lock, calls a helper, or skips a read is covered by testing the
-   primitive once (`test_locks`) and the end result everywhere else. If the only way to write the
+   primitive once (`test_write_lock`) and the end result everywhere else. If the only way to write the
    test is to restate the implementation, delete the test.
 5. **Test in the layer that owns the behavior.** Exhaustive cases live next to the library function
    in `music-py`. The CLI, VFS, and watcher tests are brief walkthroughs that spot-check that the

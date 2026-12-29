@@ -9,8 +9,7 @@ use log::{debug, info};
 use toml::{Table, Value};
 
 use crate::cache::{
-    CacheError, DEFAULT_LOCK_TIMEOUT, collage_lock_name, get_release_logtext, lock,
-    update_cache_evict_nonexistent_collages, update_cache_for_collages,
+    CacheError, get_release_logtext, update_cache_evict_nonexistent_collages, update_cache_for_collages, write_lock,
 };
 use crate::common::{find_normalized_path, is_adjacent_file, strip, toml_dumps};
 use crate::config::Config;
@@ -48,9 +47,6 @@ impl<E: Into<CacheError>> From<E> for CollagesError {
 }
 
 type Result<T> = std::result::Result<T, CollagesError>;
-
-/// The timeout of the lock that an edit holds on a collage or playlist.
-pub(crate) const EDIT_LOCK_TIMEOUT: f64 = 60.0;
 
 fn does_not_exist(name: &str) -> CollagesError {
     CollagesError::CollageDoesNotExist(format!("Collage {name} does not exist"))
@@ -133,13 +129,11 @@ pub(crate) fn rename_adjacent_files(adjacent_files: &[PathBuf], new_path: &Path,
 pub fn create_collage(c: &Config, name: &str) -> Result<()> {
     fs::create_dir_all(c.music_source_dir.join("!collages"))?;
     let path = collage_path(c, name);
-    {
-        let _lock = lock(c, &collage_lock_name(name), DEFAULT_LOCK_TIMEOUT)?;
-        if path.exists() {
-            return Err(already_exists(name));
-        }
-        fs::File::create(&path)?;
+    let _lock = write_lock(c)?;
+    if path.exists() {
+        return Err(already_exists(name));
     }
+    fs::File::create(&path)?;
     info!("Created collage {name} in source directory");
     update_cache_for_collages(c, Some(&names(&[name])), true)?;
     Ok(())
@@ -147,13 +141,11 @@ pub fn create_collage(c: &Config, name: &str) -> Result<()> {
 
 pub fn delete_collage(c: &Config, name: &str) -> Result<()> {
     let path = collage_path(c, name);
-    {
-        let _lock = lock(c, &collage_lock_name(name), DEFAULT_LOCK_TIMEOUT)?;
-        if !path.exists() {
-            return Err(does_not_exist(name));
-        }
-        send2trash(&path)?;
+    let _lock = write_lock(c)?;
+    if !path.exists() {
+        return Err(does_not_exist(name));
     }
+    send2trash(&path)?;
     info!("Deleted collage {name} from source directory");
     // Another file may have the same name in a different Unicode form. If so, it takes over the name.
     update_cache_for_collages(c, Some(&names(&[name])), true)?;
@@ -164,20 +156,17 @@ pub fn delete_collage(c: &Config, name: &str) -> Result<()> {
 pub fn rename_collage(c: &Config, old_name: &str, new_name: &str) -> Result<()> {
     let old_path = collage_path(c, old_name);
     let new_path = collage_path(c, new_name);
-    {
-        let _old_lock = lock(c, &collage_lock_name(old_name), DEFAULT_LOCK_TIMEOUT)?;
-        let _new_lock = lock(c, &collage_lock_name(new_name), DEFAULT_LOCK_TIMEOUT)?;
-        if !old_path.exists() {
-            return Err(does_not_exist(old_name));
-        }
-        if new_path.exists() {
-            return Err(already_exists(new_name));
-        }
-        let adjacent_files = list_adjacent_files(&old_path)?;
-        fs::rename(&old_path, &new_path)?;
-        // And also rename all files with the same stem (e.g. cover arts).
-        rename_adjacent_files(&adjacent_files, &new_path, "collage")?;
+    let _lock = write_lock(c)?;
+    if !old_path.exists() {
+        return Err(does_not_exist(old_name));
     }
+    if new_path.exists() {
+        return Err(already_exists(new_name));
+    }
+    let adjacent_files = list_adjacent_files(&old_path)?;
+    fs::rename(&old_path, &new_path)?;
+    // And also rename all files with the same stem (e.g. cover arts).
+    rename_adjacent_files(&adjacent_files, &new_path, "collage")?;
     info!("Renamed collage {old_name} to {new_name}");
     update_cache_for_collages(c, Some(&names(&[old_name, new_name])), true)?;
     update_cache_evict_nonexistent_collages(c)?;
@@ -201,23 +190,21 @@ fn existing_collage_path(c: &Config, name: &str) -> Result<PathBuf> {
 pub fn remove_release_from_collage(c: &Config, collage_name: &str, release_id: &str) -> Result<()> {
     let release_logtext = require_release_logtext(c, release_id)?;
     let path = existing_collage_path(c, collage_name)?;
-    {
-        let _lock = lock(c, &collage_lock_name(collage_name), DEFAULT_LOCK_TIMEOUT)?;
-        let mut data = read_toml(&path)?;
-        let old_releases = entries(&data, "releases");
-        let releases_new: Vec<Value> = old_releases
-            .iter()
-            .filter(|r| entry_str(r, "uuid") != release_id)
-            .cloned()
-            .map(Value::Table)
-            .collect();
-        if old_releases.len() == releases_new.len() {
-            info!("No-Op: Release {release_logtext} not in collage {collage_name}");
-            return Ok(());
-        }
-        data.insert("releases".to_string(), Value::Array(releases_new));
-        fs::write(&path, toml_dumps(&data))?;
+    let _lock = write_lock(c)?;
+    let mut data = read_toml(&path)?;
+    let old_releases = entries(&data, "releases");
+    let releases_new: Vec<Value> = old_releases
+        .iter()
+        .filter(|r| entry_str(r, "uuid") != release_id)
+        .cloned()
+        .map(Value::Table)
+        .collect();
+    if old_releases.len() == releases_new.len() {
+        info!("No-Op: Release {release_logtext} not in collage {collage_name}");
+        return Ok(());
     }
+    data.insert("releases".to_string(), Value::Array(releases_new));
+    fs::write(&path, toml_dumps(&data))?;
     info!("Removed release {release_logtext} from collage {collage_name}");
     update_cache_for_collages(c, Some(&names(&[collage_name])), true)?;
     Ok(())
@@ -226,23 +213,21 @@ pub fn remove_release_from_collage(c: &Config, collage_name: &str, release_id: &
 pub fn add_release_to_collage(c: &Config, collage_name: &str, release_id: &str) -> Result<()> {
     let release_logtext = require_release_logtext(c, release_id)?;
     let path = existing_collage_path(c, collage_name)?;
+    let _lock = write_lock(c)?;
+    let mut data = read_toml(&path)?;
+    let mut releases: Vec<Value> = entries(&data, "releases").into_iter().map(Value::Table).collect();
+    // Check to see if release is already in the collage. If so, no op. We don't support
+    // duplicate collage entries.
+    if releases
+        .iter()
+        .any(|r| r.as_table().is_some_and(|r| entry_str(r, "uuid") == release_id))
     {
-        let _lock = lock(c, &collage_lock_name(collage_name), DEFAULT_LOCK_TIMEOUT)?;
-        let mut data = read_toml(&path)?;
-        let mut releases: Vec<Value> = entries(&data, "releases").into_iter().map(Value::Table).collect();
-        // Check to see if release is already in the collage. If so, no op. We don't support
-        // duplicate collage entries.
-        if releases
-            .iter()
-            .any(|r| r.as_table().is_some_and(|r| entry_str(r, "uuid") == release_id))
-        {
-            info!("No-Op: Release {release_logtext} already in collage {collage_name}");
-            return Ok(());
-        }
-        releases.push(make_entry(release_id, &release_logtext));
-        data.insert("releases".to_string(), Value::Array(releases));
-        fs::write(&path, toml_dumps(&data))?;
+        info!("No-Op: Release {release_logtext} already in collage {collage_name}");
+        return Ok(());
     }
+    releases.push(make_entry(release_id, &release_logtext));
+    data.insert("releases".to_string(), Value::Array(releases));
+    fs::write(&path, toml_dumps(&data))?;
     info!("Added release {release_logtext} to collage {collage_name}");
     update_cache_for_collages(c, Some(&names(&[collage_name])), true)?;
     Ok(())
@@ -277,32 +262,30 @@ pub fn upsert_collage(
     original_descriptions: Option<&str>,
 ) -> Result<()> {
     let path = existing_collage_path(c, collage_name)?;
-    {
-        let _lock = lock(c, &collage_lock_name(collage_name), EDIT_LOCK_TIMEOUT)?;
-        let mut data = read_toml(&path)?;
-        let raw_releases = entries(&data, "releases");
-        if original_descriptions.is_some_and(|original| original != join_descriptions(&raw_releases)) {
-            return Err(CollagesError::CollageModifiedDuringEdit(format!(
-                "Collage {collage_name} was modified while it was being edited. Please redo the edit."
-            )));
-        }
-        let uuid_mapping: HashMap<&str, &str> = raw_releases
-            .iter()
-            .map(|r| (entry_str(r, "description_meta"), entry_str(r, "uuid")))
-            .collect();
-
-        let mut edited_releases = vec![];
-        for desc in strip(edited_descriptions).split('\n') {
-            let Some(uuid) = uuid_mapping.get(desc) else {
-                return Err(CollagesError::DescriptionMismatch(format!(
-                    "Release {desc} does not match a known release in the collage. Was the line edited?"
-                )));
-            };
-            edited_releases.push(make_entry(uuid, desc));
-        }
-        data.insert("releases".to_string(), Value::Array(edited_releases));
-        fs::write(&path, toml_dumps(&data))?;
+    let _lock = write_lock(c)?;
+    let mut data = read_toml(&path)?;
+    let raw_releases = entries(&data, "releases");
+    if original_descriptions.is_some_and(|original| original != join_descriptions(&raw_releases)) {
+        return Err(CollagesError::CollageModifiedDuringEdit(format!(
+            "Collage {collage_name} was modified while it was being edited. Please redo the edit."
+        )));
     }
+    let uuid_mapping: HashMap<&str, &str> = raw_releases
+        .iter()
+        .map(|r| (entry_str(r, "description_meta"), entry_str(r, "uuid")))
+        .collect();
+
+    let mut edited_releases = vec![];
+    for desc in strip(edited_descriptions).split('\n') {
+        let Some(uuid) = uuid_mapping.get(desc) else {
+            return Err(CollagesError::DescriptionMismatch(format!(
+                "Release {desc} does not match a known release in the collage. Was the line edited?"
+            )));
+        };
+        edited_releases.push(make_entry(uuid, desc));
+    }
+    data.insert("releases".to_string(), Value::Array(edited_releases));
+    fs::write(&path, toml_dumps(&data))?;
     info!("Edited collage {collage_name} from EDITOR");
     update_cache_for_collages(c, Some(&names(&[collage_name])), true)?;
     Ok(())

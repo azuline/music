@@ -948,3 +948,135 @@ def test_flush_cleared_dates_stay_cleared(
     assert af.originaldate is None
     tags = mutagen.File(fpath).tags  # type: ignore
     assert [k for k in aliases if k in tags] == []
+
+
+def _mutagen_title(fpath: Path) -> str:
+    m = mutagen.File(fpath)  # type: ignore[attr-defined]
+    assert m is not None
+    if isinstance(m, mutagen.flac.FLAC):
+        return str(m["title"][0])
+    if isinstance(m, mutagen.mp4.MP4):
+        return str(m["\xa9nam"][0])
+    return str(m["TIT2"].text[0])
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track2.m4a", "track3.mp3"])
+def test_flush_writes_in_place(config: Config, isolated_dir: Path, filename: str) -> None:
+    """
+    Test that a flush writes the tags into the padding of the file, instead of rewriting the file,
+    and that the files that it writes that way are well-formed to mutagen.
+    """
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    duration = mutagen.File(fpath).info.length  # type: ignore[attr-defined]
+
+    def flush_title(title: str) -> int:
+        af = AudioTags.from_file(fpath)
+        af.tracktitle = title
+        af.flush(config)
+        # Our read, the read of another library, and the audio all survive the write.
+        assert AudioTags.from_file(fpath) == af
+        assert _mutagen_title(fpath) == title
+        assert mutagen.File(fpath).info.length == duration  # type: ignore[attr-defined]
+        return fpath.stat().st_size
+
+    # The first write may rewrite the file, which leaves padding behind the tags.
+    size = flush_title("Title")
+    # Tags that grow and shrink within the padding leave the size of the file alone. Each length
+    # leaves a different amount of padding, including amounts that are too small to be padding.
+    for n in range(48):
+        assert flush_title("a" * n + "b") == size
+    assert flush_title("Title") == size
+
+    # Tags that outgrow the padding grow the file, and leave new padding for the next writes.
+    large = flush_title("c" * 50_000)
+    assert large > size + 50_000
+    assert flush_title("c" * 50_100) == large
+    assert flush_title("Title") == large
+
+
+@no_type_check
+def test_flush_in_place_file_layouts(config: Config, isolated_dir: Path) -> None:
+    """Test that a flush handles the files that have no space for the tags where we look for it."""
+
+    def flush_twice(fpath: Path) -> None:
+        for title in ["First", "Second Title"]:
+            af = AudioTags.from_file(fpath)
+            af.tracktitle = title
+            af.flush(config)
+            assert AudioTags.from_file(fpath).tracktitle == title
+            assert _mutagen_title(fpath) == title
+
+    # An MP3 file without tags.
+    fpath = isolated_dir / "untagged.mp3"
+    shutil.copyfile(TEST_TAGGER / "track3.mp3", fpath)
+    mutagen.id3.ID3(fpath).delete()
+    untagged = fpath.read_bytes()
+    flush_twice(fpath)
+
+    # An MP3 file without tags, whose audio starts behind padding. It is read as what its extension
+    # says it is.
+    fpath = isolated_dir / "zeros.mp3"
+    fpath.write_bytes(bytes(4096) + untagged)
+    assert AudioTags.from_file(fpath).tracktitle is None
+
+    # An MP3 file with an ID3v1 tag behind the audio, which is written along with the ID3v2 tag.
+    fpath = isolated_dir / "v1.mp3"
+    shutil.copyfile(TEST_TAGGER / "track3.mp3", fpath)
+    mutagen.id3.ID3(fpath).save(v1=2)
+    flush_twice(fpath)
+    assert fpath.read_bytes()[-128:].startswith(b"TAGSecond Title\x00")
+
+    # A FLAC file without padding, and one whose only metadata is the stream info.
+    fpath = isolated_dir / "unpadded.flac"
+    shutil.copyfile(TEST_TAGGER / "track1.flac", fpath)
+    mutagen.flac.FLAC(fpath).save(padding=lambda _: 0)
+    flush_twice(fpath)
+    fpath = isolated_dir / "untagged.flac"
+    shutil.copyfile(TEST_TAGGER / "track1.flac", fpath)
+    m = mutagen.flac.FLAC(fpath)
+    m.delete()
+    m.clear_pictures()
+    m.save(padding=lambda _: 0)
+    flush_twice(fpath)
+
+    # A FLAC file with an ID3v2 tag in front of it, which stays there. The tag has the FLAC marker in
+    # its text.
+    fpath = isolated_dir / "id3.flac"
+    shutil.copyfile(TEST_TAGGER / "track1.flac", fpath)
+    id3 = mutagen.id3.ID3()
+    id3.add(mutagen.id3.TIT2(encoding=3, text="ID3 fLaC Title"))
+    header = isolated_dir / "id3.header"
+    header.touch()
+    id3.save(header, padding=lambda _: 0)
+    fpath.write_bytes(header.read_bytes() + fpath.read_bytes())
+    for title in ["First", "Second Title"]:
+        af = AudioTags.from_file(fpath)
+        af.tracktitle = title
+        af.flush(config)
+        assert AudioTags.from_file(fpath) == af
+        assert fpath.read_bytes().startswith(header.read_bytes() + b"fLaC")
+
+    # An M4A file without padding, and one without tags.
+    fpath = isolated_dir / "unpadded.m4a"
+    shutil.copyfile(TEST_TAGGER / "track2.m4a", fpath)
+    mutagen.mp4.MP4(fpath).save(padding=lambda _: 0)
+    flush_twice(fpath)
+    fpath = isolated_dir / "untagged.m4a"
+    shutil.copyfile(TEST_TAGGER / "track2.m4a", fpath)
+    mutagen.mp4.MP4(fpath).delete()
+    flush_twice(fpath)
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track2.m4a", "track3.mp3"])
+def test_read_large_tags(config: Config, isolated_dir: Path, filename: str) -> None:
+    """Test that tags which are larger than the part of the file that we read first are read."""
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    af = AudioTags.from_file(fpath)
+    af.tracktitle = "t" * 300_000
+    af.genre = ["g" * 300_000, "Last Genre"]
+    af.flush(config)
+
+    assert AudioTags.from_file(fpath) == af
+    assert _mutagen_title(fpath) == "t" * 300_000

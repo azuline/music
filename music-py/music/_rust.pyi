@@ -87,7 +87,7 @@ __all__ = [
     "InvalidReplacementValueError",
     "InvalidRuleError",
     "LabelDoesNotExistError",
-    "Lock",
+    "WriteLock",
     "MissingConfigKeyError",
     "MissingConfirmerError",
     "MusicDate",
@@ -116,7 +116,6 @@ __all__ = [
     "artist_exists",
     "audio_tags_flush",
     "audio_tags_from_file",
-    "collage_lock_name",
     "collage_path",
     "config_parse",
     "create_collage",
@@ -168,7 +167,6 @@ __all__ = [
     "list_tag_entities_of_releases",
     "list_track_ids_in_playlists",
     "list_tracks",
-    "lock",
     "make_release_logtext",
     "make_track_logtext",
     "matcher_expression_str",
@@ -181,12 +179,10 @@ __all__ = [
     "path_template_config_parse",
     "path_template_triad_parse",
     "pattern_str",
-    "playlist_lock_name",
     "playlist_path",
     "read_audio_file_state",
     "read_embedded_arts",
     "reflush_releases",
-    "release_lock_name",
     "release_within_collage",
     "reload_virtualfs",
     "remove_embedded_arts",
@@ -223,6 +219,7 @@ __all__ = [
     "upsert_playlist",
     "upsert_release_metadata",
     "validate_virtualfs_config",
+    "write_lock",
 ]
 
 VERSION: Final[str]
@@ -393,15 +390,12 @@ IMMEDIATE_CHILD_GENRES: Final[dict[str, list[str]]]
 # music.cache
 
 @final
-class Lock:
+class WriteLock:
     def __enter__(self) -> None: ...
     def __exit__(self, *_args: object) -> bool: ...
 
 def maybe_invalidate_cache_database(c: Config) -> None: ...
-def lock(c: Config, name: str, timeout: float = 1.0) -> Lock: ...
-def release_lock_name(release_id: str) -> str: ...
-def collage_lock_name(collage_name: str) -> str: ...
-def playlist_lock_name(playlist_name: str) -> str: ...
+def write_lock(c: Config) -> WriteLock: ...
 def find_release_datafile(release_dir: Path) -> Path | None: ...
 def update_cache(
     c: Config,

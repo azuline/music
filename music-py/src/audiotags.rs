@@ -376,7 +376,7 @@ pub fn audio_tags_flush(tags: &Bound<'_, PyAny>, c: &Bound<'_, PyAny>, validate:
     tags.setattr("releasetype", &core_tags.releasetype)?;
     tags.setattr("tracknumber", &core_tags.tracknumber)?;
     tags.setattr("discnumber", &core_tags.discnumber)?;
-    result.map_err(audio_tags_error)
+    result.map(|_| ()).map_err(audio_tags_error)
 }
 
 /// Read an audio file's tags and whether a reflush has anything to do on the file.

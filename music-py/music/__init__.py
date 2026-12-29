@@ -15,7 +15,6 @@ from music.cache import (
     Release,
     Track,
     artist_exists,
-    collage_lock_name,
     descriptor_exists,
     genre_exists,
     get_collage,
@@ -35,12 +34,9 @@ from music.cache import (
     list_playlists,
     list_releases,
     list_tracks,
-    lock,
     make_release_logtext,
     make_track_logtext,
     maybe_invalidate_cache_database,
-    playlist_lock_name,
-    release_lock_name,
     release_within_collage,
     track_within_playlist,
     track_within_release,
@@ -51,6 +47,7 @@ from music.cache import (
     update_cache_for_collages,
     update_cache_for_playlists,
     update_cache_for_releases,
+    write_lock,
 )
 from music.collages import (
     CollageAlreadyExistsError,
@@ -200,10 +197,7 @@ __all__ = [
     "update_cache_for_playlists",
     "update_cache_for_releases",
     # Locks
-    "lock",
-    "release_lock_name",
-    "collage_lock_name",
-    "playlist_lock_name",
+    "write_lock",
     # Tagging
     "AudioTags",
     "MusicDate",

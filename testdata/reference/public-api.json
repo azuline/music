@@ -322,16 +322,6 @@
       ]
     ]
   ],
-  "collage_lock_name": [
-    "function",
-    [
-      [
-        "collage_name",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ]
-    ]
-  ],
   "create_collage": [
     "function",
     [
@@ -952,26 +942,6 @@
       ]
     ]
   ],
-  "lock": [
-    "function",
-    [
-      [
-        "c",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ],
-      [
-        "name",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ],
-      [
-        "timeout",
-        "POSITIONAL_OR_KEYWORD",
-        true
-      ]
-    ]
-  ],
   "make_release_logtext": [
     "function",
     [
@@ -1052,16 +1022,6 @@
       ]
     ]
   ],
-  "playlist_lock_name": [
-    "function",
-    [
-      [
-        "playlist_name",
-        "POSITIONAL_OR_KEYWORD",
-        false
-      ]
-    ]
-  ],
   "reflush_releases": [
     "function",
     [
@@ -1084,16 +1044,6 @@
         "extract_covers",
         "KEYWORD_ONLY",
         true
-      ]
-    ]
-  ],
-  "release_lock_name": [
-    "function",
-    [
-      [
-        "release_id",
-        "POSITIONAL_OR_KEYWORD",
-        false
       ]
     ]
   ],
@@ -1699,6 +1649,16 @@
         "original_toml",
         "KEYWORD_ONLY",
         true
+      ]
+    ]
+  ],
+  "write_lock": [
+    "function",
+    [
+      [
+        "c",
+        "POSITIONAL_OR_KEYWORD",
+        false
       ]
     ]
   ]
