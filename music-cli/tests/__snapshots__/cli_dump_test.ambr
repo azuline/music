@@ -60,6 +60,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -163,6 +164,7 @@
               'Tech House',
             ]),
             'rating': None,
+            'recordingdate': None,
             'releaseartists': dict({
               'composer': list([
               ]),
@@ -249,6 +251,7 @@
               'Western Classical Music',
             ]),
             'rating': None,
+            'recordingdate': None,
             'releaseartists': dict({
               'composer': list([
               ]),
@@ -350,6 +353,7 @@
               'Tech House',
             ]),
             'rating': None,
+            'recordingdate': None,
             'releaseartists': dict({
               'composer': list([
               ]),
@@ -438,6 +442,7 @@
               'Western Classical Music',
             ]),
             'rating': None,
+            'recordingdate': None,
             'releaseartists': dict({
               'composer': list([
               ]),
@@ -532,6 +537,7 @@
         ]),
         'position': 1,
         'rating': None,
+        'recordingdate': None,
         'releaseartists': dict({
           'composer': list([
           ]),
@@ -602,6 +608,7 @@
         ]),
         'position': 2,
         'rating': None,
+        'recordingdate': None,
         'releaseartists': dict({
           'composer': list([
           ]),
@@ -691,6 +698,7 @@
           ]),
           'position': 1,
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -761,6 +769,7 @@
           ]),
           'position': 2,
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -854,6 +863,7 @@
           'Tech House',
         ]),
         'rating': None,
+        'recordingdate': None,
         'releaseartists': dict({
           'composer': list([
           ]),
@@ -944,6 +954,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1031,6 +1042,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1106,6 +1118,7 @@
             'Western Classical Music',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1194,6 +1207,7 @@
           'Tech House',
         ]),
         'rating': None,
+        'recordingdate': None,
         'releaseartists': dict({
           'composer': list([
           ]),
@@ -1284,6 +1298,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1371,6 +1386,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1458,6 +1474,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1545,6 +1562,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1632,6 +1650,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1707,6 +1726,7 @@
             'Western Classical Music',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1781,6 +1801,7 @@
             'Western Classical Music',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1855,6 +1876,7 @@
             'Western Classical Music',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -1941,6 +1963,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -2030,6 +2053,7 @@
           'Tech House',
         ]),
         'rating': None,
+        'recordingdate': None,
         'releaseartists': dict({
           'composer': list([
           ]),
@@ -2108,6 +2132,7 @@
             'Western Classical Music',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -2194,6 +2219,7 @@
             'Tech House',
           ]),
           'rating': None,
+          'recordingdate': None,
           'releaseartists': dict({
             'composer': list([
             ]),
@@ -2275,6 +2301,7 @@
         ]),
         'position': 1,
         'rating': None,
+        'recordingdate': None,
         'release_id': 'r1',
         'releaseartists': dict({
           'composer': list([
@@ -2368,6 +2395,7 @@
         ]),
         'position': 2,
         'rating': None,
+        'recordingdate': None,
         'release_id': 'r2',
         'releaseartists': dict({
           'composer': list([
@@ -2476,6 +2504,7 @@
           ]),
           'position': 1,
           'rating': None,
+          'recordingdate': None,
           'release_id': 'r1',
           'releaseartists': dict({
             'composer': list([
@@ -2569,6 +2598,7 @@
           ]),
           'position': 2,
           'rating': None,
+          'recordingdate': None,
           'release_id': 'r2',
           'releaseartists': dict({
             'composer': list([
@@ -2688,6 +2718,7 @@
       'Tech House',
     ]),
     'rating': None,
+    'recordingdate': None,
     'releaseartists': dict({
       'composer': list([
       ]),
@@ -2840,6 +2871,7 @@
         'Tech House',
       ]),
       'rating': None,
+      'recordingdate': None,
       'releaseartists': dict({
         'composer': list([
         ]),
@@ -2977,6 +3009,7 @@
         'Western Classical Music',
       ]),
       'rating': None,
+      'recordingdate': None,
       'releaseartists': dict({
         'composer': list([
         ]),
@@ -3069,6 +3102,7 @@
       'parent_secondary_genres': list([
       ]),
       'rating': None,
+      'recordingdate': '1955-06-10/1955-06-16',
       'releaseartists': dict({
         'composer': list([
         ]),
@@ -3144,6 +3178,7 @@
       'parent_secondary_genres': list([
       ]),
       'rating': None,
+      'recordingdate': None,
       'releaseartists': dict({
         'composer': list([
         ]),
@@ -3234,6 +3269,7 @@
         'Western Classical Music',
       ]),
       'rating': None,
+      'recordingdate': None,
       'releaseartists': dict({
         'composer': list([
         ]),
@@ -3342,6 +3378,7 @@
       'Tech House',
     ]),
     'rating': None,
+    'recordingdate': None,
     'release_id': 'r1',
     'releaseartists': dict({
       'composer': list([
@@ -3444,6 +3481,7 @@
         'Tech House',
       ]),
       'rating': None,
+      'recordingdate': None,
       'release_id': 'r1',
       'releaseartists': dict({
         'composer': list([
@@ -3543,6 +3581,7 @@
         'Tech House',
       ]),
       'rating': None,
+      'recordingdate': None,
       'release_id': 'r1',
       'releaseartists': dict({
         'composer': list([
@@ -3635,6 +3674,7 @@
         'Western Classical Music',
       ]),
       'rating': None,
+      'recordingdate': None,
       'release_id': 'r2',
       'releaseartists': dict({
         'composer': list([
@@ -3719,6 +3759,7 @@
       'parent_secondary_genres': list([
       ]),
       'rating': None,
+      'recordingdate': '1955-06-10/1955-06-16',
       'release_id': 'r3',
       'releaseartists': dict({
         'composer': list([
@@ -3786,6 +3827,7 @@
       'parent_secondary_genres': list([
       ]),
       'rating': None,
+      'recordingdate': None,
       'release_id': 'r4',
       'releaseartists': dict({
         'composer': list([
@@ -3871,6 +3913,7 @@
         'Tech House',
       ]),
       'rating': None,
+      'recordingdate': None,
       'release_id': 'r1',
       'releaseartists': dict({
         'composer': list([
@@ -3970,6 +4013,7 @@
         'Tech House',
       ]),
       'rating': None,
+      'recordingdate': None,
       'release_id': 'r1',
       'releaseartists': dict({
         'composer': list([

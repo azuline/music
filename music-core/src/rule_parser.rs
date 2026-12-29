@@ -107,6 +107,7 @@ pub enum Tag {
     ReleaseDate,
     OriginalDate,
     CompositionDate,
+    RecordingDate,
     CatalogNumber,
     Media,
     Edition,
@@ -148,6 +149,7 @@ impl Tag {
             Tag::ReleaseDate => "releasedate",
             Tag::OriginalDate => "originaldate",
             Tag::CompositionDate => "compositiondate",
+            Tag::RecordingDate => "recordingdate",
             Tag::CatalogNumber => "catalognumber",
             Tag::Media => "media",
             Tag::Edition => "edition",
@@ -190,6 +192,7 @@ impl Tag {
                 | Tag::ReleaseDate
                 | Tag::OriginalDate
                 | Tag::CompositionDate
+                | Tag::RecordingDate
                 | Tag::Edition
                 | Tag::CatalogNumber
                 | Tag::Media
@@ -253,6 +256,7 @@ pub static ALL_TAGS: LazyLock<Vec<(&'static str, Vec<Tag>)>> = LazyLock::new(|| 
             Tag::ReleaseDate,
             Tag::OriginalDate,
             Tag::CompositionDate,
+            Tag::RecordingDate,
             Tag::Edition,
             Tag::CatalogNumber,
             Tag::Media,

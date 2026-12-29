@@ -80,6 +80,7 @@ class MetadataRelease:
     releasedate: MusicDate | None
     originaldate: MusicDate | None
     compositiondate: MusicDate | MusicDateRange | None
+    recordingdate: MusicDate | MusicDateRange | None
     artists: list[MetadataArtist]
     edition: str | None
     catalognumber: str | None
@@ -109,6 +110,7 @@ class MetadataRelease:
             releasedate=first_tags.releasedate,
             originaldate=first_tags.originaldate,
             compositiondate=first_tags.compositiondate,
+            recordingdate=first_tags.recordingdate,
             edition=first_tags.edition,
             catalognumber=first_tags.catalognumber,
             media=first_tags.media,
@@ -134,6 +136,7 @@ class MetadataRelease:
         data["releasedate"] = str(self.releasedate) if self.releasedate else ""
         data["originaldate"] = str(self.originaldate) if self.originaldate else ""
         data["compositiondate"] = str(self.compositiondate) if self.compositiondate else ""
+        data["recordingdate"] = str(self.recordingdate) if self.recordingdate else ""
         data["edition"] = self.edition or ""
         data["catalognumber"] = self.catalognumber or ""
         data["media"] = self.media or ""
@@ -152,6 +155,7 @@ class MetadataRelease:
             originaldate=MusicDate.parse(d["originaldate"]),
             releasedate=MusicDate.parse(d["releasedate"]),
             compositiondate=MusicDateRange.parse(d["compositiondate"]),
+            recordingdate=MusicDateRange.parse(d["recordingdate"]),
             genres=d["genres"],
             secondary_genres=d["secondary_genres"],
             descriptors=d["descriptors"],

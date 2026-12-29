@@ -73,6 +73,7 @@ class AudioTags:
     releasedate: MusicDate | None
     originaldate: MusicDate | None
     compositiondate: MusicDate | MusicDateRange | None
+    recordingdate: MusicDate | MusicDateRange | None
     genre: list[str]
     secondarygenre: list[str]
     descriptor: list[str]

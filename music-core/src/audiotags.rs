@@ -244,6 +244,7 @@ pub struct AudioTags {
     pub releasedate: Option<MusicDate>,
     pub originaldate: Option<MusicDate>,
     pub compositiondate: Option<MusicDateOrRange>,
+    pub recordingdate: Option<MusicDateOrRange>,
     pub genre: Vec<String>,
     pub secondarygenre: Vec<String>,
     pub descriptor: Vec<String>,
@@ -671,6 +672,7 @@ impl AudioFile {
                     releasedate: get(&["TDRC"]).and_then(|x| MusicDate::parse(&x)),
                     originaldate: get(&["TDOR"]).and_then(|x| MusicDate::parse(&x)),
                     compositiondate: get_first(&["TXXX:COMPOSITIONDATE"]).and_then(|x| MusicDateRange::parse(&x)),
+                    recordingdate: get_first(&["TXXX:RECORDINGDATE"]).and_then(|x| MusicDateRange::parse(&x)),
                     tracknumber,
                     tracktotal,
                     discnumber,
@@ -719,6 +721,7 @@ impl AudioFile {
                     originaldate: get(&[&mp4::ORIGINALDATE, &mp4::ITUNES_ORIGINALDATE, &mp4::ITUNES_ORIGINALYEAR])
                         .and_then(|x| MusicDate::parse(&x)),
                     compositiondate: get(&[&mp4::COMPOSITIONDATE]).and_then(|x| MusicDateRange::parse(&x)),
+                    recordingdate: get(&[&mp4::RECORDINGDATE]).and_then(|x| MusicDateRange::parse(&x)),
                     tracknumber: number(track),
                     tracktotal: track.map(|(_, total)| i64::from(total)),
                     discnumber: number(disc),
@@ -762,6 +765,7 @@ impl AudioFile {
                     releasedate: get(&["date", "year"]).and_then(|x| MusicDate::parse(&x)),
                     originaldate: get(&["originaldate", "originalyear"]).and_then(|x| MusicDate::parse(&x)),
                     compositiondate: get(&["compositiondate"]).and_then(|x| MusicDateRange::parse(&x)),
+                    recordingdate: get(&["recordingdate"]).and_then(|x| MusicDateRange::parse(&x)),
                     tracknumber: get_first(&["tracknumber"]),
                     tracktotal: get_first(&["tracktotal"]).and_then(|x| parse_int(&x)),
                     discnumber: get_first(&["discnumber"]),
@@ -805,6 +809,10 @@ impl AudioFile {
     }
 
     /// Set the tags on the in-memory file, without saving it.
+    ///
+    /// The recording date is only written when it differs from the date that the file's tag reads
+    /// as. Other taggers write this tag too, in formats that we read leniently or not at all, and
+    /// the tag is left as they wrote it until the recording date is set to another date.
     fn write_tags(&mut self, tags: &mut AudioTags, write_parent_genres: bool, validate: bool) -> Result<()> {
         tags.releasetype = tags.releasetype.to_lowercase();
         if tags.releasetype.is_empty() {
@@ -821,6 +829,9 @@ impl AudioFile {
         let releasedate = format_date_tag(tags.releasedate.as_ref());
         let originaldate = format_date_tag(tags.originaldate.as_ref());
         let compositiondate = format_date_tag(tags.compositiondate.as_ref());
+        let recordingdate = format_date_tag(tags.recordingdate.as_ref());
+        let recordingdate_changed =
+            |previous: Option<String>| previous.and_then(|x| MusicDateRange::parse(&x)) != tags.recordingdate;
         let genre = format_genre_tag(write_parent_genres, &tags.genre);
         let secondarygenre = format_genre_tag(write_parent_genres, &tags.secondarygenre);
         let descriptor = tags.descriptor.join(";");
@@ -846,6 +857,9 @@ impl AudioFile {
                 id3_write_date_tag(t, "TDRC", tags.releasedate.as_ref());
                 id3_write_date_tag(t, "TDOR", tags.originaldate.as_ref());
                 id3_write_tag_with_description(t, "COMPOSITIONDATE", compositiondate.as_deref());
+                if recordingdate_changed(id3_get_tag(Some(t), &["TXXX:RECORDINGDATE"], false, true)) {
+                    id3_write_tag_with_description(t, "RECORDINGDATE", recordingdate.as_deref());
+                }
                 // The other tags that the dates are read from were already folded into these two
                 // when the file was opened, so they cannot bring a cleared date back.
                 id3_write_standard_tag(t, "TRCK", tracknumber.as_deref());
@@ -878,6 +892,9 @@ impl AudioFile {
                 mp4_write_tag(t, &mp4::DATE, releasedate.as_deref());
                 mp4_write_tag(t, &mp4::ORIGINALDATE, originaldate.as_deref());
                 mp4_write_tag(t, &mp4::COMPOSITIONDATE, compositiondate.as_deref());
+                if recordingdate_changed(mp4_get_tag(Some(t), &[&mp4::RECORDINGDATE], false, false)) {
+                    mp4_write_tag(t, &mp4::RECORDINGDATE, recordingdate.as_deref());
+                }
                 if tags.originaldate.is_none() {
                     // We also read the original date from these tags. Without a date tag to shadow
                     // them, they would bring a cleared date back.
@@ -953,6 +970,9 @@ impl AudioFile {
                 vorbis_write_tag(t, "date", releasedate.as_deref());
                 vorbis_write_tag(t, "originaldate", originaldate.as_deref());
                 vorbis_write_tag(t, "compositiondate", compositiondate.as_deref());
+                if recordingdate_changed(vorbis_get_tag(Some(t), &["recordingdate"], false, false)) {
+                    vorbis_write_tag(t, "recordingdate", recordingdate.as_deref());
+                }
                 // We also read the dates from these tags. Without a date tag to shadow them, they
                 // would bring a cleared date back.
                 if tags.releasedate.is_none() {
@@ -1890,6 +1910,7 @@ mod mp4 {
     pub const RELEASEID: AtomIdent<'static> = rose("RELEASEID");
     pub const ORIGINALDATE: AtomIdent<'static> = rose("ORIGINALDATE");
     pub const COMPOSITIONDATE: AtomIdent<'static> = rose("COMPOSITIONDATE");
+    pub const RECORDINGDATE: AtomIdent<'static> = rose("RECORDINGDATE");
     pub const SECONDARYGENRE: AtomIdent<'static> = rose("SECONDARYGENRE");
     pub const DESCRIPTOR: AtomIdent<'static> = rose("DESCRIPTOR");
     pub const EDITION: AtomIdent<'static> = rose("EDITION");
@@ -2413,6 +2434,7 @@ mod tests {
                 releasedate: Some(date(1990, 2, 5)),
                 originaldate: Some(MusicDate::from_year(1990)),
                 compositiondate: Some(MusicDateOrRange::Date(MusicDate::from_year(1984))),
+                recordingdate: None,
                 genre: vec!["Electronic".to_owned(), "House".to_owned()],
                 secondarygenre: vec!["Minimal".to_owned(), "Ambient".to_owned()],
                 descriptor: vec!["Lush".to_owned(), "Warm".to_owned()],

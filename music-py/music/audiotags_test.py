@@ -377,6 +377,162 @@ def test_flush_compositiondate_range(
     assert AudioTags.from_file(fpath).compositiondate is None
 
 
+RECORDINGDATE_TAG_KEYS = [
+    ("track1.flac", "recordingdate"),
+    ("track2.m4a", "----:net.sunsetglow.rose:RECORDINGDATE"),
+    ("track3.mp3", "TXXX:RECORDINGDATE"),
+    ("track4.vorbis.ogg", "recordingdate"),
+    ("track5.opus.ogg", "recordingdate"),
+]
+
+
+@no_type_check
+def _write_raw_recordingdate(fpath: Path, key: str, value: str) -> None:
+    """Write the recording date tag as another tagger would, without going through AudioTags."""
+    m = mutagen.File(fpath)
+    if isinstance(m.tags, mutagen.id3.ID3):
+        m.tags.delall(key)
+        m.tags.add(mutagen.id3.TXXX(desc="RECORDINGDATE", text=[value]))
+    elif isinstance(m, mutagen.mp4.MP4):
+        m.tags[key] = value.encode()
+    else:
+        m.tags[key] = value
+    m.save()
+
+
+@pytest.mark.parametrize(("filename", "recordingdate_key"), RECORDINGDATE_TAG_KEYS)
+def test_flush_recordingdate(config: Config, isolated_dir: Path, filename: str, recordingdate_key: str) -> None:
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    AudioTags.from_file(fpath).flush(config)
+
+    def assert_flush_is_noop() -> None:
+        contents = fpath.read_bytes()
+        mtime = fpath.stat().st_mtime_ns
+        state = read_audio_file_state(config, fpath)
+        assert not state.needs_tag_flush
+        state.tags.flush(config)
+        assert fpath.read_bytes() == contents
+        assert fpath.stat().st_mtime_ns == mtime
+
+    # The recording date is optional. A file without one reads as None, and flushing it does not
+    # add the tag or rewrite the file.
+    af = AudioTags.from_file(fpath)
+    assert af.recordingdate is None
+    assert _read_raw_tag(fpath, recordingdate_key) is None
+    assert_flush_is_noop()
+    assert _read_raw_tag(fpath, recordingdate_key) is None
+
+    # A single date round trips through the file, as a year and as a full date.
+    for date, raw in [
+        (MusicDate(1955), "1955"),
+        (MusicDate(1955, 6, 10), "1955-06-10"),
+    ]:
+        af.recordingdate = date
+        af.flush(config)
+        assert _read_raw_tag(fpath, recordingdate_key) == [raw]
+        af = AudioTags.from_file(fpath)
+        assert af.recordingdate == date
+        assert_flush_is_noop()
+
+    # So does a range, of full dates and of years.
+    af.recordingdate = MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16))
+    af.flush(config)
+    assert _read_raw_tag(fpath, recordingdate_key) == ["1955-06-10/1955-06-16"]
+    af = AudioTags.from_file(fpath)
+    assert af.recordingdate == MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16))
+    assert_flush_is_noop()
+    af.recordingdate = MusicDateRange(MusicDate(1981), MusicDate(1982))
+    af.flush(config)
+    assert _read_raw_tag(fpath, recordingdate_key) == ["1981-1982"]
+    af = AudioTags.from_file(fpath)
+    assert af.recordingdate == MusicDateRange(MusicDate(1981), MusicDate(1982))
+    assert_flush_is_noop()
+
+    # The other dates are untouched by the recording date.
+    assert af.releasedate == MusicDate(1990, 2, 5)
+    assert af.originaldate == MusicDate(1990)
+    assert af.compositiondate == MusicDate(1984)
+
+    # A date that another tagger wrote in a format that we read, but do not write, is read and left
+    # as it is in the file: reformatting it is not worth rewriting the file for.
+    lenient: list[tuple[str, MusicDate | MusicDateRange]] = [
+        ("1981 – 1982", MusicDateRange(MusicDate(1981), MusicDate(1982))),
+        ("1955-06-10T09:30:00", MusicDate(1955, 6, 10)),
+    ]
+    for raw, lenient_date in lenient:
+        _write_raw_recordingdate(fpath, recordingdate_key, raw)
+        assert AudioTags.from_file(fpath).recordingdate == lenient_date
+        assert_flush_is_noop()
+        assert _read_raw_tag(fpath, recordingdate_key) == [raw]
+        # It survives a rewrite of the file for another change too.
+        af = AudioTags.from_file(fpath)
+        af.tracktitle = f"Changed {raw}"
+        af.flush(config)
+        assert _read_raw_tag(fpath, recordingdate_key) == [raw]
+        af = AudioTags.from_file(fpath)
+        assert af.tracktitle == f"Changed {raw}"
+        assert af.recordingdate == lenient_date
+        # And setting the same date again does not rewrite it.
+        af.recordingdate = lenient_date
+        af.flush(config)
+        assert _read_raw_tag(fpath, recordingdate_key) == [raw]
+
+    # A date that we cannot read is None, and is left in the file as well, also when the file is
+    # rewritten for another change.
+    for raw in ["June 1955", "None", "1955/1954"]:
+        _write_raw_recordingdate(fpath, recordingdate_key, raw)
+        assert AudioTags.from_file(fpath).recordingdate is None
+        assert_flush_is_noop()
+        af = AudioTags.from_file(fpath)
+        af.tracktitle = f"Changed {raw}"
+        af.flush(config)
+        assert _read_raw_tag(fpath, recordingdate_key) == [raw]
+        af = AudioTags.from_file(fpath)
+        assert af.tracktitle == f"Changed {raw}"
+        assert af.recordingdate is None
+
+    # Setting the recording date replaces the date that we cannot read.
+    af.recordingdate = MusicDate(1955)
+    af.flush(config)
+    assert _read_raw_tag(fpath, recordingdate_key) == ["1955"]
+    assert AudioTags.from_file(fpath).recordingdate == MusicDate(1955)
+    assert_flush_is_noop()
+
+    # Clearing the recording date removes the tag.
+    af = AudioTags.from_file(fpath)
+    af.recordingdate = None
+    af.flush(config)
+    assert _read_raw_tag(fpath, recordingdate_key) is None
+    assert AudioTags.from_file(fpath).recordingdate is None
+    assert_flush_is_noop()
+
+
+@pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
+def test_flush_recordingdate_vorbis_comment_key_case(config: Config, isolated_dir: Path, filename: str) -> None:
+    fpath = isolated_dir / filename
+    shutil.copyfile(TEST_TAGGER / filename, fpath)
+    AudioTags.from_file(fpath).flush(config)
+
+    # Other taggers write the key in uppercase. It is the same tag.
+    m = mutagen.File(fpath)  # type: ignore
+    m.tags["RECORDINGDATE"] = "1955-06-10/1955-06-16"
+    m.save()
+    contents = fpath.read_bytes()
+    state = read_audio_file_state(config, fpath)
+    assert state.tags.recordingdate == MusicDateRange(MusicDate(1955, 6, 10), MusicDate(1955, 6, 16))
+    assert not state.needs_tag_flush
+    state.tags.flush(config)
+    assert fpath.read_bytes() == contents
+
+    # Changing the date replaces the tag instead of adding a second one.
+    af = AudioTags.from_file(fpath)
+    af.recordingdate = MusicDate(1981)
+    af.flush(config)
+    assert _read_raw_tag(fpath, "recordingdate") == ["1981"]
+    assert AudioTags.from_file(fpath).recordingdate == MusicDate(1981)
+
+
 @pytest.mark.parametrize("filename", ["track1.flac", "track4.vorbis.ogg", "track5.opus.ogg"])
 def test_flush_ignores_vorbis_comment_key_case(config: Config, isolated_dir: Path, filename: str) -> None:
     """Test that a file whose Vorbis comment keys only differ in case from ours is not rewritten."""

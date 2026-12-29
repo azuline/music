@@ -430,6 +430,7 @@ pub struct Release {
     pub releasedate: Option<MusicDate>,
     pub originaldate: Option<MusicDate>,
     pub compositiondate: Option<MusicDateOrRange>,
+    pub recordingdate: Option<MusicDateOrRange>,
     pub edition: Option<String>,
     pub catalognumber: Option<String>,
     pub media: Option<String>,
@@ -470,6 +471,7 @@ fn cached_release_from_view(c: &Config, row: &Row<'_>, aliases: bool) -> rusqlit
         releasedate: optional_text(row, "releasedate")?.and_then(|x| MusicDate::parse(&x)),
         originaldate: optional_text(row, "originaldate")?.and_then(|x| MusicDate::parse(&x)),
         compositiondate: optional_text(row, "compositiondate")?.and_then(|x| MusicDateRange::parse(&x)),
+        recordingdate: optional_text(row, "recordingdate")?.and_then(|x| MusicDateRange::parse(&x)),
         edition: row.get("edition")?,
         catalognumber: row.get("catalognumber")?,
         media: row.get("media")?,
@@ -721,6 +723,17 @@ impl MetaHasher {
         }
     }
 
+    fn optional_date_or_range(&mut self, x: Option<MusicDateOrRange>) {
+        match x {
+            Some(MusicDateOrRange::Date(date)) => self.date(date),
+            Some(MusicDateOrRange::Range(range)) => {
+                self.date(range.end);
+                self.date(range.start);
+            }
+            None => self.text("None"),
+        }
+    }
+
     fn artists(&mut self, x: &ArtistMapping) {
         for role in [
             &x.composer,
@@ -741,14 +754,7 @@ impl MetaHasher {
     fn release(&mut self, x: &Release) {
         self.text(&x.added_at);
         self.optional_text(x.catalognumber.as_deref());
-        match x.compositiondate {
-            Some(MusicDateOrRange::Date(date)) => self.date(date),
-            Some(MusicDateOrRange::Range(range)) => {
-                self.date(range.end);
-                self.date(range.start);
-            }
-            None => self.text("None"),
-        }
+        self.optional_date_or_range(x.compositiondate);
         self.optional_text(x.cover_image_path.as_deref().map(path_str).as_deref());
         self.text(&x.datafile_mtime);
         self.list(&x.descriptors);
@@ -765,6 +771,7 @@ impl MetaHasher {
         self.list(&x.parent_genres);
         self.list(&x.parent_secondary_genres);
         self.optional_text(x.rating.map(|r| r.to_string()).as_deref());
+        self.optional_date_or_range(x.recordingdate);
         self.artists(&x.releaseartists);
         self.optional_date(x.releasedate);
         self.text(&x.releasetitle);
@@ -1133,6 +1140,7 @@ fn release_search_fields_eq(a: &Release, b: &Release) -> bool {
         && a.releasedate == b.releasedate
         && a.originaldate == b.originaldate
         && a.compositiondate == b.compositiondate
+        && a.recordingdate == b.recordingdate
         && a.edition == b.edition
         && a.catalognumber == b.catalognumber
         && a.media == b.media
@@ -1340,6 +1348,7 @@ fn scan_releases(
                 releasedate: None,
                 originaldate: None,
                 compositiondate: None,
+                recordingdate: None,
                 edition: None,
                 catalognumber: None,
                 media: None,
@@ -1559,6 +1568,15 @@ fn scan_releases(
                         source_path.display()
                     );
                     release.compositiondate = tags.compositiondate;
+                    release_dirty = true;
+                }
+
+                if tags.recordingdate != release.recordingdate {
+                    debug!(
+                        "Release recording date change detected for {}, updating",
+                        source_path.display()
+                    );
+                    release.recordingdate = tags.recordingdate;
                     release_dirty = true;
                 }
 
@@ -1991,6 +2009,7 @@ fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result
               , releasedate
               , originaldate
               , compositiondate
+              , recordingdate
               , edition
               , catalognumber
               , media
@@ -1999,7 +2018,7 @@ fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result
               , favorite
               , rating
               , metahash
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
             ON CONFLICT (id) DO UPDATE SET
                 source_path      = excluded.source_path
               , cover_image_path = excluded.cover_image_path
@@ -2010,6 +2029,7 @@ fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result
               , releasedate      = excluded.releasedate
               , originaldate     = excluded.originaldate
               , compositiondate  = excluded.compositiondate
+              , recordingdate    = excluded.recordingdate
               , edition          = excluded.edition
               , catalognumber    = excluded.catalognumber
               , media            = excluded.media
@@ -2032,6 +2052,7 @@ fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result
                 release.releasedate.map(|d| d.to_string()),
                 release.originaldate.map(|d| d.to_string()),
                 release.compositiondate.map(|d| d.to_string()),
+                release.recordingdate.map(|d| d.to_string()),
                 release.edition,
                 release.catalognumber,
                 release.media,
@@ -2188,6 +2209,7 @@ fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result
               , releasedate
               , originaldate
               , compositiondate
+              , recordingdate
               , edition
               , catalognumber
               , media
@@ -2213,6 +2235,7 @@ fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result
               , process_string_for_fts(r.releasedate) AS releasedate
               , process_string_for_fts(r.originaldate) AS originaldate
               , process_string_for_fts(r.compositiondate) AS compositiondate
+              , process_string_for_fts(r.recordingdate) AS recordingdate
               , process_string_for_fts(r.edition) AS edition
               , process_string_for_fts(r.catalognumber) AS catalognumber
               , process_string_for_fts(r.media) AS media
@@ -3130,6 +3153,7 @@ fn placeholder_release() -> Release {
         releasedate: None,
         originaldate: None,
         compositiondate: None,
+        recordingdate: None,
         edition: None,
         catalognumber: None,
         media: None,
