@@ -674,7 +674,7 @@ fn apply_mutation(c: &Config, config_path: &Path, mutation: Mutation) -> Result<
 
 /// Collages and playlists are files, and their names are the names of the files.
 fn validate_name(name: &str) -> Result<(), MutationError> {
-    if name.trim().is_empty() || name.contains('/') || name.contains('\0') || name.starts_with('.') {
+    if name.trim().is_empty() || name.contains('/') || name.contains('\0') {
         return Err(MutationError::Refused(format!("{name:?} is not a valid name")));
     }
     Ok(())
@@ -1301,7 +1301,11 @@ pub fn serve_web(c: Config, config_path: PathBuf) -> Result<(), WebError> {
                 // The event streams never end, so the server does not wait for its connections.
                 _ = interrupt.recv() => return Ok(()),
                 _ = terminate.recv() => return Ok(()),
-                _ = reload.recv() => reload_config(&server).await,
+                // The reload may rebuild the cache: the server keeps serving meanwhile.
+                _ = reload.recv() => {
+                    let server = server.clone();
+                    tokio::spawn(async move { reload_config(&server).await });
+                }
             }
         }
     })
