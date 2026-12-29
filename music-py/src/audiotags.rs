@@ -292,6 +292,7 @@ fn audio_tags_from_py(tags: &Bound<'_, PyAny>) -> PyResult<audiotags::AudioTags>
         releasedate: optional_date_from_py(&tags.getattr("releasedate")?)?,
         originaldate: optional_date_from_py(&tags.getattr("originaldate")?)?,
         compositiondate: optional_date_or_range_from_py(&tags.getattr("compositiondate")?)?,
+        recordingdate: optional_date_or_range_from_py(&tags.getattr("recordingdate")?)?,
         genre: tags.getattr("genre")?.extract()?,
         secondarygenre: tags.getattr("secondarygenre")?.extract()?,
         descriptor: tags.getattr("descriptor")?.extract()?,
@@ -334,6 +335,7 @@ pub fn audio_tags_to_py<'py>(
         "compositiondate",
         optional_date_or_range_to_py(py, tags.compositiondate)?,
     )?;
+    kwargs.set_item("recordingdate", optional_date_or_range_to_py(py, tags.recordingdate)?)?;
     kwargs.set_item("genre", &tags.genre)?;
     kwargs.set_item("secondarygenre", &tags.secondarygenre)?;
     kwargs.set_item("descriptor", &tags.descriptor)?;

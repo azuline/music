@@ -443,6 +443,7 @@ pub struct MetadataRelease {
     pub releasedate: Option<MusicDate>,
     pub originaldate: Option<MusicDate>,
     pub compositiondate: Option<MusicDateOrRange>,
+    pub recordingdate: Option<MusicDateOrRange>,
     pub artists: Vec<MetadataArtist>,
     pub edition: Option<String>,
     pub catalognumber: Option<String>,
@@ -542,6 +543,7 @@ impl MetadataRelease {
             releasedate: first_tags.releasedate,
             originaldate: first_tags.originaldate,
             compositiondate: first_tags.compositiondate,
+            recordingdate: first_tags.recordingdate,
             edition: first_tags.edition.clone(),
             catalognumber: first_tags.catalognumber.clone(),
             media: first_tags.media.clone(),
@@ -593,6 +595,10 @@ impl MetadataRelease {
         data.insert(
             "compositiondate".to_string(),
             optional(self.compositiondate.map(|x| x.to_string())),
+        );
+        data.insert(
+            "recordingdate".to_string(),
+            optional(self.recordingdate.map(|x| x.to_string())),
         );
         data.insert("artists".to_string(), artists(&self.artists));
         data.insert("edition".to_string(), optional(self.edition.clone()));
@@ -652,6 +658,7 @@ impl MetadataRelease {
             originaldate: MusicDate::parse(&toml_date(&d, "originaldate")?),
             releasedate: MusicDate::parse(&toml_date(&d, "releasedate")?),
             compositiondate: MusicDateRange::parse(&toml_date(&d, "compositiondate")?),
+            recordingdate: MusicDateRange::parse(&toml_date(&d, "recordingdate")?),
             genres: toml_strings(&d, "genres")?,
             secondary_genres: toml_strings(&d, "secondary_genres")?,
             descriptors: toml_strings(&d, "descriptors")?,
@@ -850,6 +857,10 @@ fn apply_release_metadata(
         if tags.compositiondate != release_meta.compositiondate {
             tags.compositiondate = release_meta.compositiondate;
             modified("compositiondate");
+        }
+        if tags.recordingdate != release_meta.recordingdate {
+            tags.recordingdate = release_meta.recordingdate;
+            modified("recordingdate");
         }
         if tags.edition != release_meta.edition {
             tags.edition = release_meta.edition.clone();

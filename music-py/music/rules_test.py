@@ -951,3 +951,59 @@ def test_rules_compositiondate_range(config: Config, source_dir: Path) -> None:
     run("compositiondate:^1804-1808$", ["compositiondate/delete"])
     assert compositiondates("Test Release 1") == [None, None]
     assert matched_releases("compositiondate:1804") == []
+
+
+def test_rules_recordingdate(config: Config, source_dir: Path) -> None:
+    def recordingdates(release: str) -> list[MusicDate | MusicDateRange | None]:
+        return [AudioTags.from_file(source_dir / release / f).recordingdate for f in ["01.m4a", "02.m4a"]]
+
+    def run(matcher: str, actions: list[str]) -> None:
+        execute_metadata_rule(config, Rule.parse(matcher, actions), confirm_yes=False)
+
+    def matched_releases(matcher: str) -> list[str]:
+        releases = find_releases_matching_rule(config, Matcher.parse(matcher))
+        return sorted(r.source_path.name for r in releases)
+
+    span = MusicDateRange(MusicDate(1955), MusicDate(1959))
+
+    # A replace action writes a range to every track of the matched release, and to no other release.
+    run("releasetitle:Blackpink", ["recordingdate/replace:1955-1959"])
+    assert recordingdates("Test Release 1") == [span, span]
+    assert recordingdates("Test Release 2") == [None, None]
+    release = next(r for r in list_releases(config) if r.source_path.name == "Test Release 1")
+    assert release.recordingdate == span
+
+    # A matcher sees the range in its string format, so both years and the whole range match.
+    assert matched_releases("recordingdate:1955") == ["Test Release 1"]
+    assert matched_releases("recordingdate:1959") == ["Test Release 1"]
+    assert matched_releases("recordingdate:^1955") == ["Test Release 1"]
+    assert matched_releases("recordingdate:1959$") == ["Test Release 1"]
+    assert matched_releases("recordingdate:^1955-1959$") == ["Test Release 1"]
+    assert matched_releases("recordingdate:^1959") == []
+    assert matched_releases("recordingdate:^1955$") == []
+    assert matched_releases("recordingdate:1957") == []
+
+    # A sed action edits the string format of the range.
+    run("recordingdate:^1955-1959$", ["recordingdate/sed:1959$:1961"])
+    assert recordingdates("Test Release 1") == [MusicDateRange(MusicDate(1955), MusicDate(1961))] * 2
+    # Full dates are separated by a slash, which is the action delimiter and so is doubled.
+    run("recordingdate:^1955-1961$", ["recordingdate/replace:1955-03-01//1961-12-22"])
+    assert recordingdates("Test Release 1") == [MusicDateRange(MusicDate(1955, 3, 1), MusicDate(1961, 12, 22))] * 2
+    assert matched_releases("recordingdate:^1955-03-01//1961-12-22$") == ["Test Release 1"]
+    # A sed action can collapse the range into a single date.
+    run("recordingdate:^1955-03-01", ["recordingdate/sed://.*$:"])
+    assert recordingdates("Test Release 1") == [MusicDate(1955, 3, 1)] * 2
+
+    # The recording date and the composition date are matched and modified separately.
+    run("releasetitle:Blackpink", ["recordingdate/replace:1955-1959", "compositiondate/replace:1741"])
+    assert recordingdates("Test Release 1") == [span, span]
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").compositiondate == MusicDate(1741)
+    assert matched_releases("recordingdate:1741") == []
+    assert matched_releases("compositiondate:1955") == []
+    assert matched_releases("compositiondate:1741 and recordingdate:^1955-1959$") == ["Test Release 1"]
+
+    # A delete action clears the range.
+    run("recordingdate:^1955-1959$", ["recordingdate/delete"])
+    assert recordingdates("Test Release 1") == [None, None]
+    assert matched_releases("recordingdate:1955") == []
+    assert AudioTags.from_file(source_dir / "Test Release 1" / "01.m4a").compositiondate == MusicDate(1741)

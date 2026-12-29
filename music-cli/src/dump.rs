@@ -217,6 +217,10 @@ fn release_to_json(r: &Release) -> Vec<(&'static str, Json)> {
             "compositiondate",
             r.compositiondate.as_ref().map(ToString::to_string).into(),
         ),
+        (
+            "recordingdate",
+            r.recordingdate.as_ref().map(ToString::to_string).into(),
+        ),
         ("catalognumber", r.catalognumber.clone().into()),
         ("media", r.media.clone().into()),
         ("edition", r.edition.clone().into()),
@@ -259,6 +263,10 @@ fn track_to_json(t: &Track, with_release_info: bool) -> Vec<(&'static str, Json)
             (
                 "compositiondate",
                 release.compositiondate.as_ref().map(ToString::to_string).into(),
+            ),
+            (
+                "recordingdate",
+                release.recordingdate.as_ref().map(ToString::to_string).into(),
             ),
             ("catalognumber", release.catalognumber.clone().into()),
             ("media", release.media.clone().into()),

@@ -128,6 +128,7 @@ pub fn release_from_py(release: &Bound<'_, PyAny>) -> PyResult<Release> {
         releasedate: optional_date_from_py(&release.getattr("releasedate")?)?,
         originaldate: optional_date_from_py(&release.getattr("originaldate")?)?,
         compositiondate: optional_date_or_range_from_py(&release.getattr("compositiondate")?)?,
+        recordingdate: optional_date_or_range_from_py(&release.getattr("recordingdate")?)?,
         edition: release.getattr("edition")?.extract()?,
         catalognumber: release.getattr("catalognumber")?.extract()?,
         media: release.getattr("media")?.extract()?,
@@ -176,6 +177,10 @@ pub fn release_to_py<'py>(py: Python<'py>, release: &Release) -> PyResult<Bound<
     kwargs.set_item(
         "compositiondate",
         optional_date_or_range_to_py(py, release.compositiondate)?,
+    )?;
+    kwargs.set_item(
+        "recordingdate",
+        optional_date_or_range_to_py(py, release.recordingdate)?,
     )?;
     kwargs.set_item("edition", &release.edition)?;
     kwargs.set_item("catalognumber", &release.catalognumber)?;

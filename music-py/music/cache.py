@@ -96,6 +96,7 @@ class Release:
     releasedate: MusicDate | None
     originaldate: MusicDate | None
     compositiondate: MusicDate | MusicDateRange | None
+    recordingdate: MusicDate | MusicDateRange | None
     edition: str | None
     catalognumber: str | None
     media: str | None

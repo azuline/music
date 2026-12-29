@@ -159,6 +159,7 @@ releasetype: str                     # The type of the release (e.g. single, ep,
 releasedate: str | None              # The date of this edition of the release.
 originaldate: str | None             # The date of the first edition of the release.
 compositiondate: str | None          # The date that the release was composed. Mainly of interest in classical music.
+recordingdate: str | None            # The date that the release was recorded. Mainly of interest in classical music.
 new: bool                            # The "new"-ness of the release. See RELEASES.md for documentation on this feature.
 favorite: bool                       # The "favorite" status of the release. See RELEASES.md for documentation on this feature.
 rating: int | None                   # The rating of the release (1-100), or None if unrated. See RELEASES.md for documentation on this feature.
@@ -212,6 +213,7 @@ releasetype: str                     # The type of the track's release (e.g. sin
 releasedate: str | None              # The date of this edition of the release.
 originaldate: str | None             # The date of the first edition of the release.
 compositiondate: str | None          # The date that the release was composed. Mainly of interest in classical music.
+recordingdate: str | None            # The date that the release was recorded. Mainly of interest in classical music.
 new: bool                            # The "new"-ness of the track's release.
 favorite: bool                       # The "favorite" status of the track's release.
 rating: int | None                   # The rating of the track's release (1-100), or None if unrated.
@@ -245,7 +247,7 @@ The date variables render as `YYYY-MM-DD`, or as `YYYY` if only the year is know
 or `2017`). Each date also exposes its `year`, `month`, and `day` parts, so `{{ releasedate.year }}`
 always renders only the year.
 
-`compositiondate` can be a range, which renders as `YYYY-YYYY` (e.g. `1804-1808`), or as the two
+`compositiondate` and `recordingdate` can be a range, which renders as `YYYY-YYYY` (e.g. `1804-1808`), or as the two
 dates separated by a slash if either is a full date. Its `start` and `end` are the two dates of the
 range, and its `year`, `month`, and `day` are those of the start, so `{{ compositiondate.year }}`
 works for both a date and a range. A single date has no `start` and `end`; test for one to tell the

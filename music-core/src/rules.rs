@@ -496,7 +496,10 @@ fn is_datafile_tag(tag: Tag) -> bool {
 }
 
 fn is_date_tag(tag: Tag) -> bool {
-    matches!(tag, Tag::ReleaseDate | Tag::OriginalDate | Tag::CompositionDate)
+    matches!(
+        tag,
+        Tag::ReleaseDate | Tag::OriginalDate | Tag::CompositionDate | Tag::RecordingDate
+    )
 }
 
 fn parse_date_tag(tag: Tag, value: Option<&str>) -> TagValue {
@@ -504,9 +507,9 @@ fn parse_date_tag(tag: Tag, value: Option<&str>) -> TagValue {
         return TagValue::None;
     };
     let parsed = MusicDateRange::parse(value);
-    // Only the composition date can be a range: works are composed over several years, while a
-    // release has a single date.
-    if tag == Tag::CompositionDate {
+    // Only the composition and recording dates can be ranges: works are composed and recorded over
+    // several days or years, while a release has a single date.
+    if matches!(tag, Tag::CompositionDate | Tag::RecordingDate) {
         return TagValue::from_date_or_range(parsed);
     }
     // A date parses leniently and ignores what trails it, which would take the start of a range.
@@ -566,6 +569,7 @@ pub fn get_audiotags_value(tags: &AudioTags, tag: Tag) -> TagValue {
         Tag::ReleaseDate => TagValue::from_date(tags.releasedate),
         Tag::OriginalDate => TagValue::from_date(tags.originaldate),
         Tag::CompositionDate => TagValue::from_date_or_range(tags.compositiondate),
+        Tag::RecordingDate => TagValue::from_date_or_range(tags.recordingdate),
         Tag::CatalogNumber => TagValue::from_str(tags.catalognumber.clone()),
         Tag::Media => TagValue::from_str(tags.media.clone()),
         Tag::Edition => TagValue::from_str(tags.edition.clone()),
@@ -587,6 +591,11 @@ fn set_audiotags_value(tags: &mut AudioTags, tag: Tag, value: TagValue) {
         TagValue::Date(d) => Some(d),
         _ => None,
     };
+    let date_or_range = |value: TagValue| match value {
+        TagValue::Date(d) => Some(d.into()),
+        TagValue::DateRange(r) => Some(r.into()),
+        _ => None,
+    };
     match tag {
         Tag::TrackArtist(role) => {
             *artists_of_role_mut(&mut tags.trackartists, role) = list(value).into_iter().map(Artist::new).collect();
@@ -601,13 +610,8 @@ fn set_audiotags_value(tags: &mut AudioTags, tag: Tag, value: TagValue) {
         Tag::ReleaseType => tags.releasetype = value.to_str(),
         Tag::ReleaseDate => tags.releasedate = date(value),
         Tag::OriginalDate => tags.originaldate = date(value),
-        Tag::CompositionDate => {
-            tags.compositiondate = match value {
-                TagValue::Date(d) => Some(d.into()),
-                TagValue::DateRange(r) => Some(r.into()),
-                _ => None,
-            }
-        }
+        Tag::CompositionDate => tags.compositiondate = date_or_range(value),
+        Tag::RecordingDate => tags.recordingdate = date_or_range(value),
         Tag::CatalogNumber => tags.catalognumber = value.into_str(),
         Tag::Media => tags.media = value.into_str(),
         Tag::Edition => tags.edition = value.into_str(),
@@ -1546,6 +1550,7 @@ fn cached_release_value(r: &Release, tag: Tag, aliases: bool) -> Option<TagValue
         Tag::ReleaseDate => TagValue::from_date(r.releasedate),
         Tag::OriginalDate => TagValue::from_date(r.originaldate),
         Tag::CompositionDate => TagValue::from_date_or_range(r.compositiondate),
+        Tag::RecordingDate => TagValue::from_date_or_range(r.recordingdate),
         Tag::Edition => TagValue::from_str(r.edition.clone()),
         Tag::CatalogNumber => TagValue::from_str(r.catalognumber.clone()),
         Tag::Media => TagValue::from_str(r.media.clone()),
@@ -2039,6 +2044,11 @@ mod tests {
         assert_eq!(filter(&["compositiondate/replace:1804-1808"]), others);
         assert_eq!(filter(&["compositiondate/replace:1804/1808"]), others);
         assert_eq!(filter(&["compositiondate/replace:1804-1809"]), all_tracks());
+        let range = rule("releasetitle:Blackpink", &["recordingdate/replace:1955-1959"]);
+        execute_metadata_rule(c, &range, &mut ExecuteOptions::default()).unwrap();
+        assert_eq!(filter(&["recordingdate/replace:1955-1959"]), others);
+        assert_eq!(filter(&["recordingdate/replace:1955/1959"]), others);
+        assert_eq!(filter(&["recordingdate/replace:1955-1960"]), all_tracks());
     }
 
     #[test]
