@@ -65,7 +65,7 @@ use music_core::cache::{
     get_playlist, get_playlist_tracks, get_release, get_track, get_tracks_of_release, get_tracks_of_releases,
     label_exists, list_artists, list_collages, list_descriptors, list_genres, list_labels, list_playlists,
     list_releases, list_tracks, maybe_invalidate_cache_database, release_within_collage, track_within_playlist,
-    track_within_release, update_cache, update_cache_for_releases,
+    track_within_release, update_cache, update_cache_for_releases, write_lock,
 };
 use music_core::collages::{
     CollagesError, add_release_to_collage, create_collage, delete_collage, remove_release_from_collage, rename_collage,
@@ -1602,6 +1602,7 @@ impl MusicLogicalCore {
             let tmpdir = TempDir::new()?;
             let path = tmpdir.0.join(format!("f{}", sop.ext));
             fs::write(&path, &sop.bytes)?;
+            let _lock = write_lock(&self.config)?;
             match sop.operation {
                 FileCreationSpecialOp::AddTrackToPlaylist { playlist } => {
                     let Some(track_id) = AudioTags::from_file(&path)?.id else {

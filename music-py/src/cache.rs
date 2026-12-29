@@ -259,20 +259,18 @@ pub fn maybe_invalidate_cache_database(c: &Bound<'_, PyAny>) -> PyResult<()> {
     run(c, cache::maybe_invalidate_cache_database)
 }
 
-/// The context manager that `lock` returns. The lock is taken on entry and released on exit.
+/// The context manager that `write_lock` returns. The lock is taken on entry and released on exit.
 #[pyclass(module = "music.cache")]
-pub struct Lock {
+pub struct WriteLock {
     c: Config,
-    name: String,
-    timeout: f64,
-    held: Option<cache::Lock>,
+    held: Option<cache::WriteLock>,
 }
 
 #[pymethods]
-impl Lock {
+impl WriteLock {
     fn __enter__(&mut self, py: Python<'_>) -> PyResult<()> {
         let held = py
-            .detach(|| cache::lock(&self.c, &self.name, self.timeout))
+            .detach(|| cache::write_lock(&self.c))
             .map_err(|e| cache_error(py, e))?;
         self.held = Some(held);
         Ok(())
@@ -286,31 +284,15 @@ impl Lock {
     }
 }
 
-/// Take the lock `name` for the duration of a `with` block.
+/// Take the write lock of the library for the duration of a `with` block. A script takes it
+/// around the writes that it makes to the source files itself. The functions of the library that
+/// write take it themselves, and it is reentrant in the thread that holds it.
 #[pyfunction]
-#[pyo3(signature = (c, name, timeout = 1.0))]
-pub fn lock(c: &Bound<'_, PyAny>, name: String, timeout: f64) -> PyResult<Lock> {
-    Ok(Lock {
+pub fn write_lock(c: &Bound<'_, PyAny>) -> PyResult<WriteLock> {
+    Ok(WriteLock {
         c: config_from_py(c)?,
-        name,
-        timeout,
         held: None,
     })
-}
-
-#[pyfunction]
-pub fn release_lock_name(release_id: &str) -> String {
-    cache::release_lock_name(release_id)
-}
-
-#[pyfunction]
-pub fn collage_lock_name(collage_name: &str) -> String {
-    cache::collage_lock_name(collage_name)
-}
-
-#[pyfunction]
-pub fn playlist_lock_name(playlist_name: &str) -> String {
-    cache::playlist_lock_name(playlist_name)
 }
 
 /// Return the datafile of a release directory. If the directory has multiple datafiles, the

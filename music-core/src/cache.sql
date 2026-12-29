@@ -1,13 +1,6 @@
 -- All text that comes from audio tags, and all collage and playlist names, are Unicode NFC normalized,
 -- so that visually identical values compare equal.
 
-CREATE TABLE locks (
-    name TEXT,
-    -- Unix epoch.
-    valid_until REAL NOT NULL,
-    PRIMARY KEY (name, valid_until)
-);
-
 CREATE TABLE releases (
     id TEXT PRIMARY KEY,
     source_path TEXT NOT NULL UNIQUE,

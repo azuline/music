@@ -20,7 +20,7 @@ use log::{debug, error, info};
 use music_core::cache::{
     CacheError, update_cache_evict_nonexistent_collages, update_cache_evict_nonexistent_playlists,
     update_cache_evict_nonexistent_releases, update_cache_for_collages, update_cache_for_playlists,
-    update_cache_for_releases,
+    update_cache_for_releases, write_lock,
 };
 use music_core::config::Config;
 use notify::event::{EventKind, ModifyKind, RenameMode};
@@ -134,6 +134,8 @@ fn events_in_new_directory(source_dirs: &[PathBuf], etype: EventType, path: &Pat
 
 fn handle_event(c: &Config, e: &WatchdogEvent) -> Result<(), CacheError> {
     debug!("Handling watcher event {e:?}");
+    // The updates of an event are one workload: they wait for the writer that caused the event.
+    let _lock = write_lock(c)?;
     match e {
         WatchdogEvent::Collage(EventType::Created | EventType::Modified, collage) => {
             update_cache_for_collages(c, Some(std::slice::from_ref(collage)), false)

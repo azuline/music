@@ -24,14 +24,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::{self, ThreadId};
+use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use log::{debug, info, warn};
@@ -39,12 +39,12 @@ use rayon::prelude::*;
 use regex::Regex;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Assign, ToSql, Value, ValueRef};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
 use crate::audiotags::{
-    AudioTags, AudioTagsError, MusicDate, MusicDateOrRange, MusicDateRange, SUPPORTED_AUDIO_EXTENSIONS,
-    read_audio_file_state,
+    AudioFileState, AudioTags, AudioTagsError, MusicDate, MusicDateOrRange, MusicDateRange, SUPPORTED_AUDIO_EXTENSIONS,
+    WrittenTrack, read_audio_file_state,
 };
 use crate::common::{
     Artist, ArtistMapping, VERSION, is_adjacent_file, normalize_unicode, repr_float, toml_dumps, uniq,
@@ -105,9 +105,40 @@ pub fn connect(c: &Config) -> Result<Connection> {
 fn connect_to(cache_database_path: &Path) -> Result<Connection> {
     let conn = Connection::open(cache_database_path)?;
     conn.busy_timeout(Duration::from_secs(15))?;
-    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+    // The cache is derived from the source files, so we trade its durability on a power loss for
+    // fewer fsyncs. We also keep the temporary files of SQLite in memory: a large update otherwise
+    // spills its statement journal to disk.
+    conn.execute_batch(
+        "
+        PRAGMA foreign_keys=ON;
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        PRAGMA temp_store=MEMORY;
+        PRAGMA cache_size=-65536;
+        ",
+    )?;
+    conn.set_prepared_statement_cache_capacity(64);
     // The `rarray` table-valued function, which we bind lists of IDs with. See `array`.
     rusqlite::vtab::array::load_module(&conn)?;
+    // The function that the full text search index of the rules engine is written with. That
+    // cool section breaker shuriken character is our multi-value delimiter and how we force-match
+    // strict prefix/suffix.
+    conn.create_scalar_function(
+        "process_string_for_fts",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(x) => Value::Text(process_string_for_fts(&String::from_utf8_lossy(x))),
+                ValueRef::Integer(x) if x != 0 => Value::Text(process_string_for_fts(&x.to_string())),
+                ValueRef::Real(x) if x != 0.0 => Value::Text(process_string_for_fts(&repr_float(x))),
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(x) => Value::Integer(x),
+                ValueRef::Real(x) => Value::Real(x),
+                ValueRef::Blob(x) => Value::Blob(x.to_vec()),
+            })
+        },
+    )?;
     Ok(conn)
 }
 
@@ -192,14 +223,6 @@ fn mtime_of(p: &Path) -> io::Result<String> {
     ))
 }
 
-fn unix_time() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or_default()
-}
-
-/// The current local time as an ISO8601 timestamp with a UTC offset, to the second.
 fn now_iso8601() -> String {
     chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
@@ -324,80 +347,74 @@ pub fn maybe_invalidate_cache_database(c: &Config) -> Result<()> {
     Ok(())
 }
 
-pub const DEFAULT_LOCK_TIMEOUT: f64 = 1.0;
-
-/// A lock on a name, held until it is dropped. The locks are rows in the read cache, so they
-/// synchronize the processes that share a cache.
+/// The write lock of a library, held until it is dropped.
+///
+/// Writes are rare and short next to reads, so one lock covers the whole library: a workload (a
+/// command, a batch of the watcher, a write through the virtual filesystem) takes it once and
+/// does all of its writes to the source files and to the read cache under it. The lock is a
+/// `flock` on a file in the cache directory, so that the kernel releases it when its holder
+/// exits, however it exits.
+///
+/// The lock is reentrant in the thread that holds it, so that a function which takes it can call
+/// another one that does. Other threads of the process wait for it like other processes do.
 #[derive(Debug)]
-pub struct Lock {
-    cache_database_path: PathBuf,
-    name: String,
+pub struct WriteLock {
+    path: PathBuf,
 }
 
-impl Drop for Lock {
+struct HeldWriteLock {
+    owner: ThreadId,
+    depth: usize,
+    // Closing the file releases the flock.
+    _file: File,
+}
+
+static HELD_WRITE_LOCKS: Mutex<Option<HashMap<PathBuf, HeldWriteLock>>> = Mutex::new(None);
+
+fn held_write_locks() -> MutexGuard<'static, Option<HashMap<PathBuf, HeldWriteLock>>> {
+    HELD_WRITE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Drop for WriteLock {
     fn drop(&mut self) {
-        debug!("Releasing lock {}", self.name);
-        let released = connect_to(&self.cache_database_path)
-            .and_then(|conn| Ok(conn.execute("DELETE FROM locks WHERE name = ?1", [&self.name])?));
-        // There is no one to report the failure to. The lock expires after its timeout.
-        if let Err(e) = released {
-            warn!("Failed to release lock {}: {e}", self.name);
-        }
-    }
-}
-
-/// Take the lock `name`, waiting for its current holder to release it. The lock expires `timeout`
-/// seconds after it is taken, so that a crashed holder does not block the others for long.
-pub fn lock(c: &Config, name: &str, timeout: f64) -> Result<Lock> {
-    // Created first so that a failed attempt also clears the lock.
-    let lock = Lock {
-        cache_database_path: c.cache_database_path(),
-        name: name.to_owned(),
-    };
-    loop {
-        let conn = connect(c)?;
-        let max_valid_until: Option<f64> =
-            conn.query_row("SELECT MAX(valid_until) FROM locks WHERE name = ?1", [name], |row| {
-                row.get(0)
-            })?;
-        // If a lock exists, sleep until the lock is available. All locks should be very short
-        // lived, so this shouldn't be a big performance penalty.
-        if let Some(valid_until) = max_valid_until
-            && valid_until > unix_time()
-        {
-            let sleep = (valid_until - unix_time()).max(0.0);
-            debug!("Failed to acquire lock for {name}: sleeping for {sleep}");
-            thread::sleep(Duration::from_secs_f64(sleep));
-            continue;
-        }
-        debug!("Attempting to acquire lock for {name} with timeout {timeout}");
-        let valid_until = unix_time() + timeout;
-        match conn.execute(
-            "INSERT INTO locks (name, valid_until) VALUES (?1, ?2)",
-            params![name, valid_until],
-        ) {
-            Ok(_) => {}
-            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::ConstraintViolation => {
-                debug!("Failed to acquire lock for {name}, trying again: {e}");
-                continue;
+        let mut held = held_write_locks();
+        let Some(locks) = held.as_mut() else { return };
+        if let Some(lock) = locks.get_mut(&self.path) {
+            lock.depth -= 1;
+            if lock.depth == 0 {
+                debug!("Releasing the write lock {}", self.path.display());
+                locks.remove(&self.path);
             }
-            Err(e) => return Err(e.into()),
         }
-        debug!("Successfully acquired lock for {name} with timeout {timeout} until {valid_until}");
-        return Ok(lock);
     }
 }
 
-pub fn release_lock_name(release_id: &str) -> String {
-    format!("release-{release_id}")
-}
-
-pub fn collage_lock_name(collage_name: &str) -> String {
-    format!("collage-{}", normalize_unicode(collage_name))
-}
-
-pub fn playlist_lock_name(playlist_name: &str) -> String {
-    format!("playlist-{}", normalize_unicode(playlist_name))
+/// Take the write lock of the library, waiting for its current holder to release it.
+pub fn write_lock(c: &Config) -> Result<WriteLock> {
+    let path = c.cache_dir.join("write.lock");
+    let me = thread::current().id();
+    if let Some(lock) = held_write_locks().as_mut().and_then(|locks| locks.get_mut(&path))
+        && lock.owner == me
+    {
+        lock.depth += 1;
+        return Ok(WriteLock { path });
+    }
+    // Every acquisition opens the file anew, so the flock also excludes the other threads of this
+    // process. We wait for it without holding the table of held locks.
+    fs::create_dir_all(&c.cache_dir)?;
+    let file = File::options().create(true).truncate(false).write(true).open(&path)?;
+    debug!("Waiting for the write lock {}", path.display());
+    file.lock()?;
+    debug!("Acquired the write lock {}", path.display());
+    held_write_locks().get_or_insert_default().insert(
+        path.clone(),
+        HeldWriteLock {
+            owner: me,
+            depth: 1,
+            _file: file,
+        },
+    );
+    Ok(WriteLock { path })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -788,6 +805,7 @@ fn sha256_track(track: &ScannedTrack, release: &Release) -> String {
 ///
 /// `force_parallel` shards the releases across threads no matter how few there are, for testing.
 pub fn update_cache(c: &Config, force: bool, force_parallel: bool) -> Result<()> {
+    let _lock = write_lock(c)?;
     update_cache_for_releases(c, None, force, force_parallel)?;
     update_cache_evict_nonexistent_releases(c)?;
     update_cache_for_collages(c, None, force)?;
@@ -809,6 +827,7 @@ fn subdirectories(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn update_cache_evict_nonexistent_releases(c: &Config) -> Result<()> {
+    let _lock = write_lock(c)?;
     debug!("Evicting cached releases that are not on disk");
     let dirs = subdirectories(&c.music_source_dir)?;
     let conn = connect(c)?;
@@ -837,18 +856,82 @@ pub fn update_cache_evict_nonexistent_releases(c: &Config) -> Result<()> {
 /// last run and batch writes together. We trade higher memory for reduced disk accesses.
 /// Concretely, we:
 ///
-/// 1. Execute one big SQL query at the start to fetch the relevant previous caches.
+/// 1. Fetch the previous caches of the releases with one query per batch of releases.
 /// 2. Skip reading a file's data if the mtime has not changed since the previous cache update.
-/// 3. Batch SQLite write operations to the end of this function, and only execute a SQLite upsert
-///    if the read data differs from the previous caches.
+/// 3. Only execute a SQLite upsert if the read data differs from the previous caches.
 ///
-/// We also shard the directories across multiple threads and execute them simultaneously.
+/// The releases of a large update are scanned in parallel, on the threads of the global Rayon
+/// pool. The scans do not write to the cache. They send the updates that they compute to this
+/// thread, which is the only writer and commits the updates of many releases per transaction.
 pub fn update_cache_for_releases(
     c: &Config,
     release_dirs: Option<&[PathBuf]>,
     force: bool,
     force_parallel: bool,
 ) -> Result<()> {
+    update_releases(c, release_dirs, force, force_parallel, &HashMap::new())
+}
+
+/// Update the read cache for tracks whose tags we have just written. The cache takes the tags of
+/// a written track from the write instead of reading the file again. Everything else about the
+/// releases of the tracks is updated as `update_cache_for_releases` updates it, so the cache ends
+/// up as a scan of the releases would leave it.
+pub fn apply_written_tracks(c: &Config, written: Vec<WrittenTrack>) -> Result<()> {
+    if written.is_empty() {
+        return Ok(());
+    }
+    // The release of a track is the directory in the source directory that the track is in.
+    let source_dir = resolve(&c.music_source_dir);
+    let release_dirs: Vec<PathBuf> = uniq(
+        written
+            .iter()
+            .filter_map(|w| {
+                let path = resolve(&w.path);
+                let name = path.strip_prefix(&source_dir).ok()?.components().next()?;
+                Some(source_dir.join(name))
+            })
+            .collect::<Vec<_>>(),
+    );
+    update_releases_of_written_tracks(c, &release_dirs, written)
+}
+
+/// `apply_written_tracks`, for a caller that knows the releases to update. They can include
+/// releases that have no written tracks.
+pub(crate) fn update_releases_of_written_tracks(
+    c: &Config,
+    release_dirs: &[PathBuf],
+    written: Vec<WrittenTrack>,
+) -> Result<()> {
+    if release_dirs.is_empty() {
+        return Ok(());
+    }
+    let written: HashMap<PathBuf, WrittenTrack> = written.into_iter().map(|w| (w.path.clone(), w)).collect();
+    update_releases(c, Some(release_dirs), false, false, &written)
+}
+
+/// Size the global Rayon pool, which the cache update and the tag writes run on, to `max_proc`.
+/// The pool is sized once per process: the first config that is used wins.
+pub(crate) fn init_thread_pool(c: &Config) {
+    // The only error is that the pool already exists.
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(c.max_proc.max(1))
+        .build_global();
+}
+
+/// The number of releases that one task of a parallel update scans. The tasks are small so that
+/// the threads stay evenly loaded, and large enough to share the query for the previous caches.
+const SCAN_BATCH_SIZE: usize = 32;
+/// The number of upserted rows after which the writer commits.
+const COMMIT_BATCH_SIZE: usize = 8192;
+
+fn update_releases(
+    c: &Config,
+    release_dirs: Option<&[PathBuf]>,
+    force: bool,
+    force_parallel: bool,
+    written: &HashMap<PathBuf, WrittenTrack>,
+) -> Result<()> {
+    let _lock = write_lock(c)?;
     let release_dirs: Vec<PathBuf> = match release_dirs {
         Some(dirs) if !dirs.is_empty() => dirs.to_vec(),
         _ => subdirectories(&c.music_source_dir)?,
@@ -870,48 +953,57 @@ pub fn update_cache_for_releases(
         debug!("Refreshing cached data for {}", names.join(", "));
     }
 
+    let conn = connect(c)?;
+    let mut writer = ReleaseWriter {
+        conn: &conn,
+        in_transaction: false,
+        uncommitted: 0,
+        update_collages: vec![],
+        update_playlists: vec![],
+    };
     // If the number of releases changed is less than 50; do not bother with all that parallelism
-    // gunk: instead, directly call the executor.
+    // gunk: instead, scan them in this thread.
     //
     // This has an added benefit of not spawning threads from the virtual filesystem and watchdog
     // processes, as those processes always update the cache for one release at a time.
-    let (update_collages, update_playlists) = if !force_parallel && release_dirs.len() < 50 {
+    if !force_parallel && release_dirs.len() < 50 {
         debug!(
-            "Running cache update executor in same thread because len(release_dirs)={} < 50",
+            "Scanning releases in same thread because len(release_dirs)={} < 50",
             release_dirs.len()
         );
-        update_cache_for_releases_executor(c, &release_dirs, force)?
+        writer.write(scan_releases(c, &release_dirs, force, written)?)?;
     } else {
-        // Batch size defaults to equal split across all threads. However, if the number of
-        // directories is small, we shrink the # of batches to save on overhead.
-        let mut num_proc = c.max_proc.max(1);
-        if release_dirs.len() < c.max_proc * 50 {
-            num_proc = (release_dirs.len() / 50).max(1);
-        }
-        let batch_size = release_dirs.len() / num_proc + 1;
-
-        debug!("Creating thread pool to parallelize cache executors.");
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(c.max_proc.max(1))
-            .build()
-            .map_err(|e| CacheError::Io(io::Error::other(e)))?;
-        // Each batch reports the collages and playlists that it wants to update. We update them
-        // once, after all of the batches, instead of once per batch.
-        let results: Vec<Result<(Vec<String>, Vec<String>)>> = pool.install(|| {
-            release_dirs
-                .par_chunks(batch_size)
-                .map(|batch| update_cache_for_releases_executor(c, batch, force))
-                .collect()
-        });
-        let mut update_collages = vec![];
-        let mut update_playlists = vec![];
-        for result in results {
-            let (collages, playlists) = result?;
-            update_collages.extend(collages);
-            update_playlists.extend(playlists);
-        }
-        (uniq(update_collages), uniq(update_playlists))
-    };
+        init_thread_pool(c);
+        // The channel is bounded so that the scans wait for the writer instead of piling their
+        // updates up in memory.
+        let (sender, receiver) = mpsc::sync_channel::<ReleaseUpdates>(4 * c.max_proc.max(1));
+        let release_dirs = &release_dirs;
+        thread::scope(|scope| -> Result<()> {
+            let scanner = scope.spawn(move || {
+                release_dirs
+                    .par_chunks(SCAN_BATCH_SIZE)
+                    .try_for_each_with(sender, |sender, batch| -> Result<()> {
+                        let updates = scan_releases(c, batch, force, written)?;
+                        // The writer hangs up when it fails. We stop, and it reports the failure.
+                        sender
+                            .send(updates)
+                            .map_err(|_| CacheError::Io(io::Error::other("the cache writer stopped")))
+                    })
+            });
+            let mut written = Ok(());
+            for updates in &receiver {
+                written = writer.write(updates);
+                if written.is_err() {
+                    break;
+                }
+            }
+            drop(receiver);
+            let scanned = scanner.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            written.and(scanned)
+        })?;
+    }
+    let (update_collages, update_playlists) = writer.finish()?;
+    drop(conn);
 
     if !update_collages.is_empty() {
         update_cache_for_collages(c, Some(&update_collages), true)?;
@@ -920,6 +1012,52 @@ pub fn update_cache_for_releases(
         update_cache_for_playlists(c, Some(&update_playlists), true)?;
     }
     Ok(())
+}
+
+/// The writer of a release update: the one connection that the updates of all of the scanned
+/// releases are written through.
+struct ReleaseWriter<'a> {
+    conn: &'a Connection,
+    in_transaction: bool,
+    uncommitted: usize,
+    // The collages and playlists that contain an updated release or track. We refresh their
+    // descriptions once, after all of the releases are written.
+    update_collages: Vec<String>,
+    update_playlists: Vec<String>,
+}
+
+impl ReleaseWriter<'_> {
+    fn write(&mut self, updates: ReleaseUpdates) -> Result<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        if !self.in_transaction {
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+            self.in_transaction = true;
+        }
+        self.uncommitted += updates.releases.len() + updates.tracks.len();
+        let (collages, playlists) = execute_release_updates(self.conn, updates)?;
+        self.update_collages.extend(collages);
+        self.update_playlists.extend(playlists);
+        if self.uncommitted >= COMMIT_BATCH_SIZE {
+            self.commit()?;
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        if self.in_transaction {
+            self.conn.execute_batch("COMMIT")?;
+            self.in_transaction = false;
+            self.uncommitted = 0;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(Vec<String>, Vec<String>)> {
+        self.commit()?;
+        Ok((uniq(self.update_collages), uniq(self.update_playlists)))
+    }
 }
 
 /// List the files in a directory tree. Symlinks to directories are not followed.
@@ -955,6 +1093,8 @@ struct ScannedTrack {
 
 struct TrackUpsert {
     track: ScannedTrack,
+    /// Whether the fields of the track that the rules engine searches changed.
+    search_dirty: bool,
     release_id: String,
     needs_tag_flush: bool,
     has_embedded_art: bool,
@@ -964,15 +1104,69 @@ struct TrackUpsert {
 struct ReleaseUpsert {
     release: Release,
     metahash: String,
+    /// Whether the fields of the release that the rules engine searches changed.
+    search_dirty: bool,
 }
 
-/// The implementation logic, split out for parallelism. Returns the names of the collages and of
-/// the playlists that contain an updated release or track, whose descriptions the caller refreshes.
-fn update_cache_for_releases_executor(
+/// The updates to the cache that a scan of releases computed.
+#[derive(Default)]
+struct ReleaseUpdates {
+    delete_source_paths: Vec<String>,
+    unknown_cached_tracks: Vec<(String, Vec<String>)>,
+    releases: Vec<ReleaseUpsert>,
+    tracks: Vec<TrackUpsert>,
+}
+
+impl ReleaseUpdates {
+    fn is_empty(&self) -> bool {
+        self.delete_source_paths.is_empty()
+            && self.unknown_cached_tracks.is_empty()
+            && self.releases.is_empty()
+            && self.tracks.is_empty()
+    }
+}
+
+/// Whether the fields of a release that the rules engine searches are the same in `a` and `b`.
+fn release_search_fields_eq(a: &Release, b: &Release) -> bool {
+    a.releasetitle == b.releasetitle
+        && a.releasetype == b.releasetype
+        && a.releasedate == b.releasedate
+        && a.originaldate == b.originaldate
+        && a.compositiondate == b.compositiondate
+        && a.edition == b.edition
+        && a.catalognumber == b.catalognumber
+        && a.media == b.media
+        && a.disctotal == b.disctotal
+        && a.genres == b.genres
+        && a.secondary_genres == b.secondary_genres
+        && a.descriptors == b.descriptors
+        && a.labels == b.labels
+        && a.releaseartists == b.releaseartists
+        && a.new == b.new
+        && a.favorite == b.favorite
+        && a.rating == b.rating
+}
+
+fn track_search_fields_eq(a: &ScannedTrack, b: &ScannedTrack) -> bool {
+    a.id == b.id
+        && a.tracktitle == b.tracktitle
+        && a.tracknumber == b.tracknumber
+        && a.tracktotal == b.tracktotal
+        && a.discnumber == b.discnumber
+        && a.trackartists == b.trackartists
+}
+
+/// Scan release directories and compute the updates that bring the cache up to date with them.
+/// The scan reads the cache but does not write to it, so that scans can run in parallel. It does
+/// write the IDs of new releases and tracks to the source files.
+///
+/// The tags of the tracks in `written` are taken from it instead of from their files.
+fn scan_releases(
     c: &Config,
     release_dirs: &[PathBuf],
     force: bool,
-) -> Result<(Vec<String>, Vec<String>)> {
+    written: &HashMap<PathBuf, WrittenTrack>,
+) -> Result<ReleaseUpdates> {
     // First, call readdir on every release directory. We store the results as tuples of
     // (source path, release ID if exists, filenames).
     let dir_scan_start = Instant::now();
@@ -1042,8 +1236,8 @@ fn update_cache_for_releases_executor(
     // Track ID -> (needs_tag_flush, has_embedded_art). These are not on the track because they
     // describe the file's encoding rather than the track's metadata.
     let mut cached_reflush_states: HashMap<String, (bool, bool)> = HashMap::new();
+    let conn = connect(c)?;
     {
-        let conn = connect(c)?;
         let mut stmt = conn.prepare("SELECT * FROM releases_view WHERE id IN rarray(?1)")?;
         let mut rows = stmt.query([Rc::clone(&release_uuids)])?;
         while let Some(row) = rows.next()? {
@@ -1102,8 +1296,6 @@ fn update_cache_for_releases_executor(
     // The first track path to claim a track ID in this run. Later paths with the same ID are
     // ignored.
     let mut track_paths_by_id: HashMap<String, PathBuf> = HashMap::new();
-    // Lazily opened; used to check whether the IDs of newly discovered tracks are already taken.
-    let mut track_lookup: Option<Connection> = None;
     for (source_path, preexisting_release_id, files) in dir_tree {
         debug!("Scanning release {}", file_name(&source_path));
         // Check to see if we should even process the directory. If the directory does not have
@@ -1166,6 +1358,8 @@ fn update_cache_for_releases_executor(
             };
             (release, HashMap::new())
         });
+        // The release as it is in the cache, which we compare the scanned release to.
+        let cached_release = (!release_dirty).then(|| release.clone());
 
         // If another directory with this release ID is in the cache, the alphanumerically first
         // directory keeps the release ID and the other one is ignored.
@@ -1195,7 +1389,7 @@ fn update_cache_for_releases_executor(
         // the directory changes mid-scan, skip the directory if it has disappeared.
         let datafile_synced = match &preexisting_release_id {
             None => create_datafile(&mut release, &source_path, first_audio_file, force),
-            Some(release_id) => read_datafile(c, &mut release, &source_path, release_id, force),
+            Some(release_id) => read_datafile(&mut release, &source_path, release_id, force),
         };
         match datafile_synced {
             Ok(DatafileSync::Unchanged) => {}
@@ -1282,7 +1476,15 @@ fn update_cache_for_releases_executor(
 
             // Otherwise, read tags from disk and construct a new cached_track.
             debug!("Track cache miss for {}, reading tags from disk", file_name(f));
-            let mut file_state = read_audio_file_state(c.write_parent_genres, f)?;
+            let mut file_state = match written.get(f).filter(|w| repr_float(w.mtime) == track_mtime) {
+                // We wrote the tags of this file, and it has not changed since then.
+                Some(w) => AudioFileState {
+                    tags: w.tags.clone(),
+                    needs_tag_flush: false,
+                    has_embedded_art: w.has_embedded_art,
+                },
+                None => read_audio_file_state(c.write_parent_genres, f)?,
+            };
             let tags = &mut file_state.tags;
 
             // If another file has the same track ID, the alphanumerically first file keeps the
@@ -1290,14 +1492,9 @@ fn update_cache_for_releases_executor(
             if let Some(track_id) = tags.id.as_ref().filter(|id| !id.is_empty()) {
                 let mut winner = track_paths_by_id.get(track_id).cloned();
                 if winner.is_none() && cached_track.is_none_or(|t| &t.id != track_id) {
-                    let conn = match &track_lookup {
-                        Some(conn) => conn,
-                        None => track_lookup.insert(connect(c)?),
-                    };
                     let holder: Option<String> = conn
-                        .query_row("SELECT source_path FROM tracks WHERE id = ?1", [track_id], |row| {
-                            row.get(0)
-                        })
+                        .prepare_cached("SELECT source_path FROM tracks WHERE id = ?1")?
+                        .query_row([track_id], |row| row.get(0))
                         .optional()?;
                     if let Some(holder) = holder.map(PathBuf::from)
                         && loses_duplicate_id(f, &holder)
@@ -1454,15 +1651,14 @@ fn update_cache_for_releases_executor(
                 let flushed = tags
                     .flush(c.write_parent_genres, true)
                     // And refresh the mtime because we've just written to the file.
-                    .map_err(CacheError::from)
-                    .and_then(|()| Ok(mtime_of(f)?));
+                    .map(|written| repr_float(written.mtime));
                 match flushed {
                     Ok(mtime) => track_mtime = mtime,
                     Err(_) if !f.exists() => {
                         warn!("Skipping track update for {}: file no longer exists", file_name(f));
                         continue;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into()),
                 }
                 // A flush always leaves the tags in the canonical format.
                 file_state.needs_tag_flush = false;
@@ -1545,6 +1741,10 @@ fn update_cache_for_releases_executor(
             );
             upd_releases.push(ReleaseUpsert {
                 metahash: sha256_release(&release),
+                search_dirty: force
+                    || cached_release
+                        .as_ref()
+                        .is_none_or(|cached| !release_search_fields_eq(cached, &release)),
                 release: release.clone(),
             });
         }
@@ -1560,6 +1760,10 @@ fn update_cache_for_releases_executor(
             let (needs_tag_flush, has_embedded_art) = cached_reflush_states[&track.id];
             upd_tracks.push(TrackUpsert {
                 metahash: sha256_track(&track, &release),
+                search_dirty: force
+                    || cached_tracks
+                        .get(&path_str(&track.source_path))
+                        .is_none_or(|cached| !track_search_fields_eq(cached, &track)),
                 release_id: release.id.clone(),
                 needs_tag_flush,
                 has_embedded_art,
@@ -1567,19 +1771,13 @@ fn update_cache_for_releases_executor(
             });
         }
     }
-    drop(track_lookup);
     debug!("Release update scheduling loop time {:?}", loop_start.elapsed());
-
-    let exec_start = Instant::now();
-    let updated = execute_release_updates(
-        c,
-        upd_delete_source_paths,
-        upd_unknown_cached_tracks,
-        upd_releases,
-        upd_tracks,
-    )?;
-    debug!("Database execution loop time {:?}", exec_start.elapsed());
-    Ok(updated)
+    Ok(ReleaseUpdates {
+        delete_source_paths: upd_delete_source_paths,
+        unknown_cached_tracks: upd_unknown_cached_tracks,
+        releases: upd_releases,
+        tracks: upd_tracks,
+    })
 }
 
 enum DatafileSync {
@@ -1635,13 +1833,7 @@ fn create_datafile(
 }
 
 /// Read the datafile of a release directory if it changed from what we know.
-fn read_datafile(
-    c: &Config,
-    release: &mut Release,
-    source_path: &Path,
-    release_id: &str,
-    force: bool,
-) -> Result<DatafileSync> {
+fn read_datafile(release: &mut Release, source_path: &Path, release_id: &str, force: bool) -> Result<DatafileSync> {
     let datafile_path = source_path.join(format!(".rose.{release_id}.toml"));
     let datafile_mtime = mtime_of(&datafile_path)?;
     if datafile_mtime == release.datafile_mtime && !force {
@@ -1649,8 +1841,6 @@ fn read_datafile(
     }
     debug!("Datafile changed for release {}, updating", source_path.display());
     release.datafile_mtime = datafile_mtime;
-    // For performance reasons (!!), don't acquire a lock here. However, acquire a lock if we are
-    // to write to the file. We won't worry about lost writes here.
     let diskdata = parse_toml(&datafile_path)?;
     let datafile = StoredDataFile::parse(&diskdata)?;
     let new_resolved_data = datafile.serialize();
@@ -1665,7 +1855,6 @@ fn read_datafile(
     if new_resolved_data != diskdata {
         // And then write the data back to disk if it changed. This allows us to update datafiles
         // to contain newer default values.
-        let _lock = lock(c, &release_lock_name(release_id), DEFAULT_LOCK_TIMEOUT)?;
         fs::write(&datafile_path, toml_dumps(&new_resolved_data))?;
     }
     Ok(DatafileSync::Changed)
@@ -1679,30 +1868,18 @@ fn parse_toml(path: &Path) -> Result<toml::Table> {
 
 /// Write the updates that the scan of the release directories scheduled. Returns the names of the
 /// collages and of the playlists that contain an updated release or track.
-fn execute_release_updates(
-    c: &Config,
-    upd_delete_source_paths: Vec<String>,
-    mut upd_unknown_cached_tracks: Vec<(String, Vec<String>)>,
-    mut upd_releases: Vec<ReleaseUpsert>,
-    mut upd_tracks: Vec<TrackUpsert>,
-) -> Result<(Vec<String>, Vec<String>)> {
-    let conn = connect(c)?;
-    // Another process may have written the same release and track IDs for other paths while we
-    // were scanning. Hold the write lock while we compare against the cache, upsert, and update
-    // the full text search index, so that the alphanumerically first path wins no matter which
-    // process writes first.
-    let has_writes = !upd_delete_source_paths.is_empty()
-        || !upd_unknown_cached_tracks.is_empty()
-        || !upd_releases.is_empty()
-        || !upd_tracks.is_empty();
-    // The batches of a parallel update write one after the other. SQLite would make them wait for
-    // each other as well, but only for as long as the busy timeout, which the writes of a large
-    // library outlast.
-    static WRITE_LOCK: Mutex<()> = Mutex::new(());
-    let _write_guard = has_writes.then(|| WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner));
-    if has_writes {
-        conn.execute_batch("BEGIN IMMEDIATE")?;
-    }
+/// Write the updates of a scan to the cache, in the transaction that the caller opened. Returns
+/// the names of the collages and of the playlists that contain an updated release or track.
+fn execute_release_updates(conn: &Connection, updates: ReleaseUpdates) -> Result<(Vec<String>, Vec<String>)> {
+    let ReleaseUpdates {
+        delete_source_paths: upd_delete_source_paths,
+        unknown_cached_tracks: mut upd_unknown_cached_tracks,
+        releases: mut upd_releases,
+        tracks: mut upd_tracks,
+    } = updates;
+    // Another directory or file may hold the release and track IDs that we are about to write.
+    // We compare against the cache here, in the transaction that upserts, so that the
+    // alphanumerically first path wins no matter which one is written first.
 
     let mut lost_release_ids: HashSet<String> = HashSet::new();
     {
@@ -1710,7 +1887,7 @@ fn execute_release_updates(
             .iter()
             .map(|u| (u.release.id.as_str(), u.release.source_path.as_path()))
             .collect();
-        let mut stmt = conn.prepare("SELECT id, source_path FROM releases WHERE id IN rarray(?1)")?;
+        let mut stmt = conn.prepare_cached("SELECT id, source_path FROM releases WHERE id IN rarray(?1)")?;
         let cached: Vec<(String, String)> = stmt
             .query_map([array(new_release_paths.keys())], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -1730,7 +1907,7 @@ fn execute_release_updates(
                 continue;
             }
             // We take over the release ID from the other directory, so evict its tracks.
-            let mut stmt = conn.prepare("SELECT id, source_path FROM tracks WHERE release_id = ?1")?;
+            let mut stmt = conn.prepare_cached("SELECT id, source_path FROM tracks WHERE release_id = ?1")?;
             let tracks: Vec<(String, String)> = stmt
                 .query_map([&release_id], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -1751,7 +1928,7 @@ fn execute_release_updates(
             .iter()
             .map(|u| (u.track.id.as_str(), u.track.source_path.as_path()))
             .collect();
-        let mut stmt = conn.prepare("SELECT id, source_path FROM tracks WHERE id IN rarray(?1)")?;
+        let mut stmt = conn.prepare_cached("SELECT id, source_path FROM tracks WHERE id IN rarray(?1)")?;
         let cached: Vec<(String, String)> = stmt
             .query_map([array(new_track_paths.keys())], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -1792,7 +1969,7 @@ fn execute_release_updates(
         // A directory that now holds another release's ID (for example, it won a duplicated ID)
         // is still cached under its former ID. Evict that row: the ON CONFLICT update below
         // moves the existing row of the ID to this path, which the former row would block.
-        let mut evict = conn.prepare("DELETE FROM releases WHERE source_path = ?1 AND id != ?2")?;
+        let mut evict = conn.prepare_cached("DELETE FROM releases WHERE source_path = ?1 AND id != ?2")?;
         for u in &upd_releases {
             evict.execute(params![path_str(&u.release.source_path), u.release.id])?;
         }
@@ -1801,7 +1978,7 @@ fn execute_release_updates(
         // than SQLite allows.
         //
         // The OR REPLACE handles source_path conflicts. The ON CONFLICT handles normal updates.
-        let mut upsert = conn.prepare(
+        let mut upsert = conn.prepare_cached(
             "
             INSERT OR REPLACE INTO releases (
                 id
@@ -1843,7 +2020,7 @@ fn execute_release_updates(
               , metahash         = excluded.metahash
             ",
         )?;
-        for ReleaseUpsert { release, metahash } in &upd_releases {
+        for ReleaseUpsert { release, metahash, .. } in &upd_releases {
             upsert.execute(params![
                 release.id,
                 path_str(&release.source_path),
@@ -1876,7 +2053,7 @@ fn execute_release_updates(
                 &format!("DELETE FROM {table} WHERE release_id IN rarray(?1)"),
                 [Rc::clone(&upd_release_ids)],
             )?;
-            let mut insert = conn.prepare(&format!(
+            let mut insert = conn.prepare_cached(&format!(
                 "INSERT INTO {table} (release_id, {column}, position) VALUES (?1, ?2, ?3)"
             ))?;
             for ReleaseUpsert { release, .. } in &upd_releases {
@@ -1895,8 +2072,9 @@ fn execute_release_updates(
             "DELETE FROM releases_artists WHERE release_id IN rarray(?1)",
             [Rc::clone(&upd_release_ids)],
         )?;
-        let mut insert =
-            conn.prepare("INSERT INTO releases_artists (release_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)")?;
+        let mut insert = conn.prepare_cached(
+            "INSERT INTO releases_artists (release_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)",
+        )?;
         for ReleaseUpsert { release, .. } in &upd_releases {
             let mut position = 0;
             for (role, artists) in release.releaseartists.items() {
@@ -1910,7 +2088,7 @@ fn execute_release_updates(
 
     if !upd_tracks.is_empty() {
         // The OR REPLACE handles source_path conflicts. The ON CONFLICT handles normal updates.
-        let mut upsert = conn.prepare(
+        let mut upsert = conn.prepare_cached(
             "
             INSERT OR REPLACE INTO tracks (
                 id
@@ -1961,8 +2139,8 @@ fn execute_release_updates(
             "DELETE FROM tracks_artists WHERE track_id IN rarray(?1)",
             [Rc::clone(&upd_track_ids)],
         )?;
-        let mut insert =
-            conn.prepare("INSERT INTO tracks_artists (track_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)")?;
+        let mut insert = conn
+            .prepare_cached("INSERT INTO tracks_artists (track_id, artist, role, position) VALUES (?1, ?2, ?3, ?4)")?;
         for u in &upd_tracks {
             let mut position = 0;
             for (role, artists) in u.track.trackartists.items() {
@@ -1979,8 +2157,14 @@ fn execute_release_updates(
     // the full text search engine, since we join against tracks at the use site, which filters
     // out deleted tracks/releases from the full text search engine. Furthermore, the cache is
     // full-nuked often enough that there should not be much space waste.
-    if !upd_releases.is_empty() || !upd_tracks.is_empty() {
-        conn.execute(
+    //
+    // Rewriting the rows of the index is the most expensive part of an update, so we only rewrite
+    // the rows of the tracks whose searchable fields changed: those of the track itself, or those
+    // of its release.
+    let search_release_ids = array(upd_releases.iter().filter(|u| u.search_dirty).map(|u| &u.release.id));
+    let search_track_ids = array(upd_tracks.iter().filter(|u| u.search_dirty).map(|u| &u.track.id));
+    if !search_release_ids.is_empty() || !search_track_ids.is_empty() {
+        conn.prepare_cached(
             "
             DELETE FROM rules_engine_fts WHERE rowid IN (
                 SELECT t.rowid
@@ -1989,27 +2173,9 @@ fn execute_release_updates(
                    OR t.release_id IN rarray(?2)
             )
             ",
-            [Rc::clone(&upd_track_ids), Rc::clone(&upd_release_ids)],
-        )?;
-        // That cool section breaker shuriken character is our multi-value delimiter and how we
-        // force-match strict prefix/suffix.
-        conn.create_scalar_function(
-            "process_string_for_fts",
-            1,
-            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            |ctx| {
-                Ok(match ctx.get_raw(0) {
-                    ValueRef::Text(x) => Value::Text(process_string_for_fts(&String::from_utf8_lossy(x))),
-                    ValueRef::Integer(x) if x != 0 => Value::Text(process_string_for_fts(&x.to_string())),
-                    ValueRef::Real(x) if x != 0.0 => Value::Text(process_string_for_fts(&repr_float(x))),
-                    ValueRef::Null => Value::Null,
-                    ValueRef::Integer(x) => Value::Integer(x),
-                    ValueRef::Real(x) => Value::Real(x),
-                    ValueRef::Blob(x) => Value::Blob(x.to_vec()),
-                })
-            },
-        )?;
-        conn.execute(
+        )?
+        .execute([Rc::clone(&search_track_ids), Rc::clone(&search_release_ids)])?;
+        conn.prepare_cached(
             "
             INSERT INTO rules_engine_fts (
                 rowid
@@ -2072,12 +2238,8 @@ fn execute_release_updates(
                OR t.release_id IN rarray(?2)
             GROUP BY t.id
             ",
-            [Rc::clone(&upd_track_ids), Rc::clone(&upd_release_ids)],
-        )?;
-    }
-
-    if has_writes {
-        conn.execute_batch("COMMIT")?;
+        )?
+        .execute([Rc::clone(&search_track_ids), Rc::clone(&search_release_ids)])?;
     }
 
     // Schedule collage/playlist updates in order to update description_meta. We simply update
@@ -2085,7 +2247,7 @@ fn execute_release_updates(
     // here, as the update is very cheap. The point here is to avoid running the collage/playlist
     // update in the No Op case, not to optimize the invalidation case.
     let names = |query: &str, ids: &Rc<Vec<Value>>| -> Result<Vec<String>> {
-        let mut stmt = conn.prepare(query)?;
+        let mut stmt = conn.prepare_cached(query)?;
         let names = stmt
             .query_map([Rc::clone(ids)], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -2288,6 +2450,7 @@ fn description_meta_date(originaldate: Option<String>, releasedate: Option<Strin
 /// However, we do not batch writes to the end of the function, nor do we process the collages in
 /// parallel. This is because we should have far fewer collages than releases.
 pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, force: bool) -> Result<()> {
+    let _lock = write_lock(c)?;
     let collage_dir = c.music_source_dir.join("!collages");
     create_dir_if_missing(&collage_dir)?;
     let (files, _) = list_named_files(&collage_dir, collage_names, "collage")?;
@@ -2343,7 +2506,6 @@ pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, f
         );
         cached_collage.source_mtime = source_mtime;
 
-        let _lock = lock(c, &collage_lock_name(&name), DEFAULT_LOCK_TIMEOUT)?;
         let mut data = parse_toml(&source_path)?;
         let original_releases = toml_entries(&data, "releases", &source_path)?;
         let mut releases = original_releases.clone();
@@ -2441,6 +2603,7 @@ pub fn update_cache_for_collages(c: &Config, collage_names: Option<&[String]>, f
 }
 
 pub fn update_cache_evict_nonexistent_collages(c: &Config) -> Result<()> {
+    let _lock = write_lock(c)?;
     debug!("Evicting cached collages that are not on disk");
     let collage_names = list_names_on_disk(&c.music_source_dir.join("!collages"))?;
     let conn = connect(c)?;
@@ -2469,6 +2632,7 @@ pub fn update_cache_evict_nonexistent_collages(c: &Config) -> Result<()> {
 /// However, we do not batch writes to the end of the function, nor do we process the playlists in
 /// parallel. This is because we should have far fewer playlists than releases.
 pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>, force: bool) -> Result<()> {
+    let _lock = write_lock(c)?;
     let playlist_dir = c.music_source_dir.join("!playlists");
     create_dir_if_missing(&playlist_dir)?;
     let (files, all_files_in_dir) = list_named_files(&playlist_dir, playlist_names, "playlist")?;
@@ -2546,7 +2710,6 @@ pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>,
         );
         cached_playlist.source_mtime = source_mtime;
 
-        let _lock = lock(c, &playlist_lock_name(&name), DEFAULT_LOCK_TIMEOUT)?;
         let mut data = parse_toml(&source_path)?;
         let original_tracks = toml_entries(&data, "tracks", &source_path)?;
         let mut tracks = original_tracks.clone();
@@ -2658,6 +2821,7 @@ pub fn update_cache_for_playlists(c: &Config, playlist_names: Option<&[String]>,
 }
 
 pub fn update_cache_evict_nonexistent_playlists(c: &Config) -> Result<()> {
+    let _lock = write_lock(c)?;
     debug!("Evicting cached playlists that are not on disk");
     let playlist_names = list_names_on_disk(&c.music_source_dir.join("!playlists"))?;
     let conn = connect(c)?;

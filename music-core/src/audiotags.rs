@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::io::Seek;
+use std::fs::File;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -24,12 +26,14 @@ use lofty::id3::v2::{
     CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, KeyValueFrame, TextInformationFrame,
     TimestampFrame,
 };
+use lofty::io::FileLike;
 use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
 use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
+use lofty::tag::TagExt;
 use lofty::tag::items::Timestamp;
 use log::debug;
 use regex::Regex;
@@ -263,25 +267,55 @@ pub struct AudioFileState {
     pub has_embedded_art: bool,
 }
 
+/// A track as a flush left it on disk. The read cache is updated from it without reading the file
+/// again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenTrack {
+    pub path: PathBuf,
+    /// The tags that the file now has.
+    pub tags: AudioTags,
+    /// The mtime that the file now has, in seconds since the Unix epoch.
+    pub mtime: f64,
+    pub has_embedded_art: bool,
+}
+
+fn mtime_of(metadata: &std::fs::Metadata) -> f64 {
+    metadata.mtime() as f64 + 1e-9 * metadata.mtime_nsec() as f64
+}
+
+fn write_error(e: impl fmt::Display) -> AudioTagsError {
+    AudioTagsError::Io(format!("Failed to write file: {e}"))
+}
+
 impl AudioTags {
     /// Read the tags of an audio file on disk.
     pub fn from_file(p: &Path) -> Result<AudioTags> {
         open_audio_file(p, true)?.read_tags(p)
     }
 
-    /// Flush the current tags to the file on disk. The file is left untouched, and keeps its mtime,
-    /// if it already stores exactly these tags in the canonical format.
+    /// Flush the current tags to the file on disk, and return the tags and the mtime that the file
+    /// has afterwards, which is what a read of the file would now return. The file is left
+    /// untouched, and keeps its mtime, if it already stores exactly these tags in the canonical
+    /// format.
     ///
     /// `validate` can only be turned off by tests.
-    pub fn flush(&mut self, write_parent_genres: bool, validate: bool) -> Result<()> {
+    pub fn flush(&mut self, write_parent_genres: bool, validate: bool) -> Result<WrittenTrack> {
         let mut m = open_audio_file(&self.path, false)?;
         let before = m.snapshot_tags();
         m.write_tags(self, write_parent_genres, validate)?;
-        if m.snapshot_tags() == before {
-            debug!("No-Op: The tags of {} are already flushed", self.path.display());
-            return Ok(());
-        }
-        m.save(&self.path)
+        let mtime = if m.snapshot_tags() == before {
+            debug!("No-Op: The tags of {} are already flushed.", self.path.display());
+            let metadata = std::fs::metadata(&self.path).map_err(write_error)?;
+            mtime_of(&metadata)
+        } else {
+            m.save(&self.path)?
+        };
+        Ok(WrittenTrack {
+            path: self.path.clone(),
+            tags: m.read_tags(&self.path)?,
+            mtime,
+            has_embedded_art: !m.embedded_arts().is_empty(),
+        })
     }
 }
 
@@ -534,8 +568,7 @@ fn open_audio_file(p: &Path, check_extension: bool) -> Result<AudioFile> {
     fn open_error(e: impl fmt::Display) -> AudioTagsError {
         AudioTagsError::UnsupportedFiletype(format!("Failed to open file: {e}"))
     }
-    let probe = Probe::open(p)
-        .map_err(open_error)?
+    let probe = Probe::new(HeaderReader::open(p).map_err(open_error)?)
         .guess_file_type()
         .map_err(open_error)?;
     let file_type = probe.file_type();
@@ -955,24 +988,41 @@ impl AudioFile {
         Ok(())
     }
 
-    fn save(&mut self, p: &Path) -> Result<()> {
+    /// Write the tags into the file, and return the mtime that the file has afterwards.
+    ///
+    /// The tags are at the start of a FLAC and of an MP3 file, in front of the audio. A write that
+    /// changes their size therefore moves all of the audio. To avoid that, the tags are followed
+    /// by padding, which a write grows and shrinks so that the tags keep their size, and then only
+    /// the bytes of the tags are written. Only if the padding is used up is the whole file
+    /// written, with new padding. An M4A file is written in the same way.
+    fn save(&mut self, p: &Path) -> Result<f64> {
+        let mut file = File::options().read(true).write(true).open(p).map_err(write_error)?;
         let options = WriteOptions::default();
         match self {
             AudioFile::Mp3(m) => {
                 id3_sync_v1(m);
-                m.save_to_path(p, options)
+                if !mp3_save_in_place(m, &file)? {
+                    debug!("Rewriting {}: its tags outgrew their padding", p.display());
+                    m.save_to(&mut file, options.preferred_padding(PADDING_SIZE))
+                        .map_err(write_error)?;
+                }
             }
-            AudioFile::Mp4(m) => m.save_to_path(p, options),
+            AudioFile::Mp4(m) => {
+                if !mp4_save_in_place(m, &file)? {
+                    debug!("Rewriting {}: its tags outgrew their padding", p.display());
+                    mp4_save_with_padding(m, &mut file)?;
+                }
+            }
             AudioFile::Flac(m) => {
                 // Lofty fails to save a FLAC file that has an ID3v2 tag in front of it. Without the
                 // tag in memory, it saves the file and leaves the tag in front of it.
                 m.remove_id3v2();
-                m.save_to_path(p, options)
+                flac_save(m, &mut file, p)?;
             }
-            AudioFile::Vorbis(m) => m.save_to_path(p, options),
-            AudioFile::Opus(m) => m.save_to_path(p, options),
+            AudioFile::Vorbis(m) => m.save_to(&mut file, options).map_err(write_error)?,
+            AudioFile::Opus(m) => m.save_to(&mut file, options).map_err(write_error)?,
         }
-        .map_err(|e| AudioTagsError::Io(format!("Failed to write file: {e}")))
+        Ok(mtime_of(&file.metadata().map_err(write_error)?))
     }
 
     fn pictures(&self) -> Vec<&Picture> {
@@ -1049,6 +1099,387 @@ impl AudioFile {
         }
         self.pictures().len() != previous
     }
+}
+
+/// The size of the first read of a file. The tags of most files fit into it, so that they are
+/// parsed from memory.
+const HEADER_SIZE: usize = 128 * 1024;
+const WINDOW_SIZE: usize = 16 * 1024;
+
+/// A file that is read through two buffers: one that holds the start of the file, where the tags
+/// usually are, and one that holds the last region that was read outside of it. Reading the tags
+/// seeks back and forth over a few small regions, which a `BufReader` would read again after each
+/// seek.
+struct HeaderReader {
+    file: File,
+    len: u64,
+    pos: u64,
+    header: Vec<u8>,
+    window: Vec<u8>,
+    window_start: u64,
+}
+
+impl HeaderReader {
+    fn open(p: &Path) -> io::Result<HeaderReader> {
+        let file = File::open(p)?;
+        let len = file.metadata()?.len();
+        let mut header = vec![0; HEADER_SIZE.min(len as usize)];
+        file.read_exact_at(&mut header, 0)?;
+        Ok(HeaderReader {
+            file,
+            len,
+            pos: 0,
+            header,
+            window: vec![],
+            window_start: 0,
+        })
+    }
+}
+
+impl Read for HeaderReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.len || buf.is_empty() {
+            return Ok(0);
+        }
+        let in_window = self.pos >= self.window_start && self.pos < self.window_start + self.window.len() as u64;
+        let (source, start) = if self.pos < self.header.len() as u64 {
+            (&self.header, 0)
+        } else if in_window {
+            (&self.window, self.window_start)
+        } else if buf.len() >= WINDOW_SIZE {
+            // A large read gains nothing from the buffer.
+            let n = self.file.read_at(buf, self.pos)?;
+            self.pos += n as u64;
+            return Ok(n);
+        } else {
+            self.window.resize(WINDOW_SIZE.min((self.len - self.pos) as usize), 0);
+            self.window_start = self.pos;
+            if let Err(e) = self.file.read_exact_at(&mut self.window, self.pos) {
+                self.window.clear();
+                return Err(e);
+            }
+            (&self.window, self.window_start)
+        };
+        let offset = (self.pos - start) as usize;
+        let n = buf.len().min(source.len() - offset);
+        buf[..n].copy_from_slice(&source[offset..offset + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for HeaderReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let (base, offset) = match pos {
+            SeekFrom::Start(offset) => {
+                self.pos = offset;
+                return Ok(offset);
+            }
+            SeekFrom::End(offset) => (self.len, offset),
+            SeekFrom::Current(offset) => (self.pos, offset),
+        };
+        self.pos = base
+            .checked_add_signed(offset)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start of the file"))?;
+        Ok(self.pos)
+    }
+}
+
+/// The padding that a file gets when the whole file has to be written, so that the next writes
+/// fit in place.
+const PADDING_SIZE: u32 = 8192;
+
+/// Write `new` over `old`, which is what the file holds at `offset`. Only the bytes between the
+/// first and the last difference are written.
+fn write_changed(file: &File, offset: u64, old: &[u8], new: &[u8]) -> Result<()> {
+    debug_assert_eq!(old.len(), new.len());
+    let Some(start) = old.iter().zip(new).position(|(a, b)| a != b) else {
+        return Ok(());
+    };
+    let end = old.len()
+        - old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .position(|(a, b)| a != b)
+            .unwrap_or(0);
+    file.write_all_at(&new[start..end], offset + start as u64)
+        .map_err(write_error)
+}
+
+fn read_range(file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(len).map_err(io::Error::other)?;
+    let mut buf = vec![0; len];
+    file.read_exact_at(&mut buf, offset)?;
+    Ok(buf)
+}
+
+fn synchsafe_decode(x: &[u8]) -> u64 {
+    x.iter().fold(0, |acc, b| (acc << 7) | u64::from(b & 0x7F))
+}
+
+/// The size of the ID3v2 tag at `offset`, or 0 if there is none.
+fn id3v2_size_at(file: &File, offset: u64) -> io::Result<u64> {
+    let mut header = [0; 10];
+    if file.read_exact_at(&mut header, offset).is_err() || &header[..3] != b"ID3" {
+        return Ok(0);
+    }
+    let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
+    Ok(10 + synchsafe_decode(&header[6..10]) + footer)
+}
+
+const FLAC_BLOCK_PADDING: u8 = 1;
+const FLAC_BLOCK_MAX_SIZE: usize = 0xFF_FFFF;
+
+/// The end of the metadata blocks of a FLAC file, which is where its audio starts.
+fn flac_metadata_end(file: &File) -> io::Result<u64> {
+    let mut pos = id3v2_size_at(file, 0)?;
+    let mut marker = [0; 4];
+    file.read_exact_at(&mut marker, pos)?;
+    if &marker != b"fLaC" {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "missing fLaC marker"));
+    }
+    pos += 4;
+    loop {
+        let mut header = [0; 4];
+        file.read_exact_at(&mut header, pos)?;
+        pos += 4 + u64::from(u32::from_be_bytes([0, header[1], header[2], header[3]]));
+        if header[0] & 0x80 != 0 {
+            return Ok(pos);
+        }
+    }
+}
+
+/// Lay out the metadata of a FLAC file, as Lofty wrote it, so that it is `target_len` bytes: drop
+/// its padding blocks and end it with one of the size that is left. Returns None if the metadata
+/// does not fit.
+fn flac_fit_metadata(metadata: &[u8], target_len: Option<usize>) -> Option<Vec<u8>> {
+    let marker = metadata.windows(4).position(|w| w == b"fLaC")? + 4;
+    let mut out = metadata[..marker].to_vec();
+    let mut pos = marker;
+    let mut last_header = None;
+    loop {
+        let header = metadata.get(pos..pos + 4)?;
+        let size = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        let block = metadata.get(pos..pos + 4 + size)?;
+        if header[0] & 0x7F != FLAC_BLOCK_PADDING {
+            last_header = Some(out.len());
+            out.extend_from_slice(block);
+            // Whether the block is the last one is decided below.
+            out[last_header?] &= 0x7F;
+        }
+        pos += 4 + size;
+        if header[0] & 0x80 != 0 {
+            break;
+        }
+    }
+    let padding = match target_len {
+        None => Some(PADDING_SIZE as usize),
+        Some(target_len) if target_len == out.len() => None,
+        Some(target_len) => Some(target_len.checked_sub(out.len())?.checked_sub(4)?),
+    };
+    match padding {
+        None => out[last_header?] |= 0x80,
+        Some(padding) if padding <= FLAC_BLOCK_MAX_SIZE => {
+            out.push(0x80 | FLAC_BLOCK_PADDING);
+            out.extend_from_slice(&(padding as u32).to_be_bytes()[1..]);
+            out.resize(out.len() + padding, 0);
+        }
+        Some(_) => return None,
+    }
+    Some(out)
+}
+
+fn flac_save(m: &FlacFile, file: &mut File, p: &Path) -> Result<()> {
+    let old = flac_metadata_end(file)
+        .and_then(|end| read_range(file, 0, end))
+        .map_err(write_error)?;
+    // Lofty writes the metadata blocks into a copy of them, which we then lay out ourselves.
+    let mut metadata = Cursor::new(old.clone());
+    m.save_to(&mut metadata, WriteOptions::default()).map_err(write_error)?;
+    let metadata = metadata.into_inner();
+    if let Some(new) = flac_fit_metadata(&metadata, Some(old.len())) {
+        return write_changed(file, 0, &old, &new);
+    }
+    debug!("Rewriting {}: its tags outgrew their padding", p.display());
+    let new = flac_fit_metadata(&metadata, None).ok_or_else(|| write_error("malformed FLAC metadata"))?;
+    file.splice(0..old.len() as u64, &new).map_err(write_error)
+}
+
+/// Write the ID3 tags of an MP3 file into the space that the tags of the file take up. Returns
+/// false if they do not fit, or if the file has a layout that we leave to Lofty.
+fn mp3_save_in_place(m: &MpegFile, file: &File) -> Result<bool> {
+    let Some(tag) = m.id3v2() else { return Ok(false) };
+    let flags = tag.flags();
+    if m.ape().is_some() || flags.footer || flags.crc || flags.restrictions.is_some() {
+        return Ok(false);
+    }
+    let mut header = [0; 10];
+    if file.read_exact_at(&mut header, 0).is_err() || &header[..3] != b"ID3" || header[5] & 0x50 != 0 {
+        return Ok(false);
+    }
+    let old_len = 10 + synchsafe_decode(&header[6..10]);
+    let mut new = vec![];
+    tag.dump_to(&mut new, WriteOptions::default().preferred_padding(0))
+        .map_err(write_error)?;
+    if new.len() as u64 > old_len {
+        return Ok(false);
+    }
+    let file_len = file.metadata().map_err(write_error)?.len();
+    let v1 = match m.id3v1() {
+        None => None,
+        Some(v1) => {
+            // The ID3v1 tag is the last 128 bytes of the file.
+            let Some(offset) = file_len.checked_sub(128).filter(|offset| *offset >= old_len) else {
+                return Ok(false);
+            };
+            let old = read_range(file, offset, 128).map_err(write_error)?;
+            let mut new = vec![];
+            v1.dump_to(&mut new, WriteOptions::default()).map_err(write_error)?;
+            if &old[..3] != b"TAG" || new.len() != 128 {
+                return Ok(false);
+            }
+            Some((offset, old, new))
+        }
+    };
+    // The rest of the space is padding, which the size of the tag includes.
+    new.resize(old_len as usize, 0);
+    let size = old_len - 10;
+    for (i, byte) in new[6..10].iter_mut().enumerate() {
+        *byte = ((size >> (7 * (3 - i))) & 0x7F) as u8;
+    }
+    let old = read_range(file, 0, old_len).map_err(write_error)?;
+    write_changed(file, 0, &old, &new)?;
+    if let Some((offset, old, new)) = v1 {
+        write_changed(file, offset, &old, &new)?;
+    }
+    Ok(true)
+}
+
+const MP4_ATOM_HEADER_SIZE: u64 = 8;
+
+/// The children of an MP4 atom whose data is `data`: their names, and their ranges in `data`.
+/// Returns None if the atoms are malformed.
+fn mp4_children(data: &[u8]) -> Option<Vec<([u8; 4], std::ops::Range<usize>)>> {
+    let mut children = vec![];
+    let mut pos = 0;
+    while pos < data.len() {
+        let header = data.get(pos..pos + 8)?;
+        let size = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
+        // We do not write next to atoms with an extended size, or that extend to the end of the file.
+        if size < 8 || pos + size > data.len() {
+            return None;
+        }
+        children.push((header[4..8].try_into().ok()?, pos..pos + size));
+        pos += size;
+    }
+    Some(children)
+}
+
+/// Find the space that the `ilst` atom of an MP4 file can be written into: the atom and the
+/// `free` atoms around it. Returns the offset of the space in the file and its contents.
+fn mp4_ilst_space(file: &File) -> io::Result<Option<(u64, Vec<u8>)>> {
+    let file_len = file.metadata()?.len();
+    let mut pos = 0;
+    let (moov_start, moov) = loop {
+        let mut header = [0; 16];
+        if pos + MP4_ATOM_HEADER_SIZE > file_len {
+            return Ok(None);
+        }
+        file.read_exact_at(&mut header[..8], pos)?;
+        let (size, header_size) = match u32::from_be_bytes([header[0], header[1], header[2], header[3]]) {
+            0 => (file_len - pos, 8),
+            1 => {
+                file.read_exact_at(&mut header[8..], pos)?;
+                let size = u64::from_be_bytes(header[8..].try_into().map_err(io::Error::other)?);
+                (size, 16)
+            }
+            size => (u64::from(size), 8),
+        };
+        if size < header_size || pos + size > file_len {
+            return Ok(None);
+        }
+        if &header[4..8] == b"moov" {
+            break (
+                pos + header_size,
+                read_range(file, pos + header_size, size - header_size)?,
+            );
+        }
+        pos += size;
+    };
+    let find = |data: &[u8], name: &[u8; 4]| -> Option<std::ops::Range<usize>> {
+        let (_, range) = mp4_children(data)?.into_iter().find(|(ident, _)| ident == name)?;
+        Some(range.start + 8..range.end)
+    };
+    let space = (|| {
+        let udta = find(&moov, b"udta")?;
+        let mut meta = find(&moov[udta.clone()], b"meta")?;
+        meta = udta.start + meta.start..udta.start + meta.end;
+        // The `meta` atom starts with its version and flags, except in some QuickTime files.
+        if moov.get(meta.start + 4..meta.start + 8)? != b"hdlr" {
+            meta.start += 4;
+        }
+        let children = mp4_children(moov.get(meta.clone())?)?;
+        let ilst = children.iter().position(|(ident, _)| ident == b"ilst")?;
+        let is_free = |i: &usize| &children[*i].0 == b"free";
+        let first = (0..ilst).rev().take_while(is_free).last().unwrap_or(ilst);
+        let last = (ilst + 1..children.len()).take_while(is_free).last().unwrap_or(ilst);
+        Some(meta.start + children[first].1.start..meta.start + children[last].1.end)
+    })();
+    Ok(space.map(|space| (moov_start + space.start as u64, moov[space].to_vec())))
+}
+
+/// Write the tags of an MP4 file into the space that the tags and their padding take up. Returns
+/// false if they do not fit.
+fn mp4_save_in_place(m: &Mp4File, file: &File) -> Result<bool> {
+    let Some(ilst) = m.ilst().filter(|ilst| !ilst.is_empty()) else {
+        return Ok(false);
+    };
+    let Some((offset, old)) = mp4_ilst_space(file).map_err(write_error)? else {
+        return Ok(false);
+    };
+    let mut new = vec![];
+    ilst.dump_to(&mut new, WriteOptions::default()).map_err(write_error)?;
+    // The rest of the space becomes one `free` atom, which is at least as large as its header.
+    let Some(free) = (old.len() as u64).checked_sub(new.len() as u64) else {
+        return Ok(false);
+    };
+    if free != 0 {
+        if free < MP4_ATOM_HEADER_SIZE || free > u64::from(u32::MAX) {
+            return Ok(false);
+        }
+        new.extend_from_slice(&(free as u32).to_be_bytes());
+        new.extend_from_slice(b"free");
+        new.resize(old.len(), 0);
+    }
+    write_changed(file, offset, &old, &new)?;
+    Ok(true)
+}
+
+/// Write the whole MP4 file, and leave padding behind the tags. Lofty does not pad tags that
+/// grew, so we have it write the tags along with a placeholder atom, and then write the tags
+/// without the atom into the space of both.
+fn mp4_save_with_padding(m: &mut Mp4File, file: &mut File) -> Result<()> {
+    let options = WriteOptions::default();
+    let placeholder = AtomIdent::Freeform {
+        mean: Cow::Borrowed("net.sunsetglow.music"),
+        name: Cow::Borrowed("PADDING"),
+    };
+    if let Some(ilst) = m.ilst_mut() {
+        ilst.insert(Atom::new(
+            placeholder.clone(),
+            AtomData::UTF8(" ".repeat(PADDING_SIZE as usize)),
+        ));
+    }
+    let saved = m.save_to(file, options).map_err(write_error);
+    if let Some(ilst) = m.ilst_mut() {
+        let _ = ilst.remove(&placeholder);
+    }
+    saved?;
+    if !mp4_save_in_place(m, file)? {
+        m.save_to(file, options).map_err(write_error)?;
+    }
+    Ok(())
 }
 
 fn retain_pictures(storage: &mut impl OggPictureStorage, keep: impl Fn(&Picture) -> bool) {

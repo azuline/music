@@ -438,7 +438,7 @@ impl VirtualFSConfig {
 pub struct Config {
     pub music_source_dir: PathBuf,
     pub cache_dir: PathBuf,
-    /// Maximum parallel processes for cache updates. Defaults to nproc/2.
+    /// The number of threads that cache updates and tag writes run on. Defaults to nproc.
     pub max_proc: usize,
     pub ignore_release_directories: Vec<String>,
 
@@ -511,7 +511,7 @@ impl Config {
         std::fs::create_dir_all(&cache_dir).map_err(ConfigError::Io)?;
 
         let max_proc = match data.remove("max_proc") {
-            None => std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1)),
+            None => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
             Some(max_proc) => {
                 // A number in any of the forms that can be converted to an integer.
                 let max_proc = match max_proc {

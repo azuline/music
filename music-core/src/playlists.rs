@@ -9,12 +9,10 @@ use log::{debug, info};
 use toml::{Table, Value};
 
 use crate::cache::{
-    CacheError, DEFAULT_LOCK_TIMEOUT, get_track, get_track_logtext, lock, make_track_logtext, playlist_lock_name,
-    update_cache_evict_nonexistent_playlists, update_cache_for_playlists,
+    CacheError, get_track, get_track_logtext, make_track_logtext, update_cache_evict_nonexistent_playlists,
+    update_cache_for_playlists, write_lock,
 };
-use crate::collages::{
-    EDIT_LOCK_TIMEOUT, entries, entry_str, list_adjacent_files, make_entry, read_toml, rename_adjacent_files,
-};
+use crate::collages::{entries, entry_str, list_adjacent_files, make_entry, read_toml, rename_adjacent_files};
 use crate::common::{find_normalized_path, is_adjacent_file, strip, toml_dumps};
 use crate::config::Config;
 use crate::releases::send2trash;
@@ -82,13 +80,11 @@ fn existing_playlist_path(c: &Config, name: &str) -> Result<PathBuf> {
 pub fn create_playlist(c: &Config, name: &str) -> Result<()> {
     fs::create_dir_all(c.music_source_dir.join("!playlists"))?;
     let path = playlist_path(c, name);
-    {
-        let _lock = lock(c, &playlist_lock_name(name), DEFAULT_LOCK_TIMEOUT)?;
-        if path.exists() {
-            return Err(already_exists(name));
-        }
-        fs::File::create(&path)?;
+    let _lock = write_lock(c)?;
+    if path.exists() {
+        return Err(already_exists(name));
     }
+    fs::File::create(&path)?;
     info!("Created playlist {name} in source directory");
     update_cache_for_playlists(c, Some(&names(&[name])), true)?;
     Ok(())
@@ -96,13 +92,11 @@ pub fn create_playlist(c: &Config, name: &str) -> Result<()> {
 
 pub fn delete_playlist(c: &Config, name: &str) -> Result<()> {
     let path = playlist_path(c, name);
-    {
-        let _lock = lock(c, &playlist_lock_name(name), DEFAULT_LOCK_TIMEOUT)?;
-        if !path.exists() {
-            return Err(does_not_exist(name));
-        }
-        send2trash(&path)?;
+    let _lock = write_lock(c)?;
+    if !path.exists() {
+        return Err(does_not_exist(name));
     }
+    send2trash(&path)?;
     info!("Deleted playlist {name} from source directory");
     // Another file may have the same name in a different Unicode form. If so, it takes over the name.
     update_cache_for_playlists(c, Some(&names(&[name])), true)?;
@@ -113,20 +107,17 @@ pub fn delete_playlist(c: &Config, name: &str) -> Result<()> {
 pub fn rename_playlist(c: &Config, old_name: &str, new_name: &str) -> Result<()> {
     let old_path = playlist_path(c, old_name);
     let new_path = playlist_path(c, new_name);
-    {
-        let _old_lock = lock(c, &playlist_lock_name(old_name), DEFAULT_LOCK_TIMEOUT)?;
-        let _new_lock = lock(c, &playlist_lock_name(new_name), DEFAULT_LOCK_TIMEOUT)?;
-        if !old_path.exists() {
-            return Err(does_not_exist(old_name));
-        }
-        if new_path.exists() {
-            return Err(already_exists(new_name));
-        }
-        let adjacent_files = list_adjacent_files(&old_path)?;
-        fs::rename(&old_path, &new_path)?;
-        // And also rename all files with the same stem (e.g. cover arts).
-        rename_adjacent_files(&adjacent_files, &new_path, "playlist")?;
+    let _lock = write_lock(c)?;
+    if !old_path.exists() {
+        return Err(does_not_exist(old_name));
     }
+    if new_path.exists() {
+        return Err(already_exists(new_name));
+    }
+    let adjacent_files = list_adjacent_files(&old_path)?;
+    fs::rename(&old_path, &new_path)?;
+    // And also rename all files with the same stem (e.g. cover arts).
+    rename_adjacent_files(&adjacent_files, &new_path, "playlist")?;
     info!("Renamed playlist {old_name} to {new_name}");
     update_cache_for_playlists(c, Some(&names(&[old_name, new_name])), true)?;
     update_cache_evict_nonexistent_playlists(c)?;
@@ -138,23 +129,21 @@ pub fn remove_track_from_playlist(c: &Config, playlist_name: &str, track_id: &st
         .filter(|x| !x.is_empty())
         .ok_or_else(|| track_does_not_exist(track_id))?;
     let path = existing_playlist_path(c, playlist_name)?;
-    {
-        let _lock = lock(c, &playlist_lock_name(playlist_name), DEFAULT_LOCK_TIMEOUT)?;
-        let mut data = read_toml(&path)?;
-        let old_tracks = entries(&data, "tracks");
-        let new_tracks: Vec<Value> = old_tracks
-            .iter()
-            .filter(|r| entry_str(r, "uuid") != track_id)
-            .cloned()
-            .map(Value::Table)
-            .collect();
-        if old_tracks.len() == new_tracks.len() {
-            info!("No-Op: Track {track_logtext} not in playlist {playlist_name}");
-            return Ok(());
-        }
-        data.insert("tracks".to_string(), Value::Array(new_tracks));
-        fs::write(&path, toml_dumps(&data))?;
+    let _lock = write_lock(c)?;
+    let mut data = read_toml(&path)?;
+    let old_tracks = entries(&data, "tracks");
+    let new_tracks: Vec<Value> = old_tracks
+        .iter()
+        .filter(|r| entry_str(r, "uuid") != track_id)
+        .cloned()
+        .map(Value::Table)
+        .collect();
+    if old_tracks.len() == new_tracks.len() {
+        info!("No-Op: Track {track_logtext} not in playlist {playlist_name}");
+        return Ok(());
     }
+    data.insert("tracks".to_string(), Value::Array(new_tracks));
+    fs::write(&path, toml_dumps(&data))?;
     info!("Removed track {track_logtext} from playlist {playlist_name}");
     update_cache_for_playlists(c, Some(&names(&[playlist_name])), true)?;
     Ok(())
@@ -174,25 +163,23 @@ pub fn add_track_to_playlist(c: &Config, playlist_name: &str, track_id: &str) ->
         track.release.releasedate,
         &suffix,
     );
+    let _lock = write_lock(c)?;
+    let mut data = read_toml(&path)?;
+    let mut tracks: Vec<Value> = entries(&data, "tracks").into_iter().map(Value::Table).collect();
+    // Check to see if track is already in the playlist. If so, no op. We don't support
+    // duplicate playlist entries.
+    if tracks
+        .iter()
+        .any(|r| r.as_table().is_some_and(|r| entry_str(r, "uuid") == track_id))
     {
-        let _lock = lock(c, &playlist_lock_name(playlist_name), DEFAULT_LOCK_TIMEOUT)?;
-        let mut data = read_toml(&path)?;
-        let mut tracks: Vec<Value> = entries(&data, "tracks").into_iter().map(Value::Table).collect();
-        // Check to see if track is already in the playlist. If so, no op. We don't support
-        // duplicate playlist entries.
-        if tracks
-            .iter()
-            .any(|r| r.as_table().is_some_and(|r| entry_str(r, "uuid") == track_id))
-        {
-            info!("No-Op: Track {track_logtext} already in playlist {playlist_name}");
-            return Ok(());
-        }
-
-        let desc = format!("{} - {}", artistsfmt(&track.trackartists, &[]), track.tracktitle);
-        tracks.push(make_entry(track_id, &desc));
-        data.insert("tracks".to_string(), Value::Array(tracks));
-        fs::write(&path, toml_dumps(&data))?;
+        info!("No-Op: Track {track_logtext} already in playlist {playlist_name}");
+        return Ok(());
     }
+
+    let desc = format!("{} - {}", artistsfmt(&track.trackartists, &[]), track.tracktitle);
+    tracks.push(make_entry(track_id, &desc));
+    data.insert("tracks".to_string(), Value::Array(tracks));
+    fs::write(&path, toml_dumps(&data))?;
     info!("Added track {track_logtext} to playlist {playlist_name}");
     update_cache_for_playlists(c, Some(&names(&[playlist_name])), true)?;
     Ok(())
@@ -243,28 +230,26 @@ pub fn upsert_playlist(
     original_descriptions: Option<&str>,
 ) -> Result<()> {
     let path = existing_playlist_path(c, playlist_name)?;
-    {
-        let _lock = lock(c, &playlist_lock_name(playlist_name), EDIT_LOCK_TIMEOUT)?;
-        let mut data = read_toml(&path)?;
-        let (lines, uuid_mapping) = playlist_line_mapping(&entries(&data, "tracks"));
-        if original_descriptions.is_some_and(|original| original != lines.join("\n")) {
-            return Err(PlaylistsError::PlaylistModifiedDuringEdit(format!(
-                "Playlist {playlist_name} was modified while it was being edited. Please redo the edit."
-            )));
-        }
-
-        let mut edited_tracks = vec![];
-        for desc in strip(edited_descriptions).split('\n') {
-            let Some(uuid) = uuid_mapping.get(desc) else {
-                return Err(PlaylistsError::DescriptionMismatch(format!(
-                    "Track {desc} does not match a known track in the playlist. Was the line edited?"
-                )));
-            };
-            edited_tracks.push(make_entry(uuid, desc));
-        }
-        data.insert("tracks".to_string(), Value::Array(edited_tracks));
-        fs::write(&path, toml_dumps(&data))?;
+    let _lock = write_lock(c)?;
+    let mut data = read_toml(&path)?;
+    let (lines, uuid_mapping) = playlist_line_mapping(&entries(&data, "tracks"));
+    if original_descriptions.is_some_and(|original| original != lines.join("\n")) {
+        return Err(PlaylistsError::PlaylistModifiedDuringEdit(format!(
+            "Playlist {playlist_name} was modified while it was being edited. Please redo the edit."
+        )));
     }
+
+    let mut edited_tracks = vec![];
+    for desc in strip(edited_descriptions).split('\n') {
+        let Some(uuid) = uuid_mapping.get(desc) else {
+            return Err(PlaylistsError::DescriptionMismatch(format!(
+                "Track {desc} does not match a known track in the playlist. Was the line edited?"
+            )));
+        };
+        edited_tracks.push(make_entry(uuid, desc));
+    }
+    data.insert("tracks".to_string(), Value::Array(edited_tracks));
+    fs::write(&path, toml_dumps(&data))?;
     info!("Edited playlist {playlist_name} from EDITOR");
     update_cache_for_playlists(c, Some(&names(&[playlist_name])), true)?;
     Ok(())

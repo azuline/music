@@ -22,7 +22,7 @@ def test_public_functions_and_errors_are_served_by_the_rust_library() -> None:
     dataclass_names = {n for n in classes if dataclasses.is_dataclass(getattr(music, n))}
     # The errors, and the value classes that the Rust library defines.
     errors = classes - dataclass_names
-    assert len(functions) >= 80
+    assert len(functions) >= 75
     assert len(errors) > 20
 
     rust = {n for n in functions | errors if getattr(_rust, n, None) is getattr(music, n)}

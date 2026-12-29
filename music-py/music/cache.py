@@ -1,6 +1,7 @@
 """
 The cache module encapsulates the read cache and exposes handles for working with the read cache. It
-also exposes a locking mechanism that uses the read cache for synchronization.
+also exposes the write lock of the library, which the writes to the source files and to the read cache
+are made under.
 
 The SQLite database is considered part of the cache, and so this module encapsulates the SQLite
 database too. Though we cheap out a bit, so all the tests freely read from the SQLite database. No
@@ -33,7 +34,6 @@ from pathlib import Path
 
 from music._rust import (
     artist_exists as artist_exists,
-    collage_lock_name as collage_lock_name,
     descriptor_exists as descriptor_exists,
     filter_releases as filter_releases,
     filter_tracks as filter_tracks,
@@ -63,12 +63,9 @@ from music._rust import (
     list_releases_of_tracks as list_releases_of_tracks,
     list_track_ids_in_playlists as list_track_ids_in_playlists,
     list_tracks as list_tracks,
-    lock as lock,
     make_release_logtext as make_release_logtext,
     make_track_logtext as make_track_logtext,
     maybe_invalidate_cache_database as maybe_invalidate_cache_database,
-    playlist_lock_name as playlist_lock_name,
-    release_lock_name as release_lock_name,
     release_within_collage as release_within_collage,
     track_within_playlist as track_within_playlist,
     track_within_release as track_within_release,
@@ -79,6 +76,7 @@ from music._rust import (
     update_cache_for_collages as update_cache_for_collages,
     update_cache_for_playlists as update_cache_for_playlists,
     update_cache_for_releases as update_cache_for_releases,
+    write_lock as write_lock,
 )
 from music.audiotags import MusicDate, MusicDateRange
 from music.common import ArtistMapping
