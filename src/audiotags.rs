@@ -2546,4 +2546,292 @@ mod tests {
             Err(AudioTagsError::UnsupportedFiletype(_))
         ));
     }
+
+    /// The tags of a file as they are stored in it, which the tests read and write without going
+    /// through `AudioTags`. A key is the name of a Vorbis comment, the ID of an ID3 frame
+    /// (`TXXX:{description}` for a `TXXX` frame), or an MP4 atom (`----:{mean}:{name}` for a freeform
+    /// atom).
+    struct RawTags {
+        file: AudioFile,
+        path: PathBuf,
+    }
+
+    fn atom_ident(key: &str) -> AtomIdent<'static> {
+        match key.strip_prefix("----:") {
+            Some(freeform) => {
+                let (mean, name) = freeform.split_once(':').unwrap();
+                AtomIdent::Freeform {
+                    mean: Cow::Owned(mean.to_owned()),
+                    name: Cow::Owned(name.to_owned()),
+                }
+            }
+            None => {
+                let bytes: Vec<u8> = key.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+                AtomIdent::Fourcc(bytes.try_into().unwrap())
+            }
+        }
+    }
+
+    impl RawTags {
+        fn open(path: &Path) -> RawTags {
+            RawTags {
+                file: open_audio_file(path, true).unwrap(),
+                path: path.to_owned(),
+            }
+        }
+
+        /// The values of a tag, or None if the file does not have the tag.
+        fn read(path: &Path, key: &str) -> Option<Vec<String>> {
+            RawTags::open(path).get(key)
+        }
+
+        fn get(&self, key: &str) -> Option<Vec<String>> {
+            match &self.file {
+                AudioFile::Mp3(m) => id3_frame_values(m.id3v2().unwrap(), key),
+                AudioFile::Mp4(m) => m.ilst().unwrap().get(&atom_ident(key)).map(|atom| {
+                    atom.data()
+                        .map(|data| match data {
+                            AtomData::UTF8(x) | AtomData::UTF16(x) => x.clone(),
+                            AtomData::Unknown { data, .. } => String::from_utf8_lossy(data).into_owned(),
+                            other => panic!("unexpected data in {key}: {other:?}"),
+                        })
+                        .collect()
+                }),
+                AudioFile::Flac(_) | AudioFile::Vorbis(_) | AudioFile::Opus(_) => {
+                    let values: Vec<String> = self
+                        .file
+                        .vorbis_comments()
+                        .unwrap()
+                        .items()
+                        .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                        .map(|(_, v)| v.to_owned())
+                        .collect();
+                    (!values.is_empty()).then_some(values)
+                }
+            }
+        }
+
+        fn vorbis_comments_mut(&mut self) -> &mut VorbisComments {
+            match &mut self.file {
+                AudioFile::Flac(m) => m.vorbis_comments_mut().unwrap(),
+                AudioFile::Vorbis(m) => m.vorbis_comments_mut(),
+                AudioFile::Opus(m) => m.vorbis_comments_mut(),
+                AudioFile::Mp3(_) | AudioFile::Mp4(_) => panic!("not a file with Vorbis comments"),
+            }
+        }
+
+        /// Replace the values of a tag, or delete the tag if there are no values. Unlike the writers
+        /// of `AudioTags`, this stores empty values.
+        fn set(&mut self, key: &str, values: &[&str]) -> &mut RawTags {
+            match &mut self.file {
+                AudioFile::Mp3(m) => {
+                    let t = m.id3v2_mut().unwrap();
+                    let text = values.join("\0");
+                    if let Some(description) = key.strip_prefix("TXXX:") {
+                        while t.remove_user_text(description).is_some() {}
+                        if !values.is_empty() {
+                            t.insert(Frame::UserText(ExtendedTextFrame::new(
+                                TextEncoding::UTF16,
+                                description.to_owned(),
+                                text,
+                            )));
+                        }
+                    } else {
+                        t.remove(&frame_id(key)).for_each(drop);
+                        if !values.is_empty() {
+                            t.insert(Frame::Text(TextInformationFrame::new(
+                                frame_id(key),
+                                TextEncoding::UTF16,
+                                text,
+                            )));
+                        }
+                    }
+                }
+                AudioFile::Mp4(m) => {
+                    let t = m.ilst_mut().unwrap();
+                    let ident = atom_ident(key);
+                    t.remove(&ident).for_each(drop);
+                    let data: Vec<AtomData> = values.iter().map(|v| AtomData::UTF8((*v).to_owned())).collect();
+                    if let Some(atom) = Atom::from_collection(ident, data) {
+                        t.insert(atom);
+                    }
+                }
+                AudioFile::Flac(_) | AudioFile::Vorbis(_) | AudioFile::Opus(_) => {
+                    let t = self.vorbis_comments_mut();
+                    vorbis_write_tag(t, key, None);
+                    for value in values {
+                        t.push(key.to_owned(), (*value).to_owned());
+                    }
+                }
+            }
+            self
+        }
+
+        fn delete(&mut self, key: &str) -> &mut RawTags {
+            self.set(key, &[])
+        }
+
+        fn save(&mut self) {
+            self.file.save(&self.path).unwrap();
+        }
+    }
+
+    /// The content and the modification time of a file, which a flush that has nothing to write
+    /// leaves as they are.
+    fn file_state(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+        (
+            std::fs::read(path).unwrap(),
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+        )
+    }
+
+    fn needs_tag_flush(path: &Path) -> bool {
+        read_audio_file_state(false, path).unwrap().needs_tag_flush
+    }
+
+    #[test]
+    fn test_flush_empty_tags() {
+        for (filename, media_key, edition_key, catalognumber_key) in [
+            ("track1.flac", "media", "edition", "catalognumber"),
+            (
+                "track2.m4a",
+                "----:com.apple.iTunes:MEDIA",
+                "----:net.sunsetglow.rose:EDITION",
+                "----:com.apple.iTunes:CATALOGNUMBER",
+            ),
+            ("track3.mp3", "TMED", "TXXX:EDITION", "TXXX:CATALOGNUMBER"),
+            ("track4.vorbis.ogg", "media", "edition", "catalognumber"),
+            ("track5.opus.ogg", "media", "edition", "catalognumber"),
+        ] {
+            let path = test_file("flush_empty_tags", filename);
+            AudioTags::from_file(&path).unwrap().flush(false, true).unwrap();
+
+            // Make the file look like one that an older version flushed: no media tag, and an empty
+            // edition tag.
+            let mut raw = RawTags::open(&path);
+            raw.delete(media_key);
+            if filename.ends_with(".mp3") {
+                // ID3 cannot store an empty frame.
+                raw.delete(edition_key);
+            } else {
+                raw.set(edition_key, &[""]);
+            }
+            raw.save();
+            let before = file_state(&path);
+
+            // Neither the missing tag nor the empty tag make the file worth rewriting.
+            assert!(!needs_tag_flush(&path), "{filename}");
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.media, None, "{filename}");
+            assert_eq!(af.edition, None, "{filename}");
+            af.flush(false, true).unwrap();
+            assert!(file_state(&path) == before, "{filename}");
+
+            // Clearing a tag removes it from the file. The rewrite also strips the empty tag and
+            // does not add one for the missing tag.
+            assert_eq!(af.catalognumber.as_deref(), Some("DN-420"), "{filename}");
+            af.catalognumber = None;
+            af.flush(false, true).unwrap();
+            for key in [catalognumber_key, edition_key, media_key] {
+                assert_eq!(RawTags::read(&path, key), None, "{filename} {key}");
+            }
+            let af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(af.catalognumber, None, "{filename}");
+            assert_eq!(af.edition, None, "{filename}");
+            assert_eq!(af.media, None, "{filename}");
+            assert!(!needs_tag_flush(&path), "{filename}");
+        }
+    }
+
+    /// The keys of the release date, the original date, and the composition date in each file.
+    const DATE_TAG_KEYS: [(&str, &str, &str, &str); 5] = [
+        ("track1.flac", "date", "originaldate", "compositiondate"),
+        (
+            "track2.m4a",
+            "\u{a9}day",
+            "----:net.sunsetglow.rose:ORIGINALDATE",
+            "----:net.sunsetglow.rose:COMPOSITIONDATE",
+        ),
+        ("track3.mp3", "TDRC", "TDOR", "TXXX:COMPOSITIONDATE"),
+        ("track4.vorbis.ogg", "date", "originaldate", "compositiondate"),
+        ("track5.opus.ogg", "date", "originaldate", "compositiondate"),
+    ];
+
+    #[test]
+    fn test_flush_unset_dates() {
+        for (filename, releasedate_key, originaldate_key, compositiondate_key) in DATE_TAG_KEYS {
+            let path = test_file("flush_unset_dates", filename);
+            let keys = [releasedate_key, originaldate_key, compositiondate_key];
+
+            // A date that is not set is not written to the file.
+            let mut af = AudioTags::from_file(&path).unwrap();
+            af.releasedate = None;
+            af.originaldate = None;
+            af.compositiondate = None;
+            af.flush(false, true).unwrap();
+            for key in keys {
+                assert_eq!(RawTags::read(&path, key), None, "{filename} {key}");
+            }
+            let af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(
+                (af.releasedate, af.originaldate, af.compositiondate),
+                (None, None, None),
+                "{filename}"
+            );
+            assert!(!needs_tag_flush(&path), "{filename}");
+
+            // Make the file look like one that an older version flushed, which wrote the string
+            // `None` for the dates that were not set.
+            let mut raw = RawTags::open(&path);
+            for key in keys {
+                raw.set(key, &["None"]);
+            }
+            raw.save();
+            assert_eq!(
+                RawTags::read(&path, compositiondate_key),
+                Some(vec!["None".to_owned()]),
+                "{filename}"
+            );
+            let before = file_state(&path);
+
+            // Those tags do not make the file worth rewriting.
+            assert!(!needs_tag_flush(&path), "{filename}");
+            let mut af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(
+                (af.releasedate, af.originaldate, af.compositiondate),
+                (None, None, None),
+                "{filename}"
+            );
+            af.flush(false, true).unwrap();
+            assert!(file_state(&path) == before, "{filename}");
+
+            // They are stripped when the file is rewritten for another change.
+            af.tracktitle = Some("Changed".to_owned());
+            af.flush(false, true).unwrap();
+            for key in keys {
+                assert_eq!(RawTags::read(&path, key), None, "{filename} {key}");
+            }
+            assert_eq!(
+                AudioTags::from_file(&path).unwrap().tracktitle.as_deref(),
+                Some("Changed"),
+                "{filename}"
+            );
+            assert!(!needs_tag_flush(&path), "{filename}");
+
+            // A date other than the composition date cannot be a range.
+            let mut raw = RawTags::open(&path);
+            raw.set(compositiondate_key, &["1804-1808"])
+                .set(originaldate_key, &["1804-1808"]);
+            raw.save();
+            let af = AudioTags::from_file(&path).unwrap();
+            assert_eq!(
+                af.compositiondate,
+                Some(MusicDateOrRange::Range(MusicDateRange {
+                    start: MusicDate::from_year(1804),
+                    end: MusicDate::from_year(1808),
+                })),
+                "{filename}"
+            );
+        }
+    }
 }
