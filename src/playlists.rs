@@ -318,8 +318,6 @@ pub fn playlist_path(c: &Config, name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use unicode_normalization::UnicodeNormalization;
-
     use super::*;
     use crate::cache::{connect, get_playlist, get_playlist_tracks, list_playlists, update_cache};
     use crate::testing::{TestLibrary, copy_dir, testdata};
@@ -675,6 +673,8 @@ missing = true
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn test_playlists_with_names_differing_in_unicode_normalization() {
+        use unicode_normalization::UnicodeNormalization;
+
         let library = TestLibrary::new();
         let c = &library.config;
         let playlists = library.source_dir().join("!playlists");
