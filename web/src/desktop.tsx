@@ -71,8 +71,8 @@ import {
 
 /** The height of a row of a table and of a list, in pixels. */
 const ROW = 22;
-/** The room under a pane that scrolls, which the play bar floats over. */
-const UNDER_PLAY_BAR = "pb-21";
+/** The room under a pane that scrolls, which the play bar floats over, and which a row is not scrolled into. */
+const UNDER_PLAY_BAR = "pb-21 scroll-pb-21";
 
 // Tables.
 
@@ -177,6 +177,8 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
   const { columns: allColumns, defaults, auto } = props;
   const columns = useMemo(() => shownColumns(settings, { columns: allColumns, defaults, auto }), [settings, allColumns, defaults, auto]);
   const indexes = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
+  // A screen reader names a row by its title, or by its first column when the title is hidden.
+  const rowHeader = columns.find((column) => column.id === "title") ?? columns[0];
 
   // While a column is resized, the table says the width of every column, and the widths of the
   // settings wait for the resize to end.
@@ -248,7 +250,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
               return (
                 <Column
                   id={column.id}
-                  isRowHeader={column.id === "title"}
+                  isRowHeader={column === rowHeader}
                   allowsSorting={column.sortable && props.onSort !== undefined}
                   width={widthOf(column, index)}
                   minWidth={column.width === undefined ? 80 : Math.min(column.width, 30)}
@@ -408,7 +410,8 @@ function usePaneSize(ui: Ui | undefined, setting: PaneSetting) {
   return {
     value: dragged ?? ui?.[setting] ?? PANE_DEFAULTS[setting],
     onChange: setDragged,
-    onCommit: (value: number) => actions.setUi(setting, Math.round(value * 100) / 100),
+    // A width is a whole number of pixels, and a share is kept to a pixel of a tall window.
+    onCommit: (value: number) => actions.setUi(setting, Math.round(value * 1000) / 1000),
   };
 }
 
@@ -704,8 +707,10 @@ function useShortcuts(filter: React.RefObject<HTMLInputElement | null>) {
         player.toggle();
       }
     };
-    addEventListener("keydown", key);
-    return () => removeEventListener("keydown", key);
+    // The keys are taken on their way down to the control that has the focus: a row of a table
+    // keeps the Space key to itself otherwise.
+    addEventListener("keydown", key, true);
+    return () => removeEventListener("keydown", key, true);
   }, [filter]);
 }
 
