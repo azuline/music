@@ -521,8 +521,52 @@ pub struct WebTableConfig {
     pub sort: Option<Vec<String>>,
 }
 
+impl WebTableConfig {
+    /// Modifies `data` by deleting any keys read. The error is (key, reason).
+    fn parse(data: &mut Table) -> Result<WebTableConfig, (String, String)> {
+        let mut names = |key: &str| match data.remove(key) {
+            None => Ok(None),
+            Some(value) => string_list(value, "Each column must be of type str")
+                .map(Some)
+                .map_err(|e| (key.to_owned(), e)),
+        };
+        let columns = names("columns")?;
+        let auto_columns = names("auto_columns")?;
+        let sort = names("sort")?;
+
+        let invalid_widths = |reason: String| ("widths".to_owned(), reason);
+        let raw_widths = match data.remove("widths") {
+            None => Table::new(),
+            Some(Value::Table(widths)) => widths,
+            Some(value) => {
+                return Err(invalid_widths(format!(
+                    "Must be a table of widths: got {}",
+                    type_name(&value)
+                )));
+            }
+        };
+        let widths = raw_widths
+            .into_iter()
+            .map(|(column, width)| match width {
+                Value::Integer(n) if n > 0 => Ok((column, n)),
+                width => Err(invalid_widths(format!(
+                    "Each width must be a positive int: got {}",
+                    repr(&width)
+                ))),
+            })
+            .collect::<Result<_, _>>()?;
+
+        Ok(WebTableConfig {
+            columns,
+            auto_columns,
+            widths,
+            sort,
+        })
+    }
+}
+
 /// The kinds of table whose settings `[web.ui.tables]` holds.
-pub const WEB_TABLE_KINDS: [&str; 8] = [
+const WEB_TABLE_KINDS: [&str; 8] = [
     "releases",
     "tracks",
     "artists",
@@ -546,6 +590,16 @@ pub struct WebUiConfig {
 }
 
 impl WebUiConfig {
+    /// Whether the keys are the path of an option that `parse` reads.
+    #[cfg(feature = "web")]
+    pub(crate) fn is_option(path: &[&str]) -> bool {
+        match path {
+            ["sidebar_width" | "detail_width" | "detail_split"] => true,
+            ["tables", kind, "columns" | "auto_columns" | "widths" | "sort"] => WEB_TABLE_KINDS.contains(kind),
+            _ => false,
+        }
+    }
+
     /// Modifies `data` by deleting any keys read. The error is (key, reason).
     fn parse(data: &mut Table) -> Result<WebUiConfig, (String, String)> {
         let mut ui = WebUiConfig::default();
@@ -577,76 +631,36 @@ impl WebUiConfig {
                 })?,
             ),
         };
-        match data.get_mut("tables") {
-            None => {}
-            Some(Value::Table(tables)) => {
-                for kind in WEB_TABLE_KINDS {
-                    let key = |option: &str| format!("tables.{kind}.{option}");
-                    let table = match tables.get_mut(kind) {
-                        None => continue,
-                        Some(Value::Table(table)) => table,
-                        Some(value) => {
-                            return Err((
-                                format!("tables.{kind}"),
-                                format!("Must be a table: got {}", type_name(value)),
-                            ));
-                        }
-                    };
-                    let mut names = |option: &str| match table.remove(option) {
-                        None => Ok(None),
-                        Some(value) => string_list(value, "Each column must be of type str")
-                            .map(Some)
-                            .map_err(|e| (key(option), e)),
-                    };
-                    let columns = names("columns")?;
-                    let auto_columns = names("auto_columns")?;
-                    let sort = names("sort")?;
-                    let mut widths = IndexMap::new();
-                    match table.remove("widths") {
-                        None => {}
-                        Some(Value::Table(raw)) => {
-                            for (column, width) in raw {
-                                match width {
-                                    Value::Integer(n) if n > 0 => widths.insert(column, n),
-                                    width => {
-                                        return Err((
-                                            key("widths"),
-                                            format!("Each width must be a positive int: got {}", repr(&width)),
-                                        ));
-                                    }
-                                };
-                            }
-                        }
-                        Some(value) => {
-                            return Err((
-                                key("widths"),
-                                format!("Must be a table of widths: got {}", type_name(&value)),
-                            ));
-                        }
-                    }
-                    if table.is_empty() {
-                        tables.remove(kind);
-                    }
-                    ui.tables.insert(
-                        kind.to_owned(),
-                        WebTableConfig {
-                            columns,
-                            auto_columns,
-                            widths,
-                            sort,
-                        },
-                    );
-                }
-                if tables.is_empty() {
-                    data.remove("tables");
-                }
-            }
+        let tables = match data.get_mut("tables") {
+            None => return Ok(ui),
+            Some(Value::Table(tables)) => tables,
             Some(value) => {
                 return Err((
                     "tables".to_owned(),
                     format!("Must be a table: got {}", type_name(value)),
                 ));
             }
+        };
+        for kind in WEB_TABLE_KINDS {
+            let table = match tables.get_mut(kind) {
+                None => continue,
+                Some(Value::Table(table)) => table,
+                Some(value) => {
+                    return Err((
+                        format!("tables.{kind}"),
+                        format!("Must be a table: got {}", type_name(value)),
+                    ));
+                }
+            };
+            let parsed =
+                WebTableConfig::parse(table).map_err(|(key, reason)| (format!("tables.{kind}.{key}"), reason))?;
+            if table.is_empty() {
+                tables.remove(kind);
+            }
+            ui.tables.insert(kind.to_owned(), parsed);
+        }
+        if tables.is_empty() {
+            data.remove("tables");
         }
         Ok(ui)
     }
@@ -791,8 +805,6 @@ pub struct Config {
 impl Config {
     /// Read the configuration file at `config_path_override`, or at the default path if None.
     pub fn parse(config_path_override: Option<&Path>) -> Result<Config, ConfigError> {
-        // As we parse, delete consumed values from the data table. If any are left over at the end
-        // of the config, warn that unknown config keys were found.
         let cfgpath = config_path_override.map_or_else(config_path, Path::to_path_buf);
         let cfgbytes = std::fs::read(&cfgpath).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => {
@@ -802,11 +814,17 @@ impl Config {
         })?;
         let cfgtext = String::from_utf8(cfgbytes)
             .map_err(|e| ConfigError::Decode(format!("Failed to decode configuration file: invalid UTF-8: {e}")))?;
+        Self::parse_text(&cfgpath, &cfgtext)
+    }
+
+    /// Parse the text of the configuration file at `cfgpath`, which the errors name.
+    pub(crate) fn parse_text(cfgpath: &Path, cfgtext: &str) -> Result<Config, ConfigError> {
+        // As we parse, delete consumed values from the data table. If any are left over at the end
+        // of the config, warn that unknown config keys were found.
         let mut data: Table = cfgtext
             .parse()
             .map_err(|e| ConfigError::Decode(format!("Failed to decode configuration file: invalid TOML: {e}")))?;
 
-        let cfgpath = cfgpath.as_path();
         let cfgdisplay = cfgpath.display();
         let invalid = |key: &str, reason: &str| {
             ConfigError::InvalidValue(format!(

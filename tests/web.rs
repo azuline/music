@@ -11,7 +11,9 @@ use std::sync::mpsc;
 
 use common::{TIMEOUT, music};
 use music::audiotags::AudioTags;
-use music::cache::{get_collage_releases, get_playlist, get_playlist_tracks, get_release, list_collages, write_lock};
+use music::cache::{
+    get_collage_releases, get_playlist, get_playlist_tracks, get_release, list_collages, update_cache, write_lock,
+};
 use music::releases::set_release_favorite;
 use music::testing::{TestLibrary, retry_for, testdata};
 use serde_json::{Value, json};
@@ -94,8 +96,8 @@ impl WebApp<'_> {
         Self::reply(self.agent.get(self.url(path)).header("Range", range).call().unwrap())
     }
 
-    /// Send a request with a body from an origin, as a browser does: the app's own pages send the
-    /// origin that they were loaded from.
+    /// Send a request with a body from an origin. The app's own pages send the origin that they were
+    /// loaded from, which `origin` returns.
     fn send(&self, method: &str, path: &str, origin: Option<&str>, content_type: &str, body: &[u8]) -> Reply {
         let mut request = ureq::http::Request::builder()
             .method(method)
@@ -111,19 +113,44 @@ impl WebApp<'_> {
         format!("http://{}", self.host)
     }
 
-    /// Make a write from the app, and return the status and the JSON of the answer.
-    fn mutate(&self, mutation: Value) -> (u16, Value) {
-        let reply = self.send(
-            "POST",
-            "/api/mutations",
-            Some(&self.origin()),
-            "application/json",
-            mutation.to_string().as_bytes(),
-        );
-        (reply.status, reply.json())
+    fn post(&self, path: &str, body: &Value) -> Reply {
+        let body = body.to_string();
+        self.send("POST", path, Some(&self.origin()), "application/json", body.as_bytes())
     }
 
-    /// The data of each unit of a kind in the snapshot, by ID.
+    fn put(&self, path: &str, content_type: &str, body: &[u8]) -> Reply {
+        self.send("PUT", path, Some(&self.origin()), content_type, body)
+    }
+
+    fn delete(&self, path: &str) -> Reply {
+        self.send("DELETE", path, Some(&self.origin()), "", b"")
+    }
+
+    /// Make a write, and return the JSON of the answer.
+    fn mutate(&self, mutation: Value) -> Value {
+        let reply = self.post("/api/mutations", &mutation);
+        assert_eq!(
+            reply.status,
+            200,
+            "{mutation}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        reply.json()
+    }
+
+    /// Make a write that the server refuses, and return the reason.
+    fn mutate_refused(&self, mutation: Value) -> String {
+        let reply = self.post("/api/mutations", &mutation);
+        assert_eq!(
+            reply.status,
+            422,
+            "{mutation}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        reply.json()["error"].as_str().unwrap().to_owned()
+    }
+
+    /// The data of each unit of a kind in the snapshot, in the order of their IDs.
     fn units(&self, kind: &str) -> Vec<Value> {
         let snapshot = self.get("/api/snapshot").json();
         let units = snapshot["units"].as_array().unwrap();
@@ -135,14 +162,7 @@ impl WebApp<'_> {
     }
 
     fn unit(&self, kind: &str, id: &str) -> Value {
-        let request = json!({"units": [{"kind": kind, "id": id}]}).to_string();
-        let reply = self.send(
-            "POST",
-            "/api/units",
-            Some(&self.origin()),
-            "application/json",
-            request.as_bytes(),
-        );
+        let reply = self.post("/api/units", &json!({"units": [{"kind": kind, "id": id}]}));
         reply.json()["units"][0].clone()
     }
 }
@@ -189,6 +209,48 @@ fn test_web_sync() {
     assert_eq!(app.units("track").len(), 6);
     assert_eq!(names(&app.units("collage"), "name"), ["Rose Gold"]);
     assert_eq!(names(&app.units("playlist"), "name"), ["Lala Lisa"]);
+    // The browser application is written against these shapes (`web/src/types.ts`).
+    assert_eq!(
+        app.unit("release", "ilovecarly")["data"],
+        json!({
+            "id": "ilovecarly",
+            "title": "I Love Carly",
+            "type": "album",
+            "releasedate": "1990-02-05",
+            "originaldate": null,
+            "compositiondate": null,
+            "recordingdate": null,
+            "edition": null,
+            "catalognumber": null,
+            "media": null,
+            "new": false,
+            "favorite": false,
+            "rating": null,
+            "disctotal": 1,
+            "genres": ["Pop", "Dream Pop"],
+            "parent_genres": ["Alternative Rock", "Neo-Psychedelia", "Psychedelia", "Rock"],
+            "secondary_genres": [],
+            "parent_secondary_genres": [],
+            "descriptors": [],
+            "labels": ["A Cool Label"],
+            "artists": {"main": [{"name": "Carly Rae Jepsen", "alias": false}]},
+            "added_at": "2023-10-23 00:00:00-04:00",
+            "cover": null,
+        })
+    );
+    assert_eq!(
+        app.unit("track", "iloveloona")["data"],
+        json!({
+            "id": "iloveloona",
+            "release": "ilovecarly",
+            "title": "Track 1",
+            "tracknumber": "1",
+            "tracktotal": 2,
+            "discnumber": "1",
+            "duration": 2,
+            "artists": {"main": [{"name": "Carly Rae Jepsen", "alias": false}]},
+        })
+    );
     // A view with a matcher lists what it shows, and a view without one shows everything.
     let kpop: Vec<String> = releases
         .iter()
@@ -282,17 +344,12 @@ fn test_web_sync() {
     });
     assert!(hinted, "timed out waiting for the event of the change");
 
-    // A unit that does not exist is reported as deleted.
-    let request = json!({"units": [{"kind": "release", "id": "nope"}, {"kind": "collage", "id": "Rose Gold"}]});
-    let reply = app.send(
-        "POST",
-        "/api/units",
-        Some(&app.origin()),
-        "application/json",
-        request.to_string().as_bytes(),
-    );
-    let reply = reply.json();
-    assert_eq!(reply["deleted"], json!([{"kind": "release", "id": "nope"}]));
+    // A unit that does not exist is reported as deleted, and so is one of a kind that only another
+    // version of the app has.
+    let missing = json!([{"kind": "release", "id": "nope"}, {"kind": "nope", "id": "Rose Gold"}]);
+    let request = json!({"units": [missing[0], missing[1], {"kind": "collage", "id": "Rose Gold"}]});
+    let reply = app.post("/api/units", &request).json();
+    assert_eq!(reply["deleted"], missing);
     assert_eq!(reply["units"][0]["data"]["name"], "Rose Gold");
 
     // The audio of a track is streamed from its file, in the ranges that the player asks for.
@@ -336,6 +393,46 @@ fn test_web_sync() {
         assert_eq!(page.header("access-control-allow-origin"), "");
     }
     assert_eq!(app.get("/api/nope").status, 404);
+
+    // The read cache is disposable: the app follows the one that replaces it.
+    for file in common::entries_with(&c.cache_dir, "cache.sqlite3") {
+        fs::remove_file(file).unwrap();
+    }
+    music(app.library, &["cache", "update"]).run();
+    set_release_favorite(c, &release_1, false).unwrap();
+    let followed = retry_for(TIMEOUT, || {
+        app.unit("release", &release_1)["data"]["favorite"] == false && app.units("track").len() == 6
+    });
+    assert!(followed, "timed out waiting for the app to read the new cache");
+}
+
+#[test]
+fn test_web_views_loose_tracks() {
+    let mut library = TestLibrary::new();
+    for mut tags in library.tags("Test Release 2") {
+        tags.releasetype = "loosetrack".to_owned();
+        tags.flush(false, true).unwrap();
+    }
+    update_cache(&library.config, false, false).unwrap();
+    let app = serve(
+        &mut library,
+        "[[web.views]]\nname = \"Pop\"\nentity = \"release\"\nmatcher = \"genre:Pop\"\n\
+         [[web.views]]\nname = \"Loose\"\nentity = \"release\"\nmatcher = \"releasetype:^loosetrack$\"\n\
+         [[web.views]]\nname = \"Collage\"\nentity = \"release\"\nmatcher = \"'collage:^Rose Gold$'\"\n",
+    );
+    let loose = app.library.release_id("Test Release 2");
+    let shown = |view: &str| {
+        app.unit("view", view)["data"]["releases"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(loose))
+    };
+
+    // As in the virtual filesystem, a loose track is only shown by the views that select it: by its
+    // type, or by a collage that it is in.
+    assert!(!shown("Pop"));
+    assert!(shown("Loose"));
+    assert!(shown("Collage"));
 }
 
 #[test]
@@ -350,21 +447,15 @@ fn test_web_writes() {
 
     // A write must come from the app itself: another site's page sends its own origin, and a
     // browser always sends one.
+    let body = rating.to_string();
     for origin in [None, Some("http://evil.example"), Some("http://127.0.0.1:1")] {
-        let reply = app.send(
-            "POST",
-            "/api/mutations",
-            origin,
-            "application/json",
-            rating.to_string().as_bytes(),
-        );
+        let reply = app.send("POST", "/api/mutations", origin, "application/json", body.as_bytes());
         assert_eq!(reply.status, 403, "origin {origin:?}");
     }
     assert_eq!(get_release(c, &release_1).unwrap().unwrap().rating, None);
 
     // A write answers with the units that it changed. It is made to the source files.
-    let (status, answer) = app.mutate(rating.clone());
-    assert_eq!(status, 200, "{answer}");
+    let answer = app.mutate(rating.clone());
     assert_eq!(changed(&answer, "release", &release_1)["rating"], 4);
     assert_eq!(get_release(c, &release_1).unwrap().unwrap().rating, Some(4));
     let datafile = fs::read_to_string(
@@ -376,11 +467,8 @@ fn test_web_writes() {
     .unwrap();
     assert!(datafile.contains("rating = 4"), "{datafile}");
     // A write that is sent again changes nothing.
-    let (status, answer) = app.mutate(rating.clone());
-    assert_eq!(
-        (status, &answer["units"], &answer["deleted"]),
-        (200, &json!([]), &json!([]))
-    );
+    let answer = app.mutate(rating.clone());
+    assert_eq!((&answer["units"], &answer["deleted"]), (&json!([]), &json!([])));
     for (mutation, read) in [
         (
             json!({"op": "set_release_rating", "id": release_1, "value": null}),
@@ -392,8 +480,7 @@ fn test_web_writes() {
         ),
         (json!({"op": "set_release_new", "id": release_1, "value": false}), "new"),
     ] {
-        let (status, answer) = app.mutate(mutation.clone());
-        assert_eq!(status, 200, "{answer}");
+        let answer = app.mutate(mutation.clone());
         assert_eq!(changed(&answer, "release", &release_1)[read], mutation["value"]);
     }
     let release = get_release(c, &release_1).unwrap().unwrap();
@@ -401,28 +488,18 @@ fn test_web_writes() {
 
     // A write that the library refuses is answered with the reason, and one that is not a write of
     // the app is rejected.
-    let (status, answer) = app.mutate(json!({"op": "set_release_rating", "id": release_1, "value": 900}));
-    assert_eq!(status, 422);
-    assert!(answer["error"].as_str().unwrap().contains("Rating"), "{answer}");
-    let (status, _) = app.mutate(json!({"op": "set_release_rating", "id": "nope", "value": 1}));
-    assert_eq!(status, 422);
-    let reply = app.send(
-        "POST",
-        "/api/mutations",
-        Some(&app.origin()),
-        "application/json",
-        b"{\"op\": \"nope\"}",
-    );
-    assert_eq!(reply.status, 422);
+    let reason = app.mutate_refused(json!({"op": "set_release_rating", "id": release_1, "value": 900}));
+    assert!(reason.contains("Rating"), "{reason}");
+    app.mutate_refused(json!({"op": "set_release_rating", "id": "nope", "value": 1}));
+    assert_eq!(app.post("/api/mutations", &json!({"op": "nope"})).status, 422);
 
     // While another process writes to the library, a write is answered as busy, for the browser
     // to send again.
     let lock = write_lock(c).unwrap();
-    let (status, _) = app.mutate(rating.clone());
-    assert_eq!(status, 503);
+    assert_eq!(app.post("/api/mutations", &rating).status, 503);
     assert_eq!(get_release(c, &release_1).unwrap().unwrap().rating, None);
     drop(lock);
-    assert_eq!(app.mutate(rating).0, 200);
+    app.mutate(rating);
     assert_eq!(get_release(c, &release_1).unwrap().unwrap().rating, Some(4));
 
     // Collages: create, add to, remove from, rename, delete.
@@ -433,50 +510,39 @@ fn test_web_writes() {
             .map(|r| r.id)
             .collect()
     };
-    let (status, answer) = app.mutate(json!({"op": "create_collage", "name": "Web"}));
-    assert_eq!(status, 200, "{answer}");
+    let answer = app.mutate(json!({"op": "create_collage", "name": "Web"}));
     assert_eq!(
         changed(&answer, "collage", "Web"),
         &json!({"name": "Web", "releases": []})
     );
     // Creating it again is the same write sent twice.
-    assert_eq!(app.mutate(json!({"op": "create_collage", "name": "Web"})).0, 200);
+    app.mutate(json!({"op": "create_collage", "name": "Web"}));
     for release in [&release_1, &release_2] {
-        let (status, answer) = app.mutate(json!({"op": "add_release_to_collage", "name": "Web", "release": release}));
-        assert_eq!(status, 200, "{answer}");
+        app.mutate(json!({"op": "add_release_to_collage", "name": "Web", "release": release}));
     }
     assert_eq!(collage_releases("Web"), [release_1.clone(), release_2.clone()]);
-    let (status, answer) =
-        app.mutate(json!({"op": "remove_release_from_collage", "name": "Web", "release": release_1}));
-    assert_eq!(status, 200, "{answer}");
+    let answer = app.mutate(json!({"op": "remove_release_from_collage", "name": "Web", "release": release_1}));
     assert_eq!(changed(&answer, "collage", "Web")["releases"], json!([release_2]));
-    let (status, answer) = app.mutate(json!({"op": "rename_collage", "name": "Web", "new_name": "Web 2"}));
-    assert_eq!(status, 200, "{answer}");
+    let answer = app.mutate(json!({"op": "rename_collage", "name": "Web", "new_name": "Web 2"}));
     assert_eq!(answer["deleted"], json!([{"kind": "collage", "id": "Web"}]));
     assert_eq!(changed(&answer, "collage", "Web 2")["releases"], json!([release_2]));
     assert!(app.library.source_dir().join("!collages/Web 2.toml").exists());
-    assert_eq!(app.mutate(json!({"op": "create_collage", "name": "../escape"})).0, 422);
+    app.mutate_refused(json!({"op": "create_collage", "name": "../escape"}));
+    app.mutate_refused(json!({"op": "rename_collage", "name": "Web 2", "new_name": "../escape"}));
     for _ in 0..2 {
-        assert_eq!(app.mutate(json!({"op": "delete_collage", "name": "Web 2"})).0, 200);
+        app.mutate(json!({"op": "delete_collage", "name": "Web 2"}));
     }
     assert_eq!(list_collages(c).unwrap(), ["Rose Gold"]);
 
     // Playlists: the same, and a cover art.
-    assert_eq!(app.mutate(json!({"op": "create_playlist", "name": "Web"})).0, 200);
-    let (status, answer) = app.mutate(json!({"op": "add_track_to_playlist", "name": "Web", "track": track}));
-    assert_eq!(status, 200, "{answer}");
+    app.mutate(json!({"op": "create_playlist", "name": "Web"}));
+    let answer = app.mutate(json!({"op": "add_track_to_playlist", "name": "Web", "track": track}));
     assert_eq!(
         changed(&answer, "playlist", "Web"),
         &json!({"name": "Web", "tracks": [track], "cover": null})
     );
     let cover = fs::read(testdata().join("Playlist 1/Lala Lisa.jpg")).unwrap();
-    let reply = app.send(
-        "PUT",
-        "/api/playlists/Web/cover",
-        Some(&app.origin()),
-        "image/jpeg",
-        &cover,
-    );
+    let reply = app.put("/api/playlists/Web/cover", "image/jpeg", &cover);
     assert_eq!(reply.status, 200);
     let version = changed(&reply.json(), "playlist", "Web")["cover"]
         .as_str()
@@ -484,32 +550,24 @@ fn test_web_writes() {
         .to_owned();
     assert!(fs::read(get_playlist(c, "Web").unwrap().unwrap().cover_path.unwrap()).unwrap() == cover);
     assert!(app.get(&format!("/api/playlists/Web/cover?v={version}")).body == cover);
-    let reply = app.send("DELETE", "/api/playlists/Web/cover", Some(&app.origin()), "", b"");
+    let reply = app.delete("/api/playlists/Web/cover");
     assert_eq!(changed(&reply.json(), "playlist", "Web")["cover"], Value::Null);
     assert_eq!(app.get("/api/playlists/Web/cover").status, 404);
-    assert_eq!(
-        app.mutate(json!({"op": "remove_track_from_playlist", "name": "Web", "track": track}))
-            .0,
-        200
-    );
+    app.mutate(json!({"op": "remove_track_from_playlist", "name": "Web", "track": track}));
     assert_eq!(get_playlist_tracks(c, "Web").unwrap().len(), 0);
-    assert_eq!(
-        app.mutate(json!({"op": "rename_playlist", "name": "Web", "new_name": "Web 2"}))
-            .0,
-        200
-    );
-    assert_eq!(app.mutate(json!({"op": "delete_playlist", "name": "Web 2"})).0, 200);
+    app.mutate(json!({"op": "rename_playlist", "name": "Web", "new_name": "Web 2"}));
+    app.mutate(json!({"op": "delete_playlist", "name": "Web 2"}));
     assert!(get_playlist(c, "Web 2").unwrap().is_none());
 
     // The cover art of a release is served as it is, and as thumbnails that are made on request
     // and kept in the cache directory. Browsers keep them forever: a new cover art has a new URL.
     let url = format!("/api/releases/{release_1}/cover");
     assert_eq!(app.get(&url).status, 404);
-    let reply = app.send("PUT", &url, Some(&app.origin()), "text/plain", &cover);
+    let reply = app.put(&url, "text/plain", &cover);
     assert_eq!(reply.status, 422);
     let reply = app.send("PUT", &url, None, "image/jpeg", &cover);
     assert_eq!(reply.status, 403);
-    let reply = app.send("PUT", &url, Some(&app.origin()), "image/jpeg", &cover);
+    let reply = app.put(&url, "image/jpeg", &cover);
     assert_eq!(reply.status, 200);
     let version = changed(&reply.json(), "release", &release_1)["cover"]
         .as_str()
@@ -536,18 +594,17 @@ fn test_web_writes() {
     // The thumbnails are disposable.
     fs::remove_dir_all(&thumbnails).unwrap();
     assert!(app.get(&format!("{url}?v={version}&size=64")).body == small.body);
-    let reply = app.send("DELETE", &url, Some(&app.origin()), "", b"");
+    let reply = app.delete(&url);
     assert_eq!(changed(&reply.json(), "release", &release_1)["cover"], Value::Null);
     assert_eq!(app.get(&url).status, 404);
 
     // A deleted release is gone from the source directory, with its tracks.
-    let (status, answer) = app.mutate(json!({"op": "delete_release", "id": release_2}));
-    assert_eq!(status, 200, "{answer}");
+    let answer = app.mutate(json!({"op": "delete_release", "id": release_2}));
     let deleted = answer["deleted"].as_array().unwrap();
     assert!(deleted.contains(&json!({"kind": "release", "id": release_2})));
     assert_eq!(deleted.iter().filter(|unit| unit["kind"] == "track").count(), 2);
     assert!(!app.library.source_dir().join("Test Release 2").exists());
-    assert_eq!(app.mutate(json!({"op": "delete_release", "id": release_2})).0, 200);
+    app.mutate(json!({"op": "delete_release", "id": release_2}));
 }
 
 #[test]
@@ -565,20 +622,15 @@ fn test_web_configuration() {
 
     // The settings of the interface are written to the configuration file, which keeps the rest
     // of its text: the comments, the order, and the other options.
-    let (status, answer) = app.mutate(json!({"op": "set_ui", "key": "sidebar_width", "value": 240}));
-    assert_eq!(status, 200, "{answer}");
+    let answer = app.mutate(json!({"op": "set_ui", "key": "sidebar_width", "value": 240}));
     assert_eq!(changed(&answer, "ui", "ui")["sidebar_width"], 240);
     let sort = json!({"op": "set_ui", "key": "tables.releases.sort", "value": ["artists", "-year"]});
-    assert_eq!(app.mutate(sort).0, 200);
+    app.mutate(sort);
     let columns = json!({"op": "set_ui", "key": "tables.tracks.columns", "value": ["position", "title"]});
-    assert_eq!(app.mutate(columns).0, 200);
+    app.mutate(columns);
     let widths = json!({"op": "set_ui", "key": "tables.releases.widths", "value": {"title": 320}});
-    assert_eq!(app.mutate(widths).0, 200);
-    assert_eq!(
-        app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": 0.5}))
-            .0,
-        200
-    );
+    app.mutate(widths);
+    app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": 0.5}));
     let expected = text
         .replace(
             "sidebar_width = 200 # Narrow.\n",
@@ -603,11 +655,7 @@ fn test_web_configuration() {
         })
     );
     // Null unsets an option.
-    assert_eq!(
-        app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": null}))
-            .0,
-        200
-    );
+    app.mutate(json!({"op": "set_ui", "key": "detail_split", "value": null}));
     let expected = expected.replace("detail_split = 0.5\n", "");
     assert_eq!(fs::read_to_string(config_path).unwrap(), expected);
 
@@ -621,9 +669,8 @@ fn test_web_configuration() {
         ("nope", json!(1)),
         ("../port", json!(1)),
     ] {
-        let (status, answer) = app.mutate(json!({"op": "set_ui", "key": key, "value": value}));
-        assert_eq!(status, 422, "{key}: {answer}");
-        assert!(answer["error"].as_str().unwrap().contains("web.ui"), "{answer}");
+        let reason = app.mutate_refused(json!({"op": "set_ui", "key": key, "value": value}));
+        assert!(reason.contains("web.ui"), "{reason}");
     }
     assert_eq!(fs::read_to_string(config_path).unwrap(), expected);
     assert_eq!(common::entry_names(app.library.dir()).len(), 4);
@@ -632,21 +679,22 @@ fn test_web_configuration() {
     let mut permissions = fs::metadata(config_path).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(config_path, permissions.clone()).unwrap();
-    let (status, answer) = app.mutate(json!({"op": "set_ui", "key": "sidebar_width", "value": 300}));
-    assert_eq!(status, 422);
-    assert!(
-        answer["error"].as_str().unwrap().contains("The setting was not saved"),
-        "{answer}"
-    );
+    let reason = app.mutate_refused(json!({"op": "set_ui", "key": "sidebar_width", "value": 300}));
+    assert!(reason.contains("The setting was not saved"), "{reason}");
     assert_eq!(ui(&app)["sidebar_width"], 240);
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(config_path, permissions).unwrap();
 
-    // A configuration that was edited by hand is read on `web reload`. Here it restricts the hosts
-    // that the app answers to, which rejects a page that reaches the server by another name.
+    // A configuration that was edited by hand is read on `web reload`, and not when a setting of the
+    // interface is written. Here it restricts the hosts that the app answers to, which rejects a
+    // page that reaches the server by another name.
     let edited = expected.replace("[web]\n", "[web]\nallowed_hosts = [\"music.example\"]\n");
-    fs::write(config_path, edited).unwrap();
+    fs::write(config_path, &edited).unwrap();
+    app.mutate(json!({"op": "set_ui", "key": "sidebar_width", "value": 250}));
+    let edited = edited.replace("sidebar_width = 240", "sidebar_width = 250");
+    assert_eq!(fs::read_to_string(config_path).unwrap(), edited);
+    assert_eq!(ui(&app)["sidebar_width"], 250);
     music(app.library, &["web", "reload"]).run();
     assert!(retry_for(TIMEOUT, || app.get("/api/manifest").status == 403));
     let reply = app
