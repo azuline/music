@@ -177,8 +177,9 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
   const { columns: allColumns, defaults, auto } = props;
   const columns = useMemo(() => shownColumns(settings, { columns: allColumns, defaults, auto }), [settings, allColumns, defaults, auto]);
   const indexes = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
-  // A screen reader names a row by its title, or by its first column when the title is hidden.
-  const rowHeader = columns.find((column) => column.id === "title") ?? columns[0];
+  // A screen reader names a row by its title, or by its first column of text when the title is
+  // hidden: the cover says nothing.
+  const rowHeader = columns.find((column) => column.id === "title") ?? columns.find((column) => column.label) ?? columns[0];
 
   // While a column is resized, the table says the width of every column, and the widths of the
   // settings wait for the resize to end.

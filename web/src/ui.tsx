@@ -105,14 +105,14 @@ const PILL_ICONS: Record<Size, string> = { sm: "size-3", md: "size-3", lg: "size
 const TONES = {
   outline: "border-outline data-hovered:bg-selected data-pressed:bg-pressed",
   // What a dialog or a screen is for.
-  solid: "border-white bg-white text-black data-hovered:bg-neutral-300 data-pressed:bg-neutral-400",
+  solid: "border-white bg-white text-black outline-offset-2! data-hovered:bg-neutral-300 data-pressed:bg-neutral-400",
   // Among the controls of the player, which have no outlines.
   quiet: "border-transparent bg-white/7 text-faint data-pressed:bg-pressed",
   // Over a cover art.
   overlay: "border-transparent bg-black/70 text-soft data-pressed:bg-black",
 } as const;
 const SELECTED_TONES = {
-  outline: "text-dim data-selected:border-white data-selected:bg-white data-selected:text-black data-selected:data-hovered:bg-neutral-300",
+  outline: "text-dim data-selected:border-white data-selected:bg-white data-selected:text-black data-selected:outline-offset-2! data-selected:data-hovered:bg-neutral-300",
   quiet: "data-selected:text-white",
   overlay: "data-selected:text-white",
 } as const;
@@ -280,7 +280,7 @@ export function LevelSlider(props: {
               className={cx("absolute left-0 top-1/2 -translate-y-1/2 rounded-full", styles.rail, styles.fill)}
               style={{ width: `${state.getThumbPercent(0) * 100}%` }}
             />
-            <SliderThumb className={cx("top-1/2 rounded-full bg-white shadow-dock", styles.thumb)} />
+            <SliderThumb className={cx("top-1/2 rounded-full bg-white shadow-dock outline-0 outline-offset-2 outline-white data-focus-visible:outline-2", styles.thumb)} />
           </>
         )}
       </SliderTrack>
