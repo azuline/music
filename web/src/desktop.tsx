@@ -1,66 +1,118 @@
 // The desktop layout: the views, the table of the open view, and the selection, as three connected
 // panes. The play bar floats over them.
 
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Cell,
+  Column,
+  ColumnResizer,
+  type ColumnProps,
+  DialogTrigger,
+  Group,
+  Button as AriaButton,
+  type Key,
+  Link,
+  ListBox,
+  ListBoxItem,
+  ListLayout,
+  Popover,
+  ResizableTableContainer,
+  type ResizableTableContainerProps,
+  Row,
+  type SortDescriptor,
+  Table,
+  TableBody,
+  TableHeader,
+  TableLayout,
+  Toolbar,
+  Virtualizer,
+} from "react-aria-components";
 import {
   actions,
-  Cover,
+  Changes,
+  collageMenu,
   deleteRelease,
   foldQuery,
-  Icon,
-  listMenu,
   newCollage,
   newPlaylist,
-  openMenu,
-  openMenuAt,
+  playlistMenu,
   rate,
+  RefusedToast,
   releaseMenu,
   trackMenu,
   useUrl,
-  VirtualList,
-  writeStates,
+  useWriteStates,
+  viewPath,
+  WRITE_MARKS,
+  type WriteState,
 } from "./common";
-import { FACETED, filterReleases, filterTracks, sortValues, useSortedViews, useViewData } from "./library";
+import { FACETED, type FacetValue, filterReleases, filterTracks, sortValues, useSortedViews, useViewData } from "./library";
 import { artistLine, formatDuration, plural, releaseCover, tracksOf, yearOf } from "./model";
 import { player, useCurrentTrack, usePlayer } from "./player";
-import { Elapsed, NowPlaying, PlayButton, Remaining, SeekBar } from "./playerui";
+import { Elapsed, NowPlaying, Duration, SeekBar, Transport } from "./playerui";
 import { useOutbox, useStatus, useUnit, useUnits } from "./store";
-import { sync } from "./sync";
-import type { OutboxEntry, Release, TableSettings, Track } from "./types";
+import type { Release, TableSettings, Track, Ui } from "./types";
+import {
+  Button,
+  Cover,
+  cx,
+  focusRing,
+  Icon,
+  IconButton,
+  IconToggleButton,
+  LevelSlider,
+  type MenuEntry,
+  openMenu,
+  openMenuBelow,
+  PaneResizer,
+  SearchInput,
+  ToggleButton,
+} from "./ui";
 
+/** The height of a row of a table and of a list, in pixels. */
 const ROW = 22;
+/** The room under a pane that scrolls, which the play bar floats over. */
+const UNDER_PLAY_BAR = "pb-21";
 
 // Tables.
 
-interface Column<T> {
+type ColumnSize = NonNullable<ColumnProps["width"]>;
+type ColumnSizes = Parameters<NonNullable<ResizableTableContainerProps["onResize"]>>[0];
+
+interface TableColumn<T> {
   id: string;
   label: string;
   /** The width in pixels. The column without one takes the space that is left. */
   width?: number;
-  right?: boolean;
-  render: (row: T, index: number) => ReactNode;
+  align?: "end";
+  /** Whether the rows can be sorted by the column. */
+  sortable: boolean;
+  render: (row: T) => ReactNode;
 }
 
-interface TableProps<T> {
+interface DataTableProps<T> {
   /** The kind of table, which its settings in `[web.ui.tables]` are under. */
-  kind: string;
-  columns: Column<T>[];
+  kind: "releases" | "tracks";
+  label: string;
+  columns: TableColumn<T>[];
   /** The columns that are shown when none are configured. */
   defaults: string[];
   /** The columns that are shown on top of the configured ones. */
   auto?: string[];
   rows: T[];
-  rowId: (row: T) => string;
   selected: string | null;
   onSelect: (row: T) => void;
+  /** Called when a row is double-clicked, or when Enter is pressed on it. */
   onActivate: (row: T, index: number) => void;
-  onMenu?: (event: React.MouseEvent, row: T, index: number) => void;
-  rowClass?: (row: T) => string;
+  menu?: (row: T, index: number) => MenuEntry[];
+  writeState?: (row: T) => WriteState | undefined;
+  /** The sort, as in `[web.ui.tables]`: the IDs of columns, with a dash before one that descends. */
   sort: readonly string[];
   onSort?: (sort: string[]) => void;
-  id: string;
-  label: string;
-  empty?: ReactNode;
+  empty?: string;
+  /** Whether the table fills its pane, rather than being as tall as its rows. */
+  fill: boolean;
+  className?: string;
 }
 
 const NO_SETTINGS: TableSettings = { columns: null, auto_columns: null, widths: {}, sort: null };
@@ -69,221 +121,269 @@ function useTableSettings(kind: string): TableSettings {
   return useUnit("ui", "ui")?.tables[kind] ?? NO_SETTINGS;
 }
 
-function Table<T>(props: TableProps<T>) {
-  const { kind, rows, rowId, selected } = props;
-  const settings = useTableSettings(kind);
-  const [dragged, setDragged] = useState<Record<string, number> | null>(null);
-  const widths = dragged ?? settings.widths;
-  const columns = useMemo(() => {
-    const ids = [...(settings.columns ?? props.defaults)];
-    for (const id of settings.auto_columns ?? props.auto ?? []) {
-      // The columns that appear on their own go before the last column.
-      if (!ids.includes(id)) ids.splice(Math.max(ids.length - 1, 0), 0, id);
-    }
-    return ids.flatMap((id) => props.columns.filter((column) => column.id === id));
-  }, [settings.columns, settings.auto_columns, props.defaults, props.auto, props.columns]);
-  const flexible = columns.some((column) => column.width === undefined && widths[column.id] === undefined);
-  const template = columns
-    .map((column, i) => {
-      const width = widths[column.id] ?? column.width;
-      if (width !== undefined && (flexible || i < columns.length - 1)) return `${width}px`;
-      return "minmax(80px,1fr)";
-    })
-    .join(" ");
-  const style = { "--g": `3px ${template}`, "--mw": "0" } as React.CSSProperties;
-  const index = selected === null ? -1 : rows.findIndex((row) => rowId(row) === selected);
+/** The columns of a table that are shown, in order. */
+function shownColumns<T>(settings: TableSettings, props: Pick<DataTableProps<T>, "columns" | "defaults" | "auto">): TableColumn<T>[] {
+  const ids = [...(settings.columns ?? props.defaults)];
+  for (const id of settings.auto_columns ?? props.auto ?? []) {
+    // The columns that appear on their own go before the last column.
+    if (!ids.includes(id)) ids.splice(Math.max(ids.length - 1, 0), 0, id);
+  }
+  return ids.flatMap((id) => props.columns.filter((column) => column.id === id));
+}
 
-  const resize = (event: React.PointerEvent, column: Column<T>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const cell = event.currentTarget.parentElement;
-    if (!cell) return;
-    const start = event.clientX;
-    const from = cell.getBoundingClientRect().width;
-    let next = { ...settings.widths };
-    const move = (e: PointerEvent) => {
-      next = { ...settings.widths, [column.id]: Math.max(30, Math.round(from + e.clientX - start)) };
-      setDragged(next);
-    };
-    const up = () => {
-      removeEventListener("pointermove", move);
-      removeEventListener("pointerup", up);
-      actions.setUi(`tables.${kind}.widths`, next);
-      setDragged(null);
-    };
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
-  };
-
-  const columnMenu = (event: React.MouseEvent) =>
-    openMenu(event, [
-      { heading: "Columns" },
-      ...props.columns
+/** The menu that chooses the columns of a table. */
+function columnMenu<T>(kind: string, all: TableColumn<T>[], shown: TableColumn<T>[]): MenuEntry[] {
+  return [
+    {
+      section: "Columns",
+      actions: all
         .filter((column) => column.label)
-        .map((column) => {
-          const shown = columns.includes(column);
-          return {
-            label: column.label,
-            hint: shown ? "✓" : "",
-            action: () => {
-              const ids = columns.map((c) => c.id);
-              const next = shown ? ids.filter((id) => id !== column.id) : [...ids, column.id];
-              actions.setUi(`tables.${kind}.columns`, next);
-              // The column is now one that the user chose, so it no longer appears on its own.
-              actions.setUi(`tables.${kind}.auto_columns`, []);
-            },
-          };
-        }),
-      "separator",
-      { label: "Reset the columns", action: () => {
+        .map((column) => ({
+          label: column.label,
+          hint: shown.includes(column) ? "✓" : "",
+          action: () => {
+            const ids = shown.map((c) => c.id);
+            actions.setUi(`tables.${kind}.columns`, shown.includes(column) ? ids.filter((id) => id !== column.id) : [...ids, column.id]);
+            // The columns are now the ones that the user chose, so none appears on its own.
+            actions.setUi(`tables.${kind}.auto_columns`, []);
+          },
+        })),
+    },
+    "separator",
+    {
+      label: "Reset the columns",
+      action: () => {
         actions.setUi(`tables.${kind}.columns`, null);
         actions.setUi(`tables.${kind}.auto_columns`, null);
         actions.setUi(`tables.${kind}.widths`, null);
-      } },
-    ]);
+      },
+    },
+  ];
+}
 
-  const header = (
-    <div className="row head" onContextMenu={columnMenu}>
-      <span />
-      {columns.map((column) => {
-        const direction = props.sort[0] === column.id ? " ↑" : props.sort[0] === `-${column.id}` ? " ↓" : "";
-        return (
-          <div
-            key={column.id}
-            className={`hc${column.right ? " r" : ""}${direction ? " on" : ""}`}
-            onClick={() => props.onSort?.([props.sort[0] === column.id ? `-${column.id}` : column.id])}
-          >
-            <span>
-              {column.label}
-              {direction}
-            </span>
-            <i className="rz R" onPointerDown={(event) => resize(event, column)} onClick={(e) => e.stopPropagation()} />
-          </div>
-        );
-      })}
-    </div>
-  );
+function sortDescriptorOf(sort: readonly string[]): SortDescriptor | undefined {
+  const first = sort[0];
+  if (first === undefined) return undefined;
+  return first.startsWith("-") ? { column: first.slice(1), direction: "descending" } : { column: first, direction: "ascending" };
+}
 
-  const move = (event: React.KeyboardEvent) => {
-    const to =
-      event.key === "ArrowDown"
-        ? Math.min(index + 1, rows.length - 1)
-        : event.key === "ArrowUp"
-          ? Math.max(index - 1, 0)
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? rows.length - 1
-              : -1;
-    const row = rows[to];
-    if (row !== undefined) {
-      event.preventDefault();
-      props.onSelect(row);
-    } else if (event.key === "Enter" && rows[index] !== undefined) {
-      props.onActivate(rows[index], index);
+/**
+ * A table of releases or of tracks. Only the rows in view are rendered. Its columns, their widths,
+ * and its sort are the settings of `[web.ui.tables]`, which the table writes as they are changed.
+ */
+function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
+  const { kind, rows, selected } = props;
+  const settings = useTableSettings(kind);
+  const { columns: allColumns, defaults, auto } = props;
+  const columns = useMemo(() => shownColumns(settings, { columns: allColumns, defaults, auto }), [settings, allColumns, defaults, auto]);
+  const indexes = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
+
+  // While a column is resized, the table says the width of every column, and the widths of the
+  // settings wait for the resize to end.
+  const [resizing, setResizing] = useState<ColumnSizes | null>(null);
+  const resized = useRef<{ widths: ColumnSizes; column: Key | null }>({ widths: new Map(), column: null });
+  const track = (widths: ColumnSizes) => {
+    // The table fixes the widths of the columns before the one that is resized, so the resized
+    // column is the last one whose width changed.
+    for (const column of columns) {
+      if (widths.get(column.id) !== resized.current.widths.get(column.id)) resized.current.column = column.id;
     }
+    resized.current.widths = widths;
+  };
+  const flexible = columns.some((column) => column.width === undefined && settings.widths[column.id] === undefined);
+  const widthOf = (column: TableColumn<T>, index: number): ColumnSize => {
+    const dragged = resizing?.get(column.id);
+    if (dragged !== undefined) return dragged;
+    const width = settings.widths[column.id] ?? column.width;
+    // A column fills the space that is left: the one without a width, or else the last one.
+    return width !== undefined && (flexible || index < columns.length - 1) ? width : "1fr";
+  };
+
+  const activate = (key: Key) => {
+    const index = indexes.get(String(key));
+    const row = index === undefined ? undefined : rows[index];
+    if (row !== undefined && index !== undefined) props.onActivate(row, index);
   };
 
   return (
-    <div style={style} className="contents">
-      <VirtualList
-        id={props.id}
-        className="tb"
-        label={props.label}
-        rows={rows}
-        rowHeight={ROW}
-        header={header}
-        headerHeight={ROW}
-        footer={rows.length ? null : props.empty}
-        reveal={index}
-        onKeyDown={move}
-        render={(row, i, position) => {
-          const id = rowId(row);
-          return (
-            <div
-              key={id}
-              role="option"
-              tabIndex={-1}
-              aria-selected={id === selected}
-              className={`row ${id === selected ? "sel" : ""} ${props.rowClass?.(row) ?? ""}`}
-              style={position}
-              onClick={() => props.onSelect(row)}
-              onDoubleClick={() => props.onActivate(row, i)}
-              onContextMenu={(event) => {
-                props.onSelect(row);
-                props.onMenu?.(event, row, i);
-              }}
-            >
-              <span className="bar" />
-              {columns.map((column) => (
-                <span key={column.id} className={column.right ? "r" : ""}>
-                  {column.render(row, i)}
-                </span>
-              ))}
-            </div>
-          );
-        }}
-      />
-    </div>
+    <ResizableTableContainer
+      className={cx("scrollbar-thin relative overflow-auto", props.fill ? "min-h-0 flex-1" : "min-h-0 shrink", props.className)}
+      onResizeStart={(widths) => {
+        resized.current = { widths, column: null };
+      }}
+      onResize={(widths) => {
+        track(widths);
+        setResizing(widths);
+      }}
+      onResizeEnd={(widths) => {
+        track(widths);
+        const column = resized.current.column;
+        const width = column === null ? undefined : widths.get(column);
+        if (column !== null && typeof width === "number") {
+          actions.setUi(`tables.${kind}.widths`, { ...settings.widths, [column]: Math.round(width) });
+        }
+        setResizing(null);
+      }}
+    >
+      <Virtualizer layout={TableLayout} layoutOptions={{ rowHeight: ROW, headingHeight: ROW }}>
+        <Table
+          aria-label={props.label}
+          selectionMode="single"
+          selectionBehavior="replace"
+          selectedKeys={selected === null ? [] : [selected]}
+          onSelectionChange={(keys) => {
+            const [key] = keys === "all" ? [] : keys;
+            const index = key === undefined ? undefined : indexes.get(String(key));
+            const row = index === undefined ? undefined : rows[index];
+            if (row !== undefined) props.onSelect(row);
+          }}
+          onRowAction={activate}
+          sortDescriptor={sortDescriptorOf(props.sort)}
+          onSortChange={({ column, direction }) => props.onSort?.([direction === "descending" ? `-${column}` : String(column)])}
+          className="outline-0"
+        >
+          <TableHeader columns={columns} dependencies={[columns, resizing, settings.widths]} className="group/header text-xs font-medium text-dim">
+            {(column) => {
+              const index = columns.indexOf(column);
+              return (
+                <Column
+                  id={column.id}
+                  isRowHeader={column.id === "title"}
+                  allowsSorting={column.sortable && props.onSort !== undefined}
+                  width={widthOf(column, index)}
+                  minWidth={column.width === undefined ? 80 : Math.min(column.width, 30)}
+                  textValue={column.label || column.id}
+                  className={cx("h-full cursor-default bg-header shadow-[0_1px_var(--color-line)] data-hovered:text-white", focusRing)}
+                >
+                  {({ sortDirection }) => (
+                    <div
+                      className={cx("flex h-full items-center pl-2", sortDirection && "text-white")}
+                      onContextMenu={(event) => openMenu(event, columnMenu(kind, allColumns, columns))}
+                    >
+                      <span className={cx("min-w-0 flex-1 truncate", column.align === "end" && "text-right")}>
+                        {column.label}
+                        {sortDirection === "ascending" ? " ↑" : sortDirection === "descending" ? " ↓" : ""}
+                      </span>
+                      <ColumnResizer
+                        aria-label={`Width of ${column.label || column.id}`}
+                        className={cx(
+                          "h-full w-2 shrink-0 translate-x-1 cursor-col-resize touch-none bg-clip-content px-[3.5px] py-1.25",
+                          "group-hover/header:bg-white/25 data-hovered:bg-white data-resizing:bg-white data-focus-visible:bg-white",
+                          focusRing,
+                        )}
+                      />
+                    </div>
+                  )}
+                </Column>
+              );
+            }}
+          </TableHeader>
+          <TableBody
+            items={rows}
+            dependencies={[columns, props.writeState, props.menu]}
+            renderEmptyState={() => (props.empty ? <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">{props.empty}</p> : null)}
+          >
+            {(row) => {
+              const state = props.writeState?.(row);
+              return (
+                <Row
+                  id={row.id}
+                  columns={columns}
+                  dependencies={[columns, state]}
+                  className={cx(
+                    "h-full cursor-default whitespace-nowrap outline-0 select-none data-hovered:bg-hover data-selected:bg-selected",
+                    "data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
+                    state && WRITE_MARKS[state],
+                  )}
+                  onContextMenu={(event) => {
+                    const index = indexes.get(row.id);
+                    if (!props.menu || index === undefined) return;
+                    props.onSelect(row);
+                    openMenu(event, props.menu(row, index));
+                  }}
+                >
+                  {(column) => (
+                    <Cell
+                      className={cx(
+                        "flex h-full items-center truncate pl-2 outline-0",
+                        column.align === "end" && "justify-end",
+                        column === columns.at(-1) && "pr-2.5",
+                      )}
+                    >
+                      {column.render(row)}
+                    </Cell>
+                  )}
+                </Row>
+              );
+            }}
+          </TableBody>
+        </Table>
+      </Virtualizer>
+    </ResizableTableContainer>
   );
 }
 
-const Heart = memo(function Heart({ id, on }: { id: string; on: boolean }) {
-  return (
-    <button
-      className={`ht${on ? " on" : ""}`}
-      aria-label={on ? "Unfavorite" : "Favorite"}
-      aria-pressed={on}
-      onClick={(event) => {
-        event.stopPropagation();
-        actions.setFavorite(id, !on);
-      }}
-    >
-      <Icon name="heart" />
-    </button>
-  );
-});
+const dim = (text: ReactNode) => <span className="truncate text-dim">{text}</span>;
 
-const RELEASE_COLUMNS: Column<Release>[] = [
-  { id: "cover", label: "", width: 18, render: (r) => <Cover src={releaseCover(r, 64)} /> },
-  { id: "title", label: "Title", render: (r) => <span className={`ti${r.new ? " new" : ""}`}>{r.title}</span> },
-  { id: "artists", label: "Artist", width: 200, render: (r) => artistLine(r.artists) },
-  { id: "year", label: "Year", width: 44, right: true, render: (r) => <span className="d">{yearOf(r)}</span> },
-  { id: "type", label: "Type", width: 80, render: (r) => <span className="d">{r.type}</span> },
-  { id: "genres", label: "Genres", width: 180, render: (r) => <span className="d">{r.genres.join(", ")}</span> },
-  { id: "labels", label: "Labels", width: 140, render: (r) => <span className="d">{r.labels.join(", ")}</span> },
-  { id: "added_at", label: "Added", width: 86, render: (r) => <span className="d">{r.added_at.slice(0, 10)}</span> },
-  { id: "rating", label: "Rating", width: 48, right: true, render: (r) => r.rating ?? "" },
-  { id: "favorite", label: "Favorite", width: 22, render: (r) => <Heart id={r.id} on={r.favorite} /> },
+const RELEASE_COLUMNS: TableColumn<Release>[] = [
+  { id: "cover", label: "", width: 26, sortable: false, render: (r) => <Cover src={releaseCover(r, 64)} className="size-4.5 rounded-sm" /> },
+  {
+    id: "title",
+    label: "Title",
+    sortable: true,
+    render: (r) => (
+      <>
+        <span className="truncate font-semibold">{r.title}</span>
+        {r.new && <span role="img" aria-label="New" className="ml-1.5 size-1.25 shrink-0 rounded-full bg-white" />}
+      </>
+    ),
+  },
+  { id: "artists", label: "Artist", width: 200, sortable: true, render: (r) => <span className="truncate">{artistLine(r.artists)}</span> },
+  { id: "year", label: "Year", width: 52, align: "end", sortable: true, render: (r) => dim(yearOf(r)) },
+  { id: "type", label: "Type", width: 88, sortable: true, render: (r) => dim(r.type) },
+  { id: "genres", label: "Genres", width: 188, sortable: true, render: (r) => dim(r.genres.join(", ")) },
+  { id: "labels", label: "Labels", width: 148, sortable: true, render: (r) => dim(r.labels.join(", ")) },
+  { id: "added_at", label: "Added", width: 94, sortable: true, render: (r) => dim(r.added_at.slice(0, 10)) },
+  { id: "rating", label: "Rating", width: 56, align: "end", sortable: true, render: (r) => r.rating ?? "" },
+  {
+    id: "favorite",
+    label: "Favorite",
+    width: 40,
+    sortable: true,
+    render: (r) => (
+      <IconToggleButton
+        icon="heart"
+        size="sm"
+        label="Favorite"
+        isSelected={r.favorite}
+        onChange={(favorite) => actions.setFavorite(r.id, favorite)}
+      />
+    ),
+  },
 ];
 const RELEASE_DEFAULTS = ["cover", "title", "artists", "year", "genres", "rating", "favorite"];
 const TRACK_DEFAULTS = ["position", "title", "duration"];
 
-function useTrackColumns(tracks: Track[]): { columns: Column<Track>[]; auto: string[] } {
+function useTrackColumns(tracks: Track[]): { columns: TableColumn<Track>[]; auto: string[] } {
   const releases = useUnits("release");
   const current = useCurrentTrack();
   return useMemo(() => {
-    const columns: Column<Track>[] = [
-      {
-        id: "position",
-        label: "#",
-        width: 34,
-        right: true,
-        render: (t) => <span className="d">{t.tracknumber}</span>,
-      },
+    const columns: TableColumn<Track>[] = [
+      { id: "position", label: "#", width: 42, align: "end", sortable: true, render: (t) => dim(t.tracknumber) },
       {
         id: "title",
         label: "Title",
+        sortable: true,
         render: (t) => (
-          <span className="ti">
-            {t.id === current && <i className="now" />}
-            {t.title}
-          </span>
+          <>
+            {t.id === current && <Icon name="playing" className="mr-1.5 size-2.5" />}
+            <span className={cx("truncate", t.id === current ? "font-bold" : "font-semibold")}>{t.title}</span>
+          </>
         ),
       },
-      { id: "artists", label: "Artist", width: 150, render: (t) => artistLine(t.artists) },
-      { id: "album", label: "Album", width: 160, render: (t) => <span className="d">{releases.get(t.release)?.title}</span> },
-      { id: "duration", label: "Time", width: 44, right: true, render: (t) => <span className="d">{formatDuration(t.duration)}</span> },
+      { id: "artists", label: "Artist", width: 158, sortable: true, render: (t) => <span className="truncate">{artistLine(t.artists)}</span> },
+      { id: "album", label: "Album", width: 168, sortable: true, render: (t) => dim(releases.get(t.release)?.title) },
+      { id: "duration", label: "Time", width: 52, align: "end", sortable: true, render: (t) => dim(formatDuration(t.duration)) },
     ];
     // The artist is shown when a track is not by the artists of its release, and the album when
     // the tracks are of more than one release.
@@ -298,223 +398,147 @@ function useTrackColumns(tracks: Track[]): { columns: Column<Track>[]; auto: str
 
 // The panes.
 
-function useDrag(
-  key: "sidebar_width" | "detail_width" | "detail_split",
-  measure: (event: PointerEvent) => number,
-): [number | null, (event: React.PointerEvent) => void] {
+type PaneSetting = "sidebar_width" | "detail_width" | "detail_split";
+
+const PANE_DEFAULTS: Record<PaneSetting, number> = { sidebar_width: 180, detail_width: 420, detail_split: 0.6 };
+
+/** The size of a pane, from `[web.ui]`, and what its border needs to resize it. */
+function usePaneSize(ui: Ui | undefined, setting: PaneSetting) {
   const [dragged, setDragged] = useState<number | null>(null);
-  const start = (event: React.PointerEvent) => {
-    event.preventDefault();
-    let value: number | null = null;
-    const move = (e: PointerEvent) => setDragged((value = measure(e)));
-    const up = () => {
-      removeEventListener("pointermove", move);
-      removeEventListener("pointerup", up);
-      if (value !== null) actions.setUi(key, value);
-      setDragged(null);
-    };
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
+  return {
+    value: dragged ?? ui?.[setting] ?? PANE_DEFAULTS[setting],
+    onChange: setDragged,
+    onCommit: (value: number) => actions.setUi(setting, Math.round(value * 100) / 100),
   };
-  return [dragged, start];
 }
 
-function Nav() {
+function Nav({ width }: { width: number }) {
   const views = useSortedViews();
-  const [url, setUrl] = useUrl();
+  const [url] = useUrl();
   return (
-    <nav id="nav" aria-label="Library">
-      <h2>Library</h2>
+    <nav aria-label="Library" style={{ width }} className={cx("scrollbar-none shrink-0 overflow-auto pt-2.25", UNDER_PLAY_BAR)}>
+      <h2 className="pt-3.5 pr-3 pb-1 pl-3.5 text-xs font-semibold text-faint">Library</h2>
       {views.map((view) => (
-        <a
+        <Link
           key={view.name}
-          href={`/v/${encodeURIComponent(view.name)}`}
+          href={viewPath(view.name)}
           aria-current={view.name === url.view ? "page" : undefined}
-          onClick={(event) => {
-            event.preventDefault();
-            setUrl({ view: view.name });
-          }}
+          className={cx(
+            "flex h-5.5 cursor-default items-center pr-3 pl-3.5 text-soft data-hovered:bg-hover",
+            "data-current:bg-selected data-current:font-semibold data-current:text-white",
+            focusRing,
+          )}
         >
-          <span>{view.name}</span>
-        </a>
+          <span className="truncate">{view.name}</span>
+        </Link>
       ))}
     </nav>
   );
 }
 
-function Facet({ kind, values }: { kind: string; values: { value: string; count: number }[] }) {
+/** The values of a view of artists, genres, collages, and so on: the one that is selected is what the table shows. */
+function Facet({ kind, values }: { kind: string; values: FacetValue[] }) {
   const [url, setUrl] = useUrl();
   const [query, setQuery] = useState("");
-  const outbox = useOutbox();
-  const states = useMemo(() => writeStates(outbox), [outbox]);
-  const rows = useMemo(() => sortValues(values, foldQuery(query)), [values, query]);
-  const list = kind === "collage" || kind === "playlist" ? kind : null;
+  const states = useWriteStates();
+  const rows = useMemo(() => sortValues(values, foldQuery(query)).map((row) => ({ id: row.value, ...row })), [values, query]);
+  const create = kind === "collage" ? newCollage : kind === "playlist" ? newPlaylist : null;
+  const menuOf = kind === "collage" ? collageMenu : kind === "playlist" ? playlistMenu : null;
   return (
-    <section id="facet" aria-label="Browse values">
-      <div className="fh">
-        <input
-          className="t"
-          type="search"
-          placeholder={`Filter ${kind}s`}
-          aria-label={`Filter ${kind}s`}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {list && (
-          <button
-            className="ib"
-            aria-label={`New ${list}`}
-            onClick={() =>
-              void (list === "collage" ? newCollage() : newPlaylist()).then((name) => name && setUrl({ facet: name }))
-            }
-          >
-            <Icon name="plus" />
-          </button>
-        )}
+    <section aria-label={`The ${kind}s`} className="flex min-h-0 w-46 shrink-0 flex-col border-r border-line">
+      <div className="flex items-center gap-1.5 p-2 pb-1.75">
+        <SearchInput label={`Filter ${kind}s`} value={query} onChange={setQuery} className="flex-1" />
+        {create && <IconButton icon="plus" label={`New ${kind}`} onPress={() => void create().then((name) => name && setUrl({ facet: name }))} />}
       </div>
-      <VirtualList
-        className="fs"
-        rows={rows}
-        rowHeight={ROW}
-        render={({ value, count }, _, position) => (
-          <button
-            key={value}
-            style={{ position: "absolute", ...position }}
-            className={states.get(value) ?? ""}
-            aria-pressed={value === url.facet}
-            onClick={() => setUrl({ facet: value })}
-            onContextMenu={(event) => {
-              if (list) openMenu(event, listMenu(list, value, (name) => url.facet === value && setUrl({ facet: name })));
-            }}
-          >
-            <span className={states.get(value) === "s-f" ? "v-f" : states.get(value) === "s-p" ? "v-p" : ""}>{value}</span>
-            <i>{count}</i>
-          </button>
-        )}
-      />
+      <Virtualizer layout={ListLayout} layoutOptions={{ rowSize: ROW }}>
+        <ListBox
+          aria-label={`The ${kind}s`}
+          items={rows}
+          dependencies={[states]}
+          selectionMode="single"
+          disallowEmptySelection
+          selectedKeys={url.facet === null ? [] : [url.facet]}
+          onSelectionChange={(keys) => {
+            const [key] = keys === "all" ? [] : keys;
+            if (key !== undefined) setUrl({ facet: String(key) });
+          }}
+          className={cx("scrollbar-thin min-h-0 flex-1 overflow-auto outline-0", UNDER_PLAY_BAR)}
+        >
+          {({ value, count }) => {
+            const state = states.get(value);
+            return (
+              <ListBoxItem
+                id={value}
+                textValue={value}
+                className={cx(
+                  "flex h-full cursor-default items-center justify-between gap-2 px-3 outline-0 data-hovered:bg-hover",
+                  "data-selected:bg-selected data-selected:font-semibold data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
+                  state && WRITE_MARKS[state],
+                )}
+                onContextMenu={(event) => {
+                  if (menuOf) openMenu(event, menuOf(value, (name) => url.facet === value && setUrl({ facet: name })));
+                }}
+              >
+                <span className="truncate">{value}</span>
+                <span className="text-xs font-normal text-faint">{count}</span>
+              </ListBoxItem>
+            );
+          }}
+        </ListBox>
+      </Virtualizer>
     </section>
   );
 }
 
+/** How many writes are being saved, and how many were refused. It opens the list of them. */
 function SyncButton() {
   const outbox = useOutbox();
   const status = useStatus();
-  const [open, setOpen] = useState(false);
   const failed = outbox.filter((entry) => entry.error !== null).length;
-  const pending = outbox.length - failed;
+  const saving = outbox.length - failed;
+  const offline = status.connection === "offline";
   return (
-    <>
-      <button
-        id="sync"
-        className={outbox.length ? "has" : ""}
-        aria-expanded={open}
-        aria-controls="changes"
-        onClick={() => setOpen(!open)}
+    <DialogTrigger>
+      <AriaButton
+        className={cx(
+          "ml-auto flex h-6.5 shrink-0 cursor-default items-center gap-2.25 rounded-full border px-2.75 font-medium whitespace-nowrap text-dim",
+          "data-hovered:bg-selected data-pressed:bg-selected",
+          outbox.length ? "border-outline" : "border-transparent",
+          focusRing,
+        )}
       >
-        {failed > 0 && <span className="f">{failed} refused</span>}
-        {pending > 0 && <span className="p">{pending} saving</span>}
-        {!outbox.length && <span>{status.connection === "offline" ? "Offline" : "Saved"}</span>}
-        {outbox.length > 0 && status.connection === "offline" && <span>Offline</span>}
-      </button>
-      {open && <Changes className="pop" id="changes" style={{ top: 44 }} close={() => setOpen(false)} />}
-    </>
+        {failed > 0 && <span className="text-failed">{failed} refused</span>}
+        {saving > 0 && <span className="text-pending">{saving} saving</span>}
+        {outbox.length === 0 && <span>{offline ? "Offline" : "Saved"}</span>}
+        {outbox.length > 0 && offline && <span>Offline</span>}
+      </AriaButton>
+      <Popover placement="bottom end" offset={6} className="max-h-[70vh] w-90 overflow-hidden rounded-2xl bg-popover shadow-popover">
+        <Changes />
+      </Popover>
+    </DialogTrigger>
   );
 }
 
-/** The writes that the server has not confirmed, and the ones that it refused. */
-export function Changes(props: { className: string; id?: string; style?: React.CSSProperties; close: () => void }) {
-  const outbox = useOutbox();
-  const status = useStatus();
-  return (
-    <div id={props.id} className={props.className} style={props.style} role="dialog" aria-label="Changes">
-      <header>
-        <h2>Changes</h2>
-        <button className="ib" aria-label="Close" onClick={props.close}>
-          <Icon name="close" />
-        </button>
-      </header>
-      <p className="note">
-        {status.connection === "offline"
-          ? "The server cannot be reached. Changes are kept here and saved when it can."
-          : outbox.length
-            ? "Changes show at once, and are saved to the library in order."
-            : "Every change is saved to the library."}
-      </p>
-      {outbox.map((entry) => (
-        <ChangeRow key={entry.seq} entry={entry} />
-      ))}
-    </div>
-  );
-}
-
-function ChangeRow({ entry }: { entry: OutboxEntry }) {
-  const failed = entry.error !== null;
-  return (
-    <div className={`ch ${failed ? "s-f" : "s-p"}`}>
-      <span className="bar" />
-      <div>
-        <p className="w">{entry.label}</p>
-        {failed && <p className="df">{entry.error}</p>}
-        <p className="st">{failed ? "Refused. The change was reverted." : "Saving"}</p>
-      </div>
-      {failed && (
-        <div className="btns">
-          <button className="btn sm" onClick={() => sync.retry(entry.seq)}>
-            Apply again
-          </button>
-          <button className="btn sm" onClick={() => sync.dismiss(entry.seq)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Says that a write was refused, when it is. */
-export function RefusedToast({ id, className }: { id?: string; className?: string }) {
-  const outbox = useOutbox();
-  const [hidden, setHidden] = useState<number | null>(null);
-  const entry = outbox.findLast((entry) => entry.error !== null);
-  if (!entry || entry.seq === hidden) return null;
-  return (
-    <div id={id} className={className} role="status">
-      <span>
-        Not saved: {entry.label}. {entry.error}
-      </span>
-      <button className="btn sm" onClick={() => sync.retry(entry.seq)}>
-        Apply again
-      </button>
-      <button className="btn sm" onClick={() => setHidden(entry.seq)}>
-        Hide
-      </button>
-    </div>
-  );
-}
-
-function Inspector({ release: id, track, playlist, split }: { release: string | null; track: string | null; playlist: string | undefined; split: number }) {
-  const release = useUnit("release", id);
+/** The selected release: its tracks on top, and its metadata below, on two pages. */
+function Inspector(props: { release: string | null; track: string | null; playlist: string | undefined; width: number; split: ReturnType<typeof usePaneSize> }) {
+  const release = useUnit("release", props.release);
   const allTracks = useUnits("track");
-  const tracks = useMemo(() => (id ? tracksOf(allTracks, id) : []), [allTracks, id]);
+  const tracks = useMemo(() => (props.release ? tracksOf(allTracks, props.release) : []), [allTracks, props.release]);
   const [url, setUrl] = useUrl();
   const { columns, auto } = useTrackColumns(tracks);
   const [picked, setPicked] = useState<string | null>(null);
-  const body = useRef<HTMLElement>(null);
-  const [dragged, startDrag] = useDrag("detail_split", (event) => {
-    const box = body.current?.getBoundingClientRect();
-    if (!box) return split;
-    return Math.round(Math.min(0.9, Math.max(0.1, (event.clientY - box.top) / box.height)) * 100) / 100;
-  });
+  const pane = useRef<HTMLElement>(null);
   if (!release) {
     return (
-      <aside id="insp" aria-label="Selection">
-        <p className="empty">Select a release to see its tracks.</p>
+      <aside aria-label="Selection" style={{ width: props.width }} className="shrink-0">
+        <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">Select a release to see its tracks.</p>
       </aside>
     );
   }
   const play = (index: number) => player.play(tracks.map((t) => t.id), index, release.title);
   const duration = tracks.reduce((sum, t) => sum + t.duration, 0);
   const page = Math.min(url.page, 2);
+  const turn = () => setUrl({ page: page === 1 ? 2 : 1 }, { replace: true });
   const fields: [string, ReactNode][] =
     page === 1
       ? [
@@ -534,152 +558,155 @@ function Inspector({ release: id, track, playlist, split }: { release: string | 
           ["Catalog #", release.catalognumber],
           ["Media", release.media],
           ["Discs", release.disctotal],
-          ...Object.entries(release.artists).map(([role, artists]): [string, ReactNode] => [
-            role,
-            artists.map((a) => a.name).join(", "),
-          ]),
-          ["ID", <span key="id" className="path">{release.id}</span>],
+          ...Object.entries(release.artists).map(([role, artists]): [string, ReactNode] => [role, artists.map((a) => a.name).join(", ")]),
+          ["ID", <span key="id" className="text-dim">{release.id}</span>],
         ];
+  const cover = releaseCover(release);
   return (
-    <aside id="insp" aria-label="Selection" ref={body}>
-      <div id="tcard" style={{ "--split": `${(dragged ?? split) * 100}%` } as React.CSSProperties}>
-        <div id="dh">
-          <b>Tracks</b>
-          <span className="d">
+    <aside ref={pane} aria-label="Selection" style={{ width: props.width }} className="flex min-h-0 shrink-0 flex-col">
+      <div className="flex min-h-23 shrink flex-col" style={{ maxHeight: `${props.split.value * 100}%` }}>
+        <div className="flex min-h-10.25 shrink-0 items-center gap-2 py-1.75 pr-2.5 pl-3.5">
+          <h2 className="text-base font-bold">Tracks</h2>
+          <span className="mr-auto text-xs whitespace-nowrap text-dim">
             {plural(tracks.length, "track")} · {formatDuration(duration)}
           </span>
-          <button className="btn sm pri" onClick={() => play(0)}>
-            <Icon name="play" /> Play
-          </button>
+          <Button size="sm" tone="solid" icon="play" onPress={() => play(0)}>
+            Play
+          </Button>
         </div>
-        <Table
-          id="dt"
+        <DataTable
           label="Tracks of the selection"
           kind="tracks"
           columns={columns}
           defaults={TRACK_DEFAULTS}
           auto={auto}
           rows={tracks}
-          rowId={(t) => t.id}
-          selected={picked ?? track}
+          selected={picked ?? props.track}
           onSelect={(t) => setPicked(t.id)}
           onActivate={(_, index) => play(index)}
-          onMenu={(event, t, index) => openMenu(event, trackMenu(t.id, { playlist, play: () => play(index) }))}
+          menu={(t, index) => trackMenu(t.id, { playlist: props.playlist, play: () => play(index) })}
           sort={[]}
+          fill={false}
         />
       </div>
-      <i id="hs" role="separator" aria-orientation="horizontal" aria-label="Track table height" onPointerDown={startDrag} />
-      <div id="meta">
-        <div className="ih">
-          <a href={releaseCover(release) ?? undefined} target="_blank" rel="noreferrer" aria-label="Open the cover">
-            <Cover src={releaseCover(release, 512)} />
-          </a>
+      <PaneResizer
+        label="Height of the tracks"
+        orientation="horizontal"
+        min={0.1}
+        max={0.9}
+        perPixel={() => 1 / (pane.current?.clientHeight || 1)}
+        {...props.split}
+      />
+      <div className={cx("scrollbar-thin min-h-0 flex-1 overflow-auto", UNDER_PLAY_BAR)}>
+        <div className="grid grid-cols-[92px_minmax(0,1fr)] gap-3 pt-3 pr-3 pb-2 pl-3.5">
+          {cover ? (
+            <Link href={cover} target="_blank" rel="noreferrer" aria-label="Open the cover" className={cx("rounded-lg", focusRing)}>
+              <Cover src={releaseCover(release, 512)} className="size-23 rounded-lg" />
+            </Link>
+          ) : (
+            <Cover src={null} className="size-23 rounded-lg" />
+          )}
           <div>
-            <div className="pg">
-              <button aria-label="Previous page" onClick={() => setUrl({ page: page === 1 ? 2 : 1 }, { replace: true })}>
-                <Icon name="left" />
-              </button>
-              <span>{page} / 2</span>
-              <button aria-label="Next page" onClick={() => setUrl({ page: page === 1 ? 2 : 1 }, { replace: true })}>
-                <Icon name="right" />
-              </button>
-            </div>
-            <h2>{release.title}</h2>
-            <p className="a">{artistLine(release.artists)}</p>
-            <p className="d">
-              {[yearOf(release), release.type].filter(Boolean).join(" · ")}
-            </p>
+            <Group aria-label="Pages of metadata" className="float-right mb-1 ml-2 flex h-6.5 items-center gap-0.5 rounded-full border border-outline px-0.5 font-semibold">
+              <IconButton icon="left" size="sm" label="Previous page" onPress={turn} />
+              <span className="px-0.5">{page} / 2</span>
+              <IconButton icon="right" size="sm" label="Next page" onPress={turn} />
+            </Group>
+            <h2 className="text-lg/5 font-bold text-balance wrap-anywhere">{release.title}</h2>
+            <p className="mt-0.5 font-semibold">{artistLine(release.artists)}</p>
+            <p className="mt-0.5 text-dim">{[yearOf(release), release.type].filter(Boolean).join(" · ")}</p>
           </div>
         </div>
-        <div className="acts">
-          <button className="btn" aria-pressed={release.favorite} onClick={() => actions.setFavorite(release.id, !release.favorite)}>
-            <Icon name="heart" /> Favorite
-          </button>
-          <button className="btn" aria-pressed={release.new} onClick={() => actions.setNew(release.id, !release.new)}>
-            <span className="dot" /> New
-          </button>
-          <button className="btn" onClick={() => void rate(release.id)}>
-            Rating <span className="d">{release.rating ?? "–"}</span>
-          </button>
-          <button
-            className="ib"
-            aria-label="More actions"
-            onClick={(event) => openMenuAt(event.currentTarget, releaseMenu(release.id, {}))}
-          >
-            <Icon name="more" />
-          </button>
-        </div>
-        <div className="fl">
+        <Toolbar aria-label="Actions on the release" className="flex flex-wrap items-center gap-1.25 pr-3 pb-2 pl-3.5">
+          <ToggleButton icon="heart" isSelected={release.favorite} onChange={(favorite) => actions.setFavorite(release.id, favorite)}>
+            Favorite
+          </ToggleButton>
+          <ToggleButton isSelected={release.new} onChange={(isNew) => actions.setNew(release.id, isNew)}>
+            New
+          </ToggleButton>
+          <Button onPress={() => void rate(release.id)}>
+            Rating <span className="text-dim">{release.rating ?? "–"}</span>
+          </Button>
+          <IconButton icon="more" label="More actions" onPress={(event) => openMenuBelow(event.target, releaseMenu(release.id, {}))} />
+        </Toolbar>
+        <dl className="grid grid-cols-[86px_minmax(0,1fr)] gap-x-2 gap-y-1 px-3.5 pt-0.5 pb-3">
           {fields
             .filter(([, value]) => value !== null && value !== "")
             .map(([key, value]) => (
-              <div key={key}>
-                <span className="k">{key}</span>
-                <span>{value}</span>
+              <div key={key} className="contents">
+                <dt className="text-dim">{key}</dt>
+                <dd className="wrap-anywhere">{value}</dd>
               </div>
             ))}
-          {page === 2 && (
-            <div>
-              <span className="k" />
-              <button className="lk text-left" onClick={() => void deleteRelease(release.id)}>
-                Move to trash…
-              </button>
-            </div>
-          )}
-        </div>
+        </dl>
+        {page === 2 && (
+          <div className="px-3.5 pb-3">
+            <Button onPress={() => void deleteRelease(release.id)}>Move to trash…</Button>
+          </div>
+        )}
       </div>
     </aside>
   );
 }
 
-function PlayerBar() {
+/** What plays, and the controls of the player. It is the only part of the layout that floats. */
+function PlayBar() {
   const repeat = usePlayer((state) => state.repeat);
   const shuffle = usePlayer((state) => state.shuffle);
   const volume = usePlayer((state) => state.volume);
   const source = usePlayer((state) => state.source);
   return (
-    <div id="player">
-      <div className="np">
-        <NowPlaying size={64} />
-      </div>
-      <div className="tr">
-        <button aria-label="Previous" onClick={() => player.previous()}>
-          <Icon name="previous" />
-        </button>
-        <PlayButton className="pp" />
-        <button aria-label="Next" onClick={() => player.next()}>
-          <Icon name="next" />
-        </button>
-      </div>
-      <div className="sk">
-        <span className="tm">
+    <section
+      aria-label="Player"
+      className="fixed inset-x-3 bottom-3 z-10 grid h-14 grid-cols-[minmax(0,1fr)_auto_minmax(180px,1.5fr)_minmax(0,0.9fr)] items-center gap-4.5 rounded-[20px] bg-dock pr-3.5 pl-2 shadow-dock"
+    >
+      <NowPlaying />
+      <Transport size="bar" />
+      <div className="flex min-w-0 items-center gap-2.5 text-xs text-dim">
+        <span className="min-w-8 text-right">
           <Elapsed />
         </span>
-        <SeekBar />
-        <span className="tm" id="t1">
-          <Remaining />
+        <SeekBar variant="bar" className="flex-1" />
+        <span className="min-w-8">
+          <Duration />
         </span>
       </div>
-      <div className="pr">
-        <span className="from">{source}</span>
-        <button className="ib" aria-label="Repeat" aria-pressed={repeat} onClick={() => player.setRepeat(!repeat)}>
-          <Icon name="repeat" />
-        </button>
-        <button className="ib" aria-label="Shuffle" aria-pressed={shuffle} onClick={() => player.setShuffle(!shuffle)}>
-          <Icon name="shuffle" />
-        </button>
-        <input
-          type="range"
-          aria-label="Volume"
-          min={0}
+      <div className="flex min-w-0 items-center justify-end gap-1.5 text-xs whitespace-nowrap text-dim">
+        <span className="mr-1 truncate">{source}</span>
+        <IconToggleButton icon="repeat" label="Repeat" isSelected={repeat} onChange={player.setRepeat} />
+        <IconToggleButton icon="shuffle" label="Shuffle" isSelected={shuffle} onChange={player.setShuffle} />
+        <LevelSlider
+          label="Volume"
+          variant="volume"
+          value={volume}
           max={1}
           step={0.01}
-          value={volume}
-          onChange={(event) => player.setVolume(Number(event.target.value))}
+          onChange={(value) => player.setVolume(value)}
+          format={{ style: "percent" }}
+          className="ml-1 w-19"
         />
       </div>
-    </div>
+    </section>
   );
+}
+
+/** The keys that work anywhere in the layout, unless a control takes them. */
+function useShortcuts(filter: React.RefObject<HTMLInputElement | null>) {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (event.key === "/" && !target.closest("input, textarea")) {
+        // The slash key goes to the filter, as in the file managers of the virtual filesystem.
+        event.preventDefault();
+        filter.current?.focus();
+      } else if (event.key === " " && !target.closest("input, textarea, button, a, [role=menu], [role=dialog], [role=separator]")) {
+        event.preventDefault();
+        player.toggle();
+      }
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [filter]);
 }
 
 export function Desktop() {
@@ -688,46 +715,31 @@ export function Desktop() {
   const ui = useUnit("ui", "ui");
   const releases = useUnits("release");
   const tracks = useUnits("track");
-  const outbox = useOutbox();
+  const states = useWriteStates();
   const filter = useRef<HTMLInputElement>(null);
   const data = useViewData(url.view, url.facet);
   const entity = data.view?.entity;
+  useShortcuts(filter);
 
   // The first page is the first view.
   useEffect(() => {
     const first = views[0];
     if (url.view === null && first) setUrl({ view: first.name }, { replace: true });
   }, [url.view, views, setUrl]);
-  // The slash key goes to the filter, as in the virtual filesystem's file managers.
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(target.tagName)) {
-        event.preventDefault();
-        filter.current?.focus();
-      } else if (event.key === " " && !["INPUT", "TEXTAREA", "BUTTON"].includes(target.tagName)) {
-        event.preventDefault();
-        player.toggle();
-      }
-    };
-    addEventListener("keydown", key);
-    return () => removeEventListener("keydown", key);
-  }, []);
 
-  const [sidebar, dragSidebar] = useDrag("sidebar_width", (e) => Math.round(Math.min(400, Math.max(120, e.clientX))));
-  const [detail, dragDetail] = useDrag("detail_width", (e) =>
-    Math.round(Math.min(innerWidth - 400, Math.max(260, innerWidth - e.clientX))),
-  );
+  const sidebar = usePaneSize(ui, "sidebar_width");
+  const detail = usePaneSize(ui, "detail_width");
+  const split = usePaneSize(ui, "detail_split");
 
-  const table = data.tracks ? "tracks" : "releases";
-  const settings = useTableSettings(table);
+  const kind = data.tracks ? "tracks" : "releases";
+  const settings = useTableSettings(kind);
   const sort = useMemo(
     () => (url.sort ? url.sort.split(",") : (settings.sort ?? (data.ordered ? [] : data.tracks ? ["title"] : ["-added_at"]))),
     [url.sort, settings.sort, data.ordered, data.tracks],
   );
   const setSort = (sort: string[]) => {
     setUrl({ sort: sort.join(",") }, { replace: true });
-    actions.setUi(`tables.${table}.sort`, sort);
+    actions.setUi(`tables.${kind}.sort`, sort);
   };
   const query = foldQuery(url.query);
   const releaseRows = useMemo(() => (data.releases ? filterReleases(data.releases, query, sort) : null), [data.releases, query, sort]);
@@ -736,7 +748,6 @@ export function Desktop() {
     [data.tracks, query, sort, releases],
   );
   const trackColumns = useTrackColumns(trackRows ?? []);
-  const states = useMemo(() => writeStates(outbox), [outbox]);
 
   const selectedTrack = trackRows && url.selected ? tracks.get(url.selected) : undefined;
   const selectedRelease = trackRows ? (selectedTrack?.release ?? null) : url.selected;
@@ -748,103 +759,98 @@ export function Desktop() {
     player.play(tracksOf(tracks, id).map((t) => t.id), 0, releases.get(id)?.title ?? "");
   const playTracks = (index: number) => player.play((trackRows ?? []).map((t) => t.id), index, title);
   const faceted = entity !== undefined && FACETED.includes(entity);
+  const renamed = (name: string | null) => setUrl({ facet: name });
+  const listMenu = collage !== undefined ? collageMenu(collage, renamed) : playlist !== undefined ? playlistMenu(playlist, renamed) : null;
+  const columnsMenu = trackRows
+    ? columnMenu("tracks", trackColumns.columns, shownColumns(settings, { ...trackColumns, defaults: TRACK_DEFAULTS }))
+    : releaseRows
+      ? columnMenu("releases", RELEASE_COLUMNS, shownColumns(settings, { columns: RELEASE_COLUMNS, defaults: RELEASE_DEFAULTS }))
+      : null;
 
   return (
     <>
-      <div
-        id="app"
-        style={
-          {
-            "--sw": `${sidebar ?? ui?.sidebar_width ?? 180}px`,
-            "--dw": `${detail ?? ui?.detail_width ?? 420}px`,
-          } as React.CSSProperties
-        }
-      >
-        <Nav />
-        <i className="vs" style={{ gridColumn: 2 }} role="separator" aria-orientation="vertical" aria-label="Sidebar width" onPointerDown={dragSidebar} />
+      <div className="relative flex h-full min-h-0 bg-page">
+        <Nav width={sidebar.value} />
+        <PaneResizer
+          label="Width of the sidebar"
+          orientation="vertical"
+          min={120}
+          max={400}
+          perPixel={() => 1}
+          {...sidebar}
+        />
         {faceted && data.values ? <Facet kind={entity} values={data.values} /> : null}
-        <main>
-          <div id="bar">
-            <h1 id="h">{title}</h1>
-            <span className="n">{count}</span>
-            <input
-              ref={filter}
-              className="t"
-              type="search"
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="flex min-h-10.25 flex-wrap items-center gap-x-2.5 gap-y-1.5 py-1.75 pr-2.5 pl-3.5">
+            <h1 className="max-w-75 truncate text-lg/6.5 font-bold">{title}</h1>
+            <span className="text-xs whitespace-nowrap text-dim">{count}</span>
+            <SearchInput
+              inputRef={filter}
+              label="Filter this list"
               placeholder="Filter ( / )"
-              aria-label="Filter this list"
               value={url.query}
-              onChange={(event) => setUrl({ query: event.target.value }, { replace: true })}
-              onKeyDown={(event) => event.key === "Escape" && event.currentTarget.blur()}
+              onChange={(query) => setUrl({ query }, { replace: true })}
+              className="max-w-70 flex-[1_1_130px]"
             />
-            {faceted && url.facet !== null && (collage ?? playlist) !== undefined && (
-              <button
-                className="ib"
-                aria-label="Actions"
-                onClick={(event) =>
-                  openMenuAt(
-                    event.currentTarget,
-                    listMenu(collage !== undefined ? "collage" : "playlist", url.facet ?? "", (name) => setUrl({ facet: name })),
-                  )
-                }
-              >
-                <Icon name="more" />
-              </button>
-            )}
+            {listMenu && <IconButton icon="more" label={`Actions on ${title}`} onPress={(event) => openMenuBelow(event.target, listMenu)} />}
             <SyncButton />
-          </div>
+            {columnsMenu && <IconButton icon="columns" label="Columns" onPress={(event) => openMenuBelow(event.target, columnsMenu)} />}
+          </header>
           {releaseRows ? (
-            <Table
-              id="list"
+            <DataTable
               label="Releases"
               kind="releases"
               columns={RELEASE_COLUMNS}
               defaults={RELEASE_DEFAULTS}
               rows={releaseRows}
-              rowId={(r) => r.id}
               selected={url.selected}
               onSelect={(r) => setUrl({ selected: r.id }, { replace: true })}
               onActivate={(r) => playRelease(r.id)}
-              onMenu={(event, r) => openMenu(event, releaseMenu(r.id, { collage, play: () => playRelease(r.id) }))}
-              rowClass={(r) => states.get(r.id) ?? ""}
+              menu={(r) => releaseMenu(r.id, { collage, play: () => playRelease(r.id) })}
+              writeState={(r) => states.get(r.id)}
               sort={sort}
               onSort={setSort}
-              empty={<p className="empty">{query ? "Nothing matches the filter." : "There are no releases here."}</p>}
+              empty={query ? "Nothing matches the filter." : "There are no releases here."}
+              fill
+              className={UNDER_PLAY_BAR}
             />
           ) : trackRows ? (
-            <Table
-              id="list"
+            <DataTable
               label="Tracks"
               kind="tracks"
               columns={trackColumns.columns}
               defaults={TRACK_DEFAULTS}
               auto={trackColumns.auto}
               rows={trackRows}
-              rowId={(t) => t.id}
               selected={url.selected}
               onSelect={(t) => setUrl({ selected: t.id }, { replace: true })}
               onActivate={(_, index) => playTracks(index)}
-              onMenu={(event, t, index) => openMenu(event, trackMenu(t.id, { playlist, play: () => playTracks(index) }))}
+              menu={(t, index) => trackMenu(t.id, { playlist, play: () => playTracks(index) })}
               sort={sort}
               onSort={setSort}
-              empty={<p className="empty">{query ? "Nothing matches the filter." : "There are no tracks here."}</p>}
+              empty={query ? "Nothing matches the filter." : "There are no tracks here."}
+              fill
+              className={UNDER_PLAY_BAR}
             />
           ) : (
-            <p className="empty">
+            <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">
               {data.view ? `Select one of the ${entity}s to see what is in it.` : "This view is not in the configuration."}
             </p>
           )}
         </main>
-        <i className="vs" style={{ gridColumn: 5 }} role="separator" aria-orientation="vertical" aria-label="Final column width" onPointerDown={dragDetail} />
-        <Inspector
-          release={selectedRelease}
-          track={selectedTrack?.id ?? null}
-          playlist={playlist}
-          split={ui?.detail_split ?? 0.6}
+        <PaneResizer
+          label="Width of the selection"
+          orientation="vertical"
+          min={260}
+          max={Math.max(260, innerWidth - 400)}
+          perPixel={() => -1}
+          {...detail}
         />
+        <Inspector release={selectedRelease} track={selectedTrack?.id ?? null} playlist={playlist} width={detail.value} split={split} />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-3 h-26 bg-fade" />
       </div>
-      <PlayerBar />
-      <RefusedToast id="toast" />
+      <PlayBar />
+      <RefusedToast />
     </>
   );
 }

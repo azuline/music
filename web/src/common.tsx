@@ -1,57 +1,14 @@
-// The pieces that the desktop and the phone layouts share.
+// What the desktop and the phone layouts share: the state in the URL, the writes, and the menus and
+// the dialogs that make them.
 
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Dialog, Menu, MenuItem, Modal, ModalOverlay, Popover, Separator } from "react-aria-components";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Dialog, Heading } from "react-aria-components";
 import { useLocation, useSearch } from "wouter";
 import { fold } from "./model";
-import { store } from "./store";
+import { store, useOutbox, useStatus } from "./store";
 import { sync } from "./sync";
 import type { Mutation, OutboxEntry } from "./types";
-
-// Icons.
-
-const PATHS = {
-  play: "M5 2.5v11l9-5.5z",
-  pause: "M4 2.5h3v11H4zM9 2.5h3v11H9z",
-  next: "M3 2.5v11l7-5.5zM11 2.5h2v11h-2z",
-  previous: "M13 2.5v11L6 8zM3 2.5h2v11H3z",
-  heart: "M8 14S1.5 10 1.5 5.6A3.4 3.4 0 0 1 8 4.2a3.4 3.4 0 0 1 6.5 1.4C14.500 10 8 14 8 14z",
-  more: "M3 6.5a1.500 1.500 0 1 1 0 3 1.500 1.500 0 0 1 0-3zm5 0a1.500 1.500 0 1 1 0 3 1.500 1.500 0 0 1 0-3zm5 0a1.500 1.500 0 1 1 0 3 1.500 1.500 0 0 1 0-3z",
-  search: "M7 1.500a5.500 5.500 0 0 1 4.400 8.800l3.100 3.100-1.100 1.100-3.100-3.100A5.500 5.500 0 1 1 7 1.500zm0 1.600a3.900 3.900 0 1 0 0 7.800 3.900 3.900 0 0 0 0-7.800z",
-  left: "M10.500 2 4.500 8l6 6 1.100-1.100L6.700 8l4.900-4.900z",
-  right: "M5.500 2l6 6-6 6-1.100-1.100L9.300 8 4.400 3.100z",
-  shuffle: "M11 2l3 2.500L11 7V5.300H9.600L4.800 12H2v-1.600h2L8.800 3.700H11zM2 3.700h2.800l1.500 2.100-1 1.400-1.300-1.900H2zm9 5.300l3 2.500-3 2.500v-1.700H8.800L7.600 10.600l1-1.400 1 1.500H11z",
-  repeat: "M11 1.500l3 2.500-3 2.500V4.800H4.600v3H3V3.200h8zM5 14.500 2 12l3-2.500v1.700h6.400v-3H13v4.600H5z",
-  plus: "M7.200 2h1.600v5.200H14v1.600H8.800V14H7.200V8.800H2V7.200h5.200z",
-  sync: "M8 2a6 6 0 0 1 5.700 4.200l-1.500.5A4.400 4.400 0 0 0 4.600 5.200L6.400 7H2V2.600l1.500 1.500A6 6 0 0 1 8 2zm6 7v4.400l-1.500-1.500A6 6 0 0 1 2.300 9.800l1.500-.5a4.400 4.400 0 0 0 7.600 1.500L9.600 9z",
-  library: "M2 2h2v12H2zm3.500 0h2v12h-2zm4 .6 1.900-.5 3 11.300-1.900.5z",
-  menu: "M2 3.500h12v1.600H2zm0 3.700h12v1.600H2zm0 3.700h12v1.600H2z",
-  disc: "M8 1.500a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13zm0 4.700a1.800 1.800 0 1 0 0 3.600 1.800 1.800 0 0 0 0-3.600z",
-  note: "M6 2.500 13 1v9.500a2.300 2.300 0 1 1-1.500-2.200V4.300L7.500 5.200v6.600A2.300 2.300 0 1 1 6 9.600z",
-  person: "M8 1.800a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM2.500 14c0-3 2.400-4.800 5.500-4.800s5.500 1.800 5.500 4.800z",
-  tag: "M2 2h5.600l6.600 6.600-5.600 5.600L2 7.600zm3 1.900a1.100 1.100 0 1 0 0 2.200 1.100 1.100 0 0 0 0-2.200z",
-  list: "M2 3h1.800v1.800H2zm3.400.1H14v1.600H5.400zM2 7.100h1.800v1.800H2zm3.400.1H14v1.600H5.400zM2 11.200h1.800V13H2zm3.400.1H14v1.600H5.400z",
-  close: "M3.600 2.500 8 6.900l4.400-4.400 1.100 1.100L9.100 8l4.400 4.400-1.100 1.100L8 9.100l-4.400 4.400-1.100-1.100L6.900 8 2.500 3.600z",
-} as const;
-
-export function Icon({ name }: { name: keyof typeof PATHS }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d={PATHS[name]} />
-    </svg>
-  );
-}
-
-export function Cover({ src, alt = "" }: { src: string | null; alt?: string }) {
-  if (!src) {
-    return (
-      <span className="nocover">
-        <Icon name="disc" />
-      </span>
-    );
-  }
-  return <img src={src} alt={alt} loading="lazy" decoding="async" />;
-}
+import { askNumber, askText, Button, confirm, cx, IconButton, type MenuAction, type MenuEntry } from "./ui";
 
 // The state that is in the URL: the view, what is selected in it, and how it is filtered.
 
@@ -67,6 +24,9 @@ export interface Url {
   sort: string | null;
   page: number;
 }
+
+/** The address of a view. */
+export const viewPath = (view: string): string => `/v/${encodeURIComponent(view)}`;
 
 export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boolean }) => void] {
   const [path, navigate] = useLocation();
@@ -104,80 +64,13 @@ export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boo
       if (next.query) params.set("q", next.query);
       if (next.sort) params.set("sort", next.sort);
       if (next.page > 1) params.set("p", String(next.page));
-      const base = next.search ? "/search" : next.view === null ? "/" : `/v/${encodeURIComponent(next.view)}`;
+      const base = next.search ? "/search" : next.view === null ? "/" : viewPath(next.view);
       const query = params.toString();
       navigate(query ? `${base}?${query}` : base, { replace: options?.replace });
     },
     [url, navigate],
   );
   return [url, set];
-}
-
-// A list that renders only the rows in view. The rows have one height.
-
-export function VirtualList<T>(props: {
-  rows: readonly T[];
-  rowHeight: number;
-  className?: string;
-  /** The space above the rows that scrolls with them, as the header of a table. */
-  header?: ReactNode;
-  headerHeight?: number;
-  footer?: ReactNode;
-  render: (row: T, index: number, style: { top: number; height: number }) => ReactNode;
-  /** The index of a row to keep in view. */
-  reveal?: number;
-  onKeyDown?: (event: React.KeyboardEvent) => void;
-  label?: string;
-  id?: string;
-}) {
-  const { rows, rowHeight, headerHeight = 0 } = props;
-  const ref = useRef<HTMLDivElement>(null);
-  const [range, setRange] = useState({ top: 0, height: 800 });
-  const measure = useCallback(() => {
-    const el = ref.current;
-    if (el) setRange((old) => (old.top === el.scrollTop && old.height === el.clientHeight ? old : { top: el.scrollTop, height: el.clientHeight }));
-  }, []);
-  useLayoutEffect(() => {
-    measure();
-    const el = ref.current;
-    if (!el) return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [measure]);
-  const { reveal } = props;
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || reveal === undefined || reveal < 0) return;
-    const top = headerHeight + reveal * rowHeight;
-    if (top < el.scrollTop + headerHeight) el.scrollTop = top - headerHeight;
-    else if (top + rowHeight > el.scrollTop + el.clientHeight - 84) el.scrollTop = top + rowHeight - el.clientHeight + 84;
-  }, [reveal, rowHeight, headerHeight]);
-
-  const first = Math.max(0, Math.floor((range.top - headerHeight) / rowHeight) - 8);
-  const last = Math.min(rows.length, Math.ceil((range.top + range.height) / rowHeight) + 8);
-  const visible: ReactNode[] = [];
-  for (let i = first; i < last; i++) {
-    visible.push(props.render(rows[i] as T, i, { top: i * rowHeight, height: rowHeight }));
-  }
-  return (
-    <div
-      ref={ref}
-      id={props.id}
-      className={props.className}
-      onScroll={measure}
-      onKeyDown={props.onKeyDown}
-      tabIndex={props.onKeyDown ? 0 : undefined}
-      role={props.onKeyDown ? "listbox" : undefined}
-      aria-label={props.label}
-    >
-      {props.header}
-      <div className="vl" style={{ position: "relative", height: rows.length * rowHeight }}>
-        {visible}
-      </div>
-      {props.footer}
-    </div>
-  );
 }
 
 // The writes, as the interface makes them.
@@ -232,19 +125,33 @@ export function targetOf(m: Mutation): string | null {
   return null;
 }
 
+/** The state of a write that the server has not confirmed: it is being saved, or it was refused. */
+export type WriteState = "pending" | "failed";
+
+/** The mark at the start of a row whose write is not confirmed. */
+export const WRITE_MARKS: Record<WriteState, string> = { pending: "mark-pending", failed: "mark-failed" };
+
 /** The state of the unconfirmed writes to each release, collage, and playlist. */
-export function writeStates(outbox: readonly OutboxEntry[]): Map<string, "s-p" | "s-f"> {
-  const states = new Map<string, "s-p" | "s-f">();
+export function writeStates(outbox: readonly OutboxEntry[]): Map<string, WriteState> {
+  const states = new Map<string, WriteState>();
   for (const entry of outbox) {
     const target = targetOf(entry.mutation);
     if (target === null) continue;
-    if (entry.error !== null) states.set(target, "s-f");
-    else if (!states.has(target)) states.set(target, "s-p");
+    if (entry.error !== null) states.set(target, "failed");
+    else if (!states.has(target)) states.set(target, "pending");
   }
   return states;
 }
 
-/** Ask for an image file. */
+export function useWriteStates(): Map<string, WriteState> {
+  const outbox = useOutbox();
+  return useMemo(() => writeStates(outbox), [outbox]);
+}
+
+/**
+ * Ask for an image file. The picker of the browser opens from an input that is never in the page,
+ * since what asks for the file is an item of a menu that has closed by then.
+ */
 export function pickImage(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
@@ -256,145 +163,79 @@ export function pickImage(): Promise<File | null> {
   });
 }
 
-// Dialogs: a question that the interface asks, answered by a promise.
+// The writes that ask first.
 
-interface Question {
-  title: string;
-  text?: string;
-  /** The value that a text field starts with. Without it, the dialog only confirms. */
-  input?: string;
-  number?: boolean;
-  confirm: string;
-  resolve: (answer: string | null) => void;
+export async function rate(id: string): Promise<void> {
+  const answer = await askNumber({
+    title: "Rating",
+    text: "From 1 to 100. Leave it empty to clear the rating.",
+    value: store.get("release", id)?.rating ?? null,
+    min: 1,
+    max: 100,
+    confirm: "Rate",
+  });
+  if (answer) actions.setRating(id, answer.value);
 }
 
-let showQuestion: (question: Question | null) => void = () => {};
-
-export function ask(question: Omit<Question, "resolve">): Promise<string | null> {
-  return new Promise((resolve) => showQuestion({ ...question, resolve }));
+export async function deleteRelease(id: string): Promise<void> {
+  const confirmed = await confirm({
+    title: `Move ${store.get("release", id)?.title ?? "the release"} to the trash?`,
+    text: "Its directory is moved to the trash of this computer.",
+    confirm: "Move to trash",
+  });
+  if (confirmed) actions.deleteRelease(id);
 }
 
-export function DialogHost() {
-  const [question, setQuestion] = useState<Question | null>(null);
-  const [value, setValue] = useState("");
-  useEffect(() => {
-    showQuestion = (question) => {
-      setValue(question?.input ?? "");
-      setQuestion(question);
-    };
-  }, []);
-  if (!question) return null;
-  const answer = (answer: string | null) => {
-    question.resolve(answer);
-    setQuestion(null);
-  };
-  return (
-    <ModalOverlay className="modal-bg" isOpen isDismissable onOpenChange={(open) => !open && answer(null)}>
-      <Modal>
-        <Dialog className="dlg" aria-label={question.title}>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              answer(value);
-            }}
-          >
-            <h2>{question.title}</h2>
-            {question.text && <p>{question.text}</p>}
-            {question.input !== undefined && (
-              <input
-                className="t"
-                autoFocus
-                aria-label={question.title}
-                type={question.number ? "number" : "text"}
-                min={1}
-                max={100}
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-              />
-            )}
-            <div className="btns">
-              <button type="button" className="btn" onClick={() => answer(null)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn pri">
-                {question.confirm}
-              </button>
-            </div>
-          </form>
-        </Dialog>
-      </Modal>
-    </ModalOverlay>
-  );
+/** Create a collage, with a release in it when one is given. Resolves to the name of the collage. */
+export async function newCollage(release?: string): Promise<string | null> {
+  const name = (await askText({ title: "New collage", value: "", confirm: "Create" }))?.trim();
+  if (!name) return null;
+  actions.createCollage(name);
+  if (release) actions.addToCollage(name, release);
+  return name;
 }
 
-// Menus: the actions on a row, opened where it was clicked.
-
-export type MenuEntry =
-  | { label: string; action: () => void; disabled?: boolean; hint?: string }
-  | { heading: string }
-  | "separator";
-
-interface OpenMenu {
-  x: number;
-  y: number;
-  entries: MenuEntry[];
+/** Create a playlist, with a track in it when one is given. Resolves to the name of the playlist. */
+export async function newPlaylist(track?: string): Promise<string | null> {
+  const name = (await askText({ title: "New playlist", value: "", confirm: "Create" }))?.trim();
+  if (!name) return null;
+  actions.createPlaylist(name);
+  if (track) actions.addToPlaylist(name, track);
+  return name;
 }
 
-let showMenu: (menu: OpenMenu) => void = () => {};
-
-export function openMenu(event: { clientX: number; clientY: number; preventDefault(): void }, entries: MenuEntry[]): void {
-  event.preventDefault();
-  showMenu({ x: event.clientX, y: event.clientY, entries });
+async function renameCollage(name: string, renamed: (name: string) => void): Promise<void> {
+  const newName = (await askText({ title: `Rename ${name}`, value: name, confirm: "Rename" }))?.trim();
+  if (!newName || newName === name) return;
+  actions.renameCollage(name, newName);
+  renamed(newName);
 }
 
-/** Open a menu below an element, as a button's. */
-export function openMenuAt(element: Element, entries: MenuEntry[]): void {
-  const box = element.getBoundingClientRect();
-  showMenu({ x: box.left, y: box.bottom + 4, entries });
+async function renamePlaylist(name: string, renamed: (name: string) => void): Promise<void> {
+  const newName = (await askText({ title: `Rename ${name}`, value: name, confirm: "Rename" }))?.trim();
+  if (!newName || newName === name) return;
+  actions.renamePlaylist(name, newName);
+  renamed(newName);
 }
 
-export function MenuHost() {
-  const [menu, setMenu] = useState<OpenMenu | null>(null);
-  const anchor = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    showMenu = setMenu;
-  }, []);
-  return (
-    <>
-      <div ref={anchor} style={{ position: "fixed", left: menu?.x ?? 0, top: menu?.y ?? 0, width: 0, height: 0 }} />
-      <Popover
-        triggerRef={anchor}
-        isOpen={menu !== null}
-        onOpenChange={(open) => !open && setMenu(null)}
-        placement="bottom start"
-        offset={0}
-      >
-        <Menu className="menu" aria-label="Actions" autoFocus="first" onClose={() => setMenu(null)}>
-          {menu?.entries.map((entry, i) =>
-            entry === "separator" ? (
-              <Separator key={i} />
-            ) : "heading" in entry ? (
-              <MenuItem key={i} isDisabled textValue={entry.heading}>
-                {entry.heading}
-              </MenuItem>
-            ) : (
-              <MenuItem key={i} isDisabled={entry.disabled} onAction={entry.action} textValue={entry.label}>
-                <span>{entry.label}</span>
-                {entry.hint && <kbd>{entry.hint}</kbd>}
-              </MenuItem>
-            ),
-          )}
-        </Menu>
-      </Popover>
-    </>
-  );
+async function deleteCollage(name: string, deleted: () => void): Promise<void> {
+  if (!(await confirm({ title: `Delete the collage ${name}?`, confirm: "Delete" }))) return;
+  actions.deleteCollage(name);
+  deleted();
 }
+
+async function deletePlaylist(name: string, deleted: () => void): Promise<void> {
+  if (!(await confirm({ title: `Delete the playlist ${name}?`, confirm: "Delete" }))) return;
+  actions.deletePlaylist(name);
+  deleted();
+}
+
+// The menus.
 
 /** The actions on a release. */
 export function releaseMenu(id: string, context: { collage?: string | undefined; play?: (() => void) | undefined }): MenuEntry[] {
   const release = store.get("release", id);
   if (!release) return [];
-  const collages = [...store.all("collage").keys()].sort();
   const entries: MenuEntry[] = [];
   if (context.play) entries.push({ label: "Play", action: context.play }, "separator");
   entries.push(
@@ -407,116 +248,155 @@ export function releaseMenu(id: string, context: { collage?: string | undefined;
     const collage = context.collage;
     entries.push({ label: `Remove from ${collage}`, action: () => actions.removeFromCollage(collage, id) });
   }
-  entries.push({ heading: "Add to collage" });
-  for (const name of collages) {
-    const has = store.get("collage", name)?.releases.includes(id);
-    entries.push({ label: name, disabled: has, action: () => actions.addToCollage(name, id) });
-  }
-  entries.push({ label: "New collage…", action: () => void newCollage(id) }, "separator");
-  entries.push({ label: "Set cover…", action: () => void pickImage().then((file) => file && actions.setReleaseCover(id, file)) });
-  entries.push({ label: "Delete cover", disabled: !release.cover, action: () => actions.deleteReleaseCover(id) });
-  entries.push("separator", { label: "Move to trash…", action: () => void deleteRelease(id) });
+  const collages: MenuAction[] = [...store.all("collage").values()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((collage) => ({
+      label: collage.name,
+      disabled: collage.releases.includes(id),
+      action: () => actions.addToCollage(collage.name, id),
+    }));
+  entries.push(
+    { section: "Add to collage", actions: [...collages, { label: "New collage…", action: () => void newCollage(id) }] },
+    "separator",
+    { label: "Set cover…", action: () => void pickImage().then((file) => file && actions.setReleaseCover(id, file)) },
+    { label: "Delete cover", disabled: !release.cover, action: () => actions.deleteReleaseCover(id) },
+    "separator",
+    { label: "Move to trash…", action: () => void deleteRelease(id) },
+  );
   return entries;
 }
 
 /** The actions on a track. */
 export function trackMenu(id: string, context: { playlist?: string | undefined; play?: (() => void) | undefined }): MenuEntry[] {
-  const playlists = [...store.all("playlist").keys()].sort();
   const entries: MenuEntry[] = [];
   if (context.play) entries.push({ label: "Play", action: context.play }, "separator");
   if (context.playlist !== undefined) {
     const playlist = context.playlist;
     entries.push({ label: `Remove from ${playlist}`, action: () => actions.removeFromPlaylist(playlist, id) });
   }
-  entries.push({ heading: "Add to playlist" });
-  for (const name of playlists) {
-    const has = store.get("playlist", name)?.tracks.includes(id);
-    entries.push({ label: name, disabled: has, action: () => actions.addToPlaylist(name, id) });
-  }
-  entries.push({ label: "New playlist…", action: () => void newPlaylist(id) });
+  const playlists: MenuAction[] = [...store.all("playlist").values()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((playlist) => ({
+      label: playlist.name,
+      disabled: playlist.tracks.includes(id),
+      action: () => actions.addToPlaylist(playlist.name, id),
+    }));
+  entries.push({ section: "Add to playlist", actions: [...playlists, { label: "New playlist…", action: () => void newPlaylist(id) }] });
   return entries;
 }
 
-export async function rate(id: string): Promise<void> {
-  const release = store.get("release", id);
-  const answer = await ask({
-    title: "Rating",
-    text: "From 1 to 100. Leave it empty to clear the rating.",
-    input: release?.rating == null ? "" : String(release.rating),
-    number: true,
-    confirm: "Rate",
-  });
-  if (answer === null) return;
-  actions.setRating(id, answer.trim() === "" ? null : Number(answer));
-}
-
-export async function deleteRelease(id: string): Promise<void> {
-  const release = store.get("release", id);
-  const answer = await ask({
-    title: `Move ${release?.title ?? "the release"} to the trash?`,
-    text: "Its directory is moved to the trash of this computer.",
-    confirm: "Move to trash",
-  });
-  if (answer !== null) actions.deleteRelease(id);
-}
-
-export async function newCollage(release?: string): Promise<string | null> {
-  const name = (await ask({ title: "New collage", input: "", confirm: "Create" }))?.trim();
-  if (!name) return null;
-  actions.createCollage(name);
-  if (release) actions.addToCollage(name, release);
-  return name;
-}
-
-export async function newPlaylist(track?: string): Promise<string | null> {
-  const name = (await ask({ title: "New playlist", input: "", confirm: "Create" }))?.trim();
-  if (!name) return null;
-  actions.createPlaylist(name);
-  if (track) actions.addToPlaylist(name, track);
-  return name;
-}
-
-/** The actions on a collage or a playlist. `renamed` is called with the new name. */
-export function listMenu(kind: "collage" | "playlist", name: string, renamed: (name: string | null) => void): MenuEntry[] {
-  const entries: MenuEntry[] = [
-    {
-      label: "Rename…",
-      action: () =>
-        void ask({ title: `Rename ${name}`, input: name, confirm: "Rename" }).then((answer) => {
-          const newName = answer?.trim();
-          if (!newName || newName === name) return;
-          if (kind === "collage") actions.renameCollage(name, newName);
-          else actions.renamePlaylist(name, newName);
-          renamed(newName);
-        }),
-    },
+/** The actions on a collage. `renamed` is called with its new name, or with null when it is deleted. */
+export function collageMenu(name: string, renamed: (name: string | null) => void): MenuEntry[] {
+  return [
+    { label: "Rename…", action: () => void renameCollage(name, renamed) },
+    "separator",
+    { label: "Delete…", action: () => void deleteCollage(name, () => renamed(null)) },
   ];
-  if (kind === "playlist") {
-    const playlist = store.get("playlist", name);
-    entries.push(
-      { label: "Set cover…", action: () => void pickImage().then((file) => file && actions.setPlaylistCover(name, file)) },
-      { label: "Delete cover", disabled: !playlist?.cover, action: () => actions.deletePlaylistCover(name) },
-    );
-  }
-  entries.push("separator", {
-    label: "Delete…",
-    action: () =>
-      void ask({ title: `Delete the ${kind} ${name}?`, confirm: "Delete" }).then((answer) => {
-        if (answer === null) return;
-        if (kind === "collage") actions.deleteCollage(name);
-        else actions.deletePlaylist(name);
-        renamed(null);
-      }),
-  });
-  return entries;
 }
+
+/** The actions on a playlist. `renamed` is called with its new name, or with null when it is deleted. */
+export function playlistMenu(name: string, renamed: (name: string | null) => void): MenuEntry[] {
+  const playlist = store.get("playlist", name);
+  return [
+    { label: "Rename…", action: () => void renamePlaylist(name, renamed) },
+    { label: "Set cover…", action: () => void pickImage().then((file) => file && actions.setPlaylistCover(name, file)) },
+    { label: "Delete cover", disabled: !playlist?.cover, action: () => actions.deletePlaylistCover(name) },
+    "separator",
+    { label: "Delete…", action: () => void deletePlaylist(name, () => renamed(null)) },
+  ];
+}
+
+// The writes that the server has not confirmed.
+
+function Change({ entry }: { entry: OutboxEntry }) {
+  const failed = entry.error !== null;
+  return (
+    <li className={cx("flex items-start gap-2 py-1.5 pr-3 pl-4", failed ? "mark-failed" : "mark-pending")}>
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-semibold">{entry.label}</p>
+        {failed && <p className="wrap-anywhere">{entry.error}</p>}
+        <p className={cx("text-xs", failed ? "text-dim" : "text-pending")}>{failed ? "Refused. The change was reverted." : "Saving"}</p>
+      </div>
+      {failed && (
+        <div className="flex gap-1 phone:flex-col">
+          <Button size="sm" onPress={() => sync.retry(entry.seq)}>
+            Apply again
+          </Button>
+          <Button size="sm" onPress={() => sync.dismiss(entry.seq)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** The dialog of the writes that are being saved and of the ones that the server refused. It goes in a popover or in a modal. */
+export function Changes() {
+  const outbox = useOutbox();
+  const status = useStatus();
+  return (
+    <Dialog className="scrollbar-thin max-h-[inherit] overflow-auto outline-0">
+      {({ close }) => (
+        <>
+          <header className="sticky top-0 z-1 flex items-center gap-2 bg-popover pt-3 pr-3 pb-2 pl-4">
+            <Heading slot="title" className="mr-auto text-md font-bold">
+              Changes
+            </Heading>
+            <IconButton icon="close" label="Close" onPress={close} />
+          </header>
+          <p className="px-4 pb-3 text-dim">
+            {status.connection === "offline"
+              ? "The server cannot be reached. Changes are kept here and saved when it can."
+              : outbox.length
+                ? "Changes show at once, and are saved to the library in order."
+                : "Every change is saved to the library."}
+          </p>
+          {outbox.length > 0 && (
+            <ul className="pb-1.5">
+              {outbox.map((entry) => (
+                <Change key={entry.seq} entry={entry} />
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+/** Says that a write was refused, when one is. It floats over the layout, above what plays. */
+export function RefusedToast() {
+  const outbox = useOutbox();
+  const [hidden, setHidden] = useState<number | null>(null);
+  const entry = outbox.findLast((entry) => entry.error !== null);
+  if (!entry || entry.seq === hidden) return null;
+  return (
+    <div
+      role="status"
+      className="fixed bottom-20 left-1/2 z-25 flex max-w-[calc(100vw-20px)] -translate-x-1/2 items-center gap-2 rounded-2xl bg-popover py-1.5 pr-2 pl-4 shadow-popover phone:inset-x-4 phone:bottom-36 phone:translate-x-0 phone:flex-wrap phone:font-medium"
+    >
+      <span className="mr-1 phone:flex-[1_1_180px]">
+        Not saved: {entry.label}. {entry.error}
+      </span>
+      <Button size="sm" onPress={() => sync.retry(entry.seq)}>
+        Apply again
+      </Button>
+      <Button size="sm" onPress={() => setHidden(entry.seq)}>
+        Hide
+      </Button>
+    </div>
+  );
+}
+
+/** The width that the layout of a phone is shown up to. The `phone` variant of the styles matches it. */
+const PHONE = "(max-width: 760px)";
 
 /** Whether the window is as narrow as a phone's. */
 export function useIsPhone(): boolean {
-  const query = "(max-width: 760px)";
-  const [phone, setPhone] = useState(() => matchMedia(query).matches);
+  const [phone, setPhone] = useState(() => matchMedia(PHONE).matches);
   useEffect(() => {
-    const media = matchMedia(query);
+    const media = matchMedia(PHONE);
     const change = () => setPhone(media.matches);
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);

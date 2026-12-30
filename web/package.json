@@ -3,10 +3,12 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "clsx": "file:vendor/clsx-2.1.1.tgz",
     "react": "file:vendor/react-19.3.1.tgz",
+    "react-aria": "file:vendor/react-aria-3.54.0.tgz",
+    "react-aria-components": "file:vendor/react-aria-components-1.23.0.tgz",
     "react-dom": "file:vendor/react-dom-19.3.1.tgz",
-    "wouter": "file:vendor/wouter-3.13.0.tgz",
-    "react-aria-components": "file:vendor/react-aria-components-1.23.0.tgz"
+    "wouter": "file:vendor/wouter-3.13.0.tgz"
   },
   "devDependencies": {
     "@types/react": "file:vendor/types-react-19.3.4.tgz",

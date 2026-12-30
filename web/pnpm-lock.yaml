@@ -31,9 +31,15 @@ importers:
 
   .:
     dependencies:
+      clsx:
+        specifier: file:vendor/clsx-2.1.1.tgz
+        version: file:vendor/clsx-2.1.1.tgz
       react:
         specifier: file:vendor/react-19.3.1.tgz
         version: file:vendor/react-19.3.1.tgz
+      react-aria:
+        specifier: file:vendor/react-aria-3.54.0.tgz
+        version: file:vendor/react-aria-3.54.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz))(react@file:vendor/react-19.3.1.tgz)
       react-aria-components:
         specifier: file:vendor/react-aria-components-1.23.0.tgz
         version: file:vendor/react-aria-components-1.23.0.tgz(@types/react@file:vendor/types-react-19.3.4.tgz)(react-dom@file:vendor/react-dom-19.3.1.tgz(react@file:vendor/react-19.3.1.tgz))(react@file:vendor/react-19.3.1.tgz)
