@@ -72,10 +72,10 @@ use crate::playlists::{
 };
 use crate::releases::{
     ReleasesError, TagEntity, delete_release, find_releases_matching_rule, find_releases_with_matching_track,
-    list_tag_entities_of_releases, set_release_cover_art,
+    list_tag_entities_of_releases, set_release_cover_art, without_loose_tracks,
 };
 use crate::rule_parser::{Matcher, MatcherExpression, Pattern, Tag, resolve_tags};
-use crate::rules::{RulesError, matches_pattern};
+use crate::rules::RulesError;
 use crate::templates::{
     InvalidPathTemplateError, PathContext, PathTemplate, evaluate_release_template, evaluate_track_template,
 };
@@ -1096,35 +1096,6 @@ impl MusicLogicalCore {
         Ok(releases.into_iter().filter(|r| release_ids.contains(&r.id)).collect())
     }
 
-    /// Remove the loose tracks from a listing of releases, except for the ones that the view's
-    /// matcher selects explicitly: by their type or by a collage that they were added to.
-    fn without_loose_tracks(&self, view: &VirtualViewConfig, releases: Vec<Release>) -> Result<Vec<Release>> {
-        let mut in_collage: HashSet<String> = HashSet::new();
-        // A negated matcher does not select anything explicitly.
-        let matchers = view
-            .matcher
-            .as_ref()
-            .map(|m| m.list_matchers(false))
-            .unwrap_or_default();
-        for matcher in matchers {
-            if matcher.tags.contains(&Tag::ReleaseType) && matches_pattern(&matcher.pattern, "loosetrack") {
-                return Ok(releases);
-            }
-            if matcher.tags.contains(&Tag::Collage) {
-                let collage = MatcherExpression::Matcher(Matcher::new([Tag::Collage], matcher.pattern.clone()));
-                in_collage.extend(
-                    find_releases_matching_rule(&self.config, &collage, true)?
-                        .into_iter()
-                        .map(|r| r.id),
-                );
-            }
-        }
-        Ok(releases
-            .into_iter()
-            .filter(|r| r.releasetype != "loosetrack" || in_collage.contains(&r.id))
-            .collect())
-    }
-
     /// List the unsanitized names of the artists, genres, collages, etc. in the root of a view. If
     /// the view has a matcher, only the entities that have a matching release are listed.
     fn list_view_entities(&self, view: &VirtualViewConfig) -> Result<Vec<String>> {
@@ -1213,7 +1184,7 @@ impl MusicLogicalCore {
                 list_releases(&c, None, true)?
             };
             // Loose tracks are left out of the release listings, unless the view asks for them.
-            self.without_loose_tracks(view, releases)?
+            without_loose_tracks(&c, view.matcher.as_ref(), releases)?
         };
         let mut entries = vec![(ALL_TRACKS.to_owned(), Stat::dir())];
         let vnames = self.list_release_paths(p, &releases)?;

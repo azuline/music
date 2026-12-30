@@ -28,10 +28,10 @@ use crate::common::{
     Artist, ArtistMapping, copyfile, sanitize_dirname, sanitize_filename, splitext, strip, toml_dumps, uniq,
 };
 use crate::config::Config;
-use crate::rule_parser::{Action, MatcherExpression, Tag, shell_quote};
+use crate::rule_parser::{Action, Matcher, MatcherExpression, Tag, shell_quote};
 use crate::rules::{
     ExecuteOptions, RulesError, execute_metadata_actions, fast_search_for_matching_releases,
-    filter_release_false_positives_using_read_cache,
+    filter_release_false_positives_using_read_cache, matches_pattern,
 };
 use crate::templates::{artistsfmt, evaluate_release_template, evaluate_track_template};
 use crate::tracks::{expand_case_insensitive_matcher, find_tracks_matching_rule, is_exact_pattern, tags_of_alias};
@@ -1053,6 +1053,34 @@ pub fn find_releases_with_matching_track(
     Ok(releases.into_values().collect())
 }
 
+/// Remove the loose tracks from the releases of a view, except for the ones that the matcher of the
+/// view selects explicitly: by their type or by a collage that they were added to.
+pub(crate) fn without_loose_tracks(
+    c: &Config,
+    matcher: Option<&MatcherExpression>,
+    releases: Vec<Release>,
+) -> std::result::Result<Vec<Release>, RulesError> {
+    let mut in_collage: HashSet<String> = HashSet::new();
+    // A negated matcher does not select anything explicitly.
+    for matcher in matcher.map(|m| m.list_matchers(false)).unwrap_or_default() {
+        if matcher.tags.contains(&Tag::ReleaseType) && matches_pattern(&matcher.pattern, "loosetrack") {
+            return Ok(releases);
+        }
+        if matcher.tags.contains(&Tag::Collage) {
+            let collage = MatcherExpression::Matcher(Matcher::new([Tag::Collage], matcher.pattern.clone()));
+            in_collage.extend(
+                find_releases_matching_rule(c, &collage, true)?
+                    .into_iter()
+                    .map(|r| r.id),
+            );
+        }
+    }
+    Ok(releases
+        .into_iter()
+        .filter(|r| r.releasetype != "loosetrack" || in_collage.contains(&r.id))
+        .collect())
+}
+
 /// The entities that `list_tag_entities_of_releases` lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagEntity {
@@ -1544,7 +1572,7 @@ mod tests {
     use super::*;
     use crate::audiotags::tests::RawTags;
     use crate::cache::{get_tracks_of_release, list_releases, update_cache};
-    use crate::rule_parser::{Matcher, Pattern};
+    use crate::rule_parser::Pattern;
     use crate::templates::PathTemplate;
     use crate::testing::TestLibrary;
 

@@ -29,7 +29,9 @@ Rust is the only implementation; see "Language Choice" in `docs/ARCHITECTURE.md`
 - The root package, `music`, is the library and the one `music` binary. `src/<module>.rs` is a
   module of the library. `src/cli.rs` (with `src/cli/`), `src/virtualfs.rs`, and `src/watcher.rs`
   are the frontends, which are subcommands of the binary. Do not add another crate or binary.
-- `src/web.rs` is the server of the web app, behind the default `web` feature. `web/` is its
+- `src/web.rs` is the server of the web app, behind the default `web` feature: the routes and the
+  state that they share. `src/web/` has what they call: the synced units, the writes, the cover
+  arts, and the settings of the interface, whose code blocks and knows nothing of HTTP. `web/` is its
   browser application: TypeScript and React, bundled by `web/build.sh` into `web/dist`, which the
   binary embeds and which is not committed. Its dependencies are the tarballs of `web/vendor/`,
   installed offline; to add one, add its tarball and those of its dependencies. It is typechecked

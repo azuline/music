@@ -26,23 +26,30 @@
 //! that it binds to is the access control. It rejects the cross-site requests of other web pages
 //! by requiring that the `Origin` of a write is the `Host` that was requested.
 //!
-//! The async runtime is confined to this module. The functions of the library block, so they run
-//! on the runtime's blocking threads.
+//! The async runtime is confined to the handlers of the requests. The functions of the library
+//! block, and so does everything here that calls them, so the handlers run it on the runtime's
+//! blocking threads.
 
-use std::collections::{BTreeMap, VecDeque};
+mod covers;
+mod ui_settings;
+mod units;
+mod writes;
+
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -50,37 +57,27 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use include_dir::{Dir, include_dir};
 use log::{debug, error, info, warn};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::{JoinError, spawn_blocking};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::{Stream, StreamExt};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
+use self::covers::{THUMBNAIL_SIZES, read_cover};
+use self::ui_settings::{UiSettingError, write_ui_setting};
+use self::units::{Changes, SCHEMA, Unit, UnitKey, UnitKind, UnitStore, load_units, short_hash};
+use self::writes::{CoverUpload, Mutation, WriteError, apply_mutation, set_playlist_cover, set_release_cover};
 use crate::cache::{
-    Release, Track, connect, get_collage, get_collage_releases, get_playlist, get_playlist_tracks, get_release,
-    get_track, list_collages, list_playlists, list_releases, list_tracks, maybe_invalidate_cache_database,
-    try_write_lock, update_cache,
+    CacheError, connect, get_playlist, get_release, get_track, maybe_invalidate_cache_database, update_cache,
 };
-use crate::collages::{
-    add_release_to_collage, create_collage, delete_collage, remove_release_from_collage, rename_collage,
-};
-use crate::common::ArtistMapping;
-use crate::config::{Config, VirtualViewEntity, WEB_TABLE_KINDS, WebUiConfig, WebViewConfig};
-use crate::playlists::{
-    add_track_to_playlist, create_playlist, delete_playlist, delete_playlist_cover_art, remove_track_from_playlist,
-    rename_playlist, set_playlist_cover_art,
-};
-use crate::releases::{
-    delete_release, delete_release_cover_art, find_releases_with_matching_track, set_release_cover_art,
-    set_release_favorite, set_release_new, set_release_rating,
-};
-use crate::rule_parser::Tag;
-use crate::rules::matches_pattern;
-use crate::tracks::find_tracks_matching_rule;
+use crate::config::{Config, ConfigError};
+use crate::rules::RulesError;
 
 #[derive(Debug)]
 pub enum WebError {
@@ -112,753 +109,340 @@ impl From<io::Error> for WebError {
 /// The browser bundle. See `build.rs`.
 static BUNDLE: Dir<'static> = include_dir!("$MUSIC_WEB_BUNDLE");
 
-/// The version of the units' format. A browser discards the copy of the library that it stored
-/// under another version. Bump it when the JSON of a unit changes shape.
-const SCHEMA: u32 = 1;
-
-/// How long a write waits for the write lock before the server answers that the library is busy.
-const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
-
 /// How often the server checks whether another process changed the cache.
 const CACHE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// The widths of the thumbnails that are served: 64px for the rows of the tables at twice their
-/// density, and 512px for the inspector.
-const THUMBNAIL_SIZES: [u32; 2] = [64, 512];
+/// How long the server waits after it failed to load the library before it tries again.
+const CACHE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The largest cover art that can be uploaded.
 const MAX_COVER_BYTES: usize = 64 * 1024 * 1024;
 
-/// A piece of the library that is synced as a whole.
-#[derive(Debug, Serialize)]
-struct Unit {
-    kind: &'static str,
-    id: String,
-    /// A hash of `data`.
-    hash: String,
-    data: Value,
-}
-
-impl Unit {
-    fn new(kind: &'static str, id: impl Into<String>, data: Value) -> Arc<Unit> {
-        let hash = short_hash(&serde_json::to_vec(&data).expect("JSON values serialize"));
-        Arc::new(Unit {
-            kind,
-            id: id.into(),
-            hash,
-            data,
-        })
-    }
-}
-
-type UnitKey = (&'static str, String);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct UnitRef {
-    kind: String,
-    id: String,
-}
-
-/// The units as of one load of the cache.
-#[derive(Default)]
-struct Library {
-    /// Counts the loads that found a change.
-    generation: u64,
-    units: BTreeMap<UnitKey, Arc<Unit>>,
-}
-
-/// What one load of the cache changed.
-struct Change {
-    generation: u64,
-    changed: Vec<Arc<Unit>>,
-    deleted: Vec<UnitRef>,
-}
-
-/// How many changes are remembered for the writes that are in flight. A write answers with the
-/// changes that happened while it ran.
-const CHANGE_HISTORY: usize = 64;
-
+/// What the requests share. Its functions block.
 struct Server {
     config: RwLock<Arc<Config>>,
-    config_path: PathBuf,
-    library: RwLock<Arc<Library>>,
-    history: Mutex<VecDeque<Arc<Change>>>,
+    /// The configuration file that `config` was parsed from. It is locked from when the file is
+    /// read until `config` is replaced, so that an older configuration never replaces a newer one.
+    config_path: Mutex<PathBuf>,
+    units: UnitStore,
     /// Serializes the loads of the cache.
-    refreshing: tokio::sync::Mutex<()>,
-    events: broadcast::Sender<String>,
+    refreshing: Mutex<()>,
 }
 
 impl Server {
+    fn new(c: Config, config_path: PathBuf) -> Server {
+        Server {
+            config: RwLock::new(Arc::new(c)),
+            config_path: Mutex::new(config_path),
+            units: UnitStore::new(),
+            refreshing: Mutex::new(()),
+        }
+    }
+
     fn config(&self) -> Arc<Config> {
         self.config.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn library(&self) -> Arc<Library> {
-        self.library.read().unwrap_or_else(PoisonError::into_inner).clone()
+    fn set_config(&self, config: Config) {
+        *self.config.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(config);
     }
 
     /// Load the units from the cache, and tell the browsers what changed.
-    async fn refresh(&self) -> Result<(), String> {
-        let _refreshing = self.refreshing.lock().await;
-        let c = self.config();
-        let units = tokio::task::spawn_blocking(move || load_units(&c))
-            .await
-            .map_err(|e| e.to_string())??;
-        let current = self.library();
-        let changed: Vec<Arc<Unit>> = units
-            .iter()
-            .filter(|(key, unit)| current.units.get(*key).is_none_or(|old| old.hash != unit.hash))
-            .map(|(_, unit)| unit.clone())
-            .collect();
-        let deleted: Vec<UnitRef> = current
-            .units
-            .keys()
-            .filter(|key| !units.contains_key(*key))
-            .map(|(kind, id)| UnitRef {
-                kind: (*kind).to_owned(),
-                id: id.clone(),
-            })
-            .collect();
-        if changed.is_empty() && deleted.is_empty() {
-            return Ok(());
-        }
-        let generation = current.generation + 1;
-        debug!(
-            "The library changed: generation {generation} has {} changed and {} deleted units",
-            changed.len(),
-            deleted.len()
-        );
-        *self.library.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Library { generation, units });
-        // The events are hints, so it does not matter whether anyone receives them.
-        for unit in &changed {
-            let _ = self
-                .events
-                .send(json!({"kind": unit.kind, "id": unit.id, "hash": unit.hash}).to_string());
-        }
-        for unit in &deleted {
-            let _ = self
-                .events
-                .send(json!({"kind": unit.kind, "id": unit.id, "deleted": true}).to_string());
-        }
-        let mut history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
-        if history.len() == CHANGE_HISTORY {
-            history.pop_front();
-        }
-        history.push_back(Arc::new(Change {
-            generation,
-            changed,
-            deleted,
-        }));
+    fn refresh(&self) -> Result<(), RulesError> {
+        let _refreshing = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.units.replace(load_units(&self.config())?);
         Ok(())
     }
 
-    /// The changes after a generation, as a write answers with them. The browser applies them to
-    /// the copy of the library that its pending writes are replayed over.
-    fn changes_since(&self, generation: u64) -> Value {
-        let history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut units: BTreeMap<UnitKey, &Unit> = BTreeMap::new();
-        let mut deleted: BTreeMap<UnitKey, &UnitRef> = BTreeMap::new();
-        for change in history.iter().filter(|change| change.generation > generation) {
-            for unit in &change.changed {
-                deleted.remove(&(unit.kind, unit.id.clone()));
-                units.insert((unit.kind, unit.id.clone()), unit);
-            }
-            for unit in &change.deleted {
-                if let Some((key, _)) = units.remove_entry(&(kind_of(&unit.kind).unwrap_or(""), unit.id.clone())) {
-                    deleted.insert(key, unit);
-                } else if let Some(kind) = kind_of(&unit.kind) {
-                    deleted.insert((kind, unit.id.clone()), unit);
+    /// Set an option of `[web.ui]`. The other options that were edited in the configuration file
+    /// are not applied: they wait for a reload.
+    fn set_ui_setting(&self, key: &str, value: &Value) -> Result<(), UiSettingError> {
+        let config_path = self.config_path.lock().unwrap_or_else(PoisonError::into_inner);
+        let ui = write_ui_setting(&config_path, key, value)?;
+        let mut config = Config::clone(&self.config());
+        config.web.ui = ui;
+        self.set_config(config);
+        Ok(())
+    }
+
+    /// Read the configuration file again. An invalid configuration is rejected, and the server
+    /// keeps the one that it has.
+    fn read_config(&self) -> Result<(), ConfigError> {
+        let config_path = self.config_path.lock().unwrap_or_else(PoisonError::into_inner);
+        let config = Config::parse(Some(&config_path))?;
+        let current = self.config();
+        if (&config.web.host, config.web.port) != (&current.web.host, current.web.port) {
+            warn!("The address of the web app changed in the configuration: restart the web app to move it");
+        }
+        self.set_config(config);
+        Ok(())
+    }
+
+    fn reload(&self) {
+        if let Err(e) = self.read_config() {
+            error!("Failed to reload the configuration of the web app: {e}");
+            return;
+        }
+        info!("Reloaded the configuration of the web app");
+        // The cache is derived from the configuration: drop it if the new configuration
+        // invalidates it, and pick up whatever the new configuration changes in it.
+        let c = self.config();
+        if let Err(e) = maybe_invalidate_cache_database(&c).and_then(|()| update_cache(&c, false, false)) {
+            error!("Failed to update the read cache after reloading the configuration: {e}");
+        }
+        if let Err(e) = self.refresh() {
+            error!("Failed to load the library after reloading the configuration: {e}");
+        }
+    }
+}
+
+/// A connection to the read cache that tells whether the cache changed since it was last asked.
+#[derive(Default)]
+struct CacheWatch {
+    opened: Option<OpenedCache>,
+}
+
+struct OpenedCache {
+    connection: Connection,
+    /// The inode of the database that the connection is open on: the cache is replaced by a new
+    /// file when it is invalidated.
+    inode: u64,
+    /// The `data_version` that was last seen. The versions of two connections do not compare.
+    version: Option<i64>,
+}
+
+impl CacheWatch {
+    /// Whether another process or connection changed the cache since the last call. The first call
+    /// on a database reports a change.
+    fn changed(&mut self, c: &Config) -> Result<bool, CacheError> {
+        let inode = fs::metadata(c.cache_database_path())?.ino();
+        let opened = match self.opened.take() {
+            Some(opened) if opened.inode == inode => opened,
+            _ => OpenedCache {
+                connection: connect(c)?,
+                inode,
+                version: None,
+            },
+        };
+        // A connection that fails is dropped here, and the next call opens another one.
+        let version = opened
+            .connection
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        let changed = opened.version != Some(version);
+        self.opened = Some(OpenedCache {
+            version: Some(version),
+            ..opened
+        });
+        Ok(changed)
+    }
+}
+
+/// Reload the units whenever another process commits to the cache. Never returns.
+fn watch_cache(server: &Server) {
+    let mut watch = CacheWatch::default();
+    loop {
+        thread::sleep(CACHE_POLL_INTERVAL);
+        match watch.changed(&server.config()) {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Err(e) = server.refresh() {
+                    error!("Failed to load the library after the cache changed: {e}");
+                    // Report the change again.
+                    watch = CacheWatch::default();
+                    thread::sleep(CACHE_RETRY_INTERVAL);
                 }
             }
-        }
-        json!({
-            "generation": self.library().generation,
-            "units": units.values().collect::<Vec<_>>(),
-            "deleted": deleted.values().collect::<Vec<_>>(),
-        })
-    }
-}
-
-const KINDS: [&str; 6] = ["release", "track", "collage", "playlist", "view", "ui"];
-
-fn kind_of(kind: &str) -> Option<&'static str> {
-    KINDS.into_iter().find(|k| *k == kind)
-}
-
-fn short_hash(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// A value that changes when the file at a path does, or None if there is no file. It stands in
-/// for a hash of the file's contents, which would cost a read of every cover art on every load.
-fn file_version(path: &Path) -> Option<String> {
-    let metadata = fs::metadata(path).ok()?;
-    Some(short_hash(
-        format!(
-            "{}:{}:{}:{}",
-            path.display(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.len()
-        )
-        .as_bytes(),
-    ))
-}
-
-fn artists_json(artists: &ArtistMapping) -> Value {
-    Value::Object(
-        artists
-            .items()
-            .into_iter()
-            .filter(|(_, artists)| !artists.is_empty())
-            .map(|(role, artists)| {
-                let artists = artists.iter().map(|a| json!({"name": a.name, "alias": a.alias}));
-                (role.to_owned(), artists.collect())
-            })
-            .collect(),
-    )
-}
-
-fn release_unit(r: &Release) -> Arc<Unit> {
-    let date = |date: Option<&dyn fmt::Display>| date.map(ToString::to_string);
-    Unit::new(
-        "release",
-        &r.id,
-        json!({
-            "id": r.id,
-            "title": r.releasetitle,
-            "type": r.releasetype,
-            "releasedate": date(r.releasedate.as_ref().map(|d| d as &dyn fmt::Display)),
-            "originaldate": date(r.originaldate.as_ref().map(|d| d as &dyn fmt::Display)),
-            "compositiondate": date(r.compositiondate.as_ref().map(|d| d as &dyn fmt::Display)),
-            "recordingdate": date(r.recordingdate.as_ref().map(|d| d as &dyn fmt::Display)),
-            "edition": r.edition,
-            "catalognumber": r.catalognumber,
-            "media": r.media,
-            "new": r.new,
-            "favorite": r.favorite,
-            "rating": r.rating,
-            "disctotal": r.disctotal,
-            "genres": r.genres,
-            "parent_genres": r.parent_genres,
-            "secondary_genres": r.secondary_genres,
-            "parent_secondary_genres": r.parent_secondary_genres,
-            "descriptors": r.descriptors,
-            "labels": r.labels,
-            "artists": artists_json(&r.releaseartists),
-            "added_at": r.added_at,
-            // The version of the cover art, for the URL that it is fetched from.
-            "cover": r.cover_image_path.as_deref().and_then(file_version),
-        }),
-    )
-}
-
-fn track_unit(t: &Track) -> Arc<Unit> {
-    Unit::new(
-        "track",
-        &t.id,
-        json!({
-            "id": t.id,
-            "release": t.release.id,
-            "title": t.tracktitle,
-            "tracknumber": t.tracknumber,
-            "tracktotal": t.tracktotal,
-            "discnumber": t.discnumber,
-            "duration": t.duration_seconds,
-            "artists": artists_json(&t.trackartists),
-        }),
-    )
-}
-
-/// The unit of a view. A view with a matcher lists the IDs of what it shows. A view without one
-/// shows everything of its entity, which the browser already has.
-fn view_unit(c: &Config, position: usize, view: &WebViewConfig) -> Arc<Unit> {
-    let mut releases = None;
-    let mut tracks = None;
-    if let Some(matcher) = &view.matcher {
-        if view.entity == VirtualViewEntity::Track {
-            let found = find_tracks_matching_rule(c, matcher, None).unwrap_or_else(|e| {
-                warn!("Failed to list the tracks of the view {}: {e}", view.name);
-                vec![]
-            });
-            tracks = Some(found.into_iter().map(|t| t.id).collect::<Vec<_>>());
-        } else {
-            let found = find_releases_with_matching_track(c, matcher).unwrap_or_else(|e| {
-                warn!("Failed to list the releases of the view {}: {e}", view.name);
-                vec![]
-            });
-            // As in the virtual filesystem, the loose tracks are only shown by the views that ask
-            // for them.
-            let wants_loose_tracks = matcher
-                .list_matchers(false)
-                .iter()
-                .any(|m| m.tags.contains(&Tag::ReleaseType) && matches_pattern(&m.pattern, "loosetrack"));
-            releases = Some(
-                found
-                    .into_iter()
-                    .filter(|r| wants_loose_tracks || r.releasetype != "loosetrack")
-                    .map(|r| r.id)
-                    .collect::<Vec<_>>(),
-            );
+            // The database is missing for a moment while the cache is rebuilt.
+            Err(e) => debug!("Failed to check whether the cache changed: {e}"),
         }
     }
-    Unit::new(
-        "view",
-        &view.name,
-        json!({
-            "name": view.name,
-            "entity": view.entity.as_str(),
-            "position": position,
-            "releases": releases,
-            "tracks": tracks,
-        }),
-    )
 }
 
-fn ui_unit(ui: &WebUiConfig) -> Arc<Unit> {
-    let tables: serde_json::Map<String, Value> = ui
-        .tables
-        .iter()
-        .map(|(kind, table)| {
-            (
-                kind.clone(),
-                json!({
-                    "columns": table.columns,
-                    "auto_columns": table.auto_columns,
-                    "widths": table.widths.iter().collect::<BTreeMap<_, _>>(),
-                    "sort": table.sort,
-                }),
-            )
-        })
-        .collect();
-    Unit::new(
-        "ui",
-        "ui",
-        json!({
-            "sidebar_width": ui.sidebar_width,
-            "detail_width": ui.detail_width,
-            "detail_split": ui.detail_split.map(|x| x.get()),
-            "tables": tables,
-        }),
-    )
+/// The reason that something could not be read.
+enum ReadError {
+    NotFound,
+    BadRequest(&'static str),
+    Failed(String),
 }
 
-/// Read every unit from the cache.
-fn load_units(c: &Config) -> Result<BTreeMap<UnitKey, Arc<Unit>>, String> {
-    let mut units = vec![];
-    for release in list_releases(c, None, true).map_err(|e| e.to_string())? {
-        units.push(release_unit(&release));
-    }
-    for track in list_tracks(c, None).map_err(|e| e.to_string())? {
-        units.push(track_unit(&track));
-    }
-    for name in list_collages(c).map_err(|e| e.to_string())? {
-        let releases = get_collage_releases(c, &name).map_err(|e| e.to_string())?;
-        let releases: Vec<_> = releases.into_iter().map(|r| r.id).collect();
-        units.push(Unit::new("collage", &name, json!({"name": name, "releases": releases})));
-    }
-    for name in list_playlists(c).map_err(|e| e.to_string())? {
-        let Some(playlist) = get_playlist(c, &name).map_err(|e| e.to_string())? else {
-            continue;
-        };
-        let tracks = get_playlist_tracks(c, &name).map_err(|e| e.to_string())?;
-        let tracks: Vec<_> = tracks.into_iter().map(|t| t.id).collect();
-        let cover = playlist.cover_path.as_deref().and_then(file_version);
-        units.push(Unit::new(
-            "playlist",
-            &name,
-            json!({"name": name, "tracks": tracks, "cover": cover}),
-        ));
-    }
-    for (position, view) in c.web.views.iter().enumerate() {
-        units.push(view_unit(c, position, view));
-    }
-    units.push(ui_unit(&c.web.ui));
-    Ok(units
-        .into_iter()
-        .map(|unit| ((unit.kind, unit.id.clone()), unit))
-        .collect())
-}
-
-/// A write to the library. Each sets something to a value instead of changing it relative to what
-/// it is, so that a write which is sent twice has the effect of one.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum Mutation {
-    SetReleaseNew {
-        id: String,
-        value: bool,
-    },
-    SetReleaseFavorite {
-        id: String,
-        value: bool,
-    },
-    SetReleaseRating {
-        id: String,
-        value: Option<i64>,
-    },
-    DeleteRelease {
-        id: String,
-    },
-    DeleteReleaseCover {
-        id: String,
-    },
-    CreateCollage {
-        name: String,
-    },
-    RenameCollage {
-        name: String,
-        new_name: String,
-    },
-    DeleteCollage {
-        name: String,
-    },
-    AddReleaseToCollage {
-        name: String,
-        release: String,
-    },
-    RemoveReleaseFromCollage {
-        name: String,
-        release: String,
-    },
-    CreatePlaylist {
-        name: String,
-    },
-    RenamePlaylist {
-        name: String,
-        new_name: String,
-    },
-    DeletePlaylist {
-        name: String,
-    },
-    AddTrackToPlaylist {
-        name: String,
-        track: String,
-    },
-    RemoveTrackFromPlaylist {
-        name: String,
-        track: String,
-    },
-    DeletePlaylistCover {
-        name: String,
-    },
-    /// Set an option of `[web.ui]`: `key` is its path below that table. Null unsets the option.
-    SetUi {
-        key: String,
-        value: Value,
-    },
-}
-
-enum MutationError {
-    /// Another write holds the write lock. The browser sends the write again.
-    Busy,
-    /// The write cannot be made. The browser drops it and shows the reason.
-    Refused(String),
-}
-
-impl MutationError {
-    fn refused(e: impl fmt::Display) -> MutationError {
-        MutationError::Refused(e.to_string())
+impl From<CacheError> for ReadError {
+    fn from(e: CacheError) -> Self {
+        ReadError::Failed(e.to_string())
     }
 }
 
-/// The errors of the library are the reasons that a write cannot be made.
-impl<E: std::error::Error> From<E> for MutationError {
-    fn from(e: E) -> Self {
-        MutationError::Refused(e.to_string())
+impl From<JoinError> for ReadError {
+    fn from(e: JoinError) -> Self {
+        ReadError::Failed(e.to_string())
     }
 }
 
-impl IntoResponse for MutationError {
+impl From<io::Error> for ReadError {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::NotFound => ReadError::NotFound,
+            _ => ReadError::Failed(e.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for ReadError {
     fn into_response(self) -> Response {
         match self {
-            MutationError::Busy => (
+            ReadError::NotFound => StatusCode::NOT_FOUND.into_response(),
+            ReadError::BadRequest(reason) => (StatusCode::BAD_REQUEST, reason).into_response(),
+            ReadError::Failed(reason) => {
+                error!("Failed to answer a request: {reason}");
+                (StatusCode::INTERNAL_SERVER_ERROR, reason).into_response()
+            }
+        }
+    }
+}
+
+impl IntoResponse for WriteError {
+    fn into_response(self) -> Response {
+        match self {
+            WriteError::Busy => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 [(header::RETRY_AFTER, "1")],
                 Json(json!({"error": "The library is being written to. Try again."})),
             )
                 .into_response(),
-            MutationError::Refused(error) => {
+            WriteError::Refused(error) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": error}))).into_response()
             }
         }
     }
 }
 
-/// Make a write. Returns the new configuration if the write changed it.
-///
-/// The browser sends a write again when it does not hear back, so a write whose effect is already
-/// there succeeds: creating what exists, deleting what is gone, renaming what was renamed.
-fn apply_mutation(c: &Config, config_path: &Path, mutation: Mutation) -> Result<Option<Config>, MutationError> {
-    use MutationError::Refused;
-    let _lock = try_write_lock(c, WRITE_LOCK_TIMEOUT)?.ok_or(MutationError::Busy)?;
-    let has_release = |id: &str| Ok::<_, MutationError>(get_release(c, id)?.is_some());
-    let has_collage = |name: &str| Ok::<_, MutationError>(get_collage(c, name)?.is_some());
-    let has_playlist = |name: &str| Ok::<_, MutationError>(get_playlist(c, name)?.is_some());
-    match mutation {
-        Mutation::SetReleaseNew { id, value } => set_release_new(c, &id, value)?,
-        Mutation::SetReleaseFavorite { id, value } => set_release_favorite(c, &id, value)?,
-        Mutation::SetReleaseRating { id, value } => set_release_rating(c, &id, value)?,
-        Mutation::DeleteRelease { id } => {
-            if has_release(&id)? {
-                delete_release(c, &id)?;
-            }
-        }
-        Mutation::DeleteReleaseCover { id } => delete_release_cover_art(c, &id)?,
-        Mutation::CreateCollage { name } => {
-            validate_name(&name)?;
-            if !has_collage(&name)? {
-                create_collage(c, &name)?;
-            }
-        }
-        Mutation::RenameCollage { name, new_name } => {
-            validate_name(&new_name)?;
-            validate_name(&name)?;
-            if has_collage(&name)? || !has_collage(&new_name)? {
-                rename_collage(c, &name, &new_name)?;
-            }
-        }
-        Mutation::DeleteCollage { name } => {
-            validate_name(&name)?;
-            if has_collage(&name)? {
-                delete_collage(c, &name)?;
-            }
-        }
-        Mutation::AddReleaseToCollage { name, release } => {
-            validate_name(&name)?;
-            add_release_to_collage(c, &name, &release)?;
-        }
-        Mutation::RemoveReleaseFromCollage { name, release } => {
-            validate_name(&name)?;
-            remove_release_from_collage(c, &name, &release)?;
-        }
-        Mutation::CreatePlaylist { name } => {
-            validate_name(&name)?;
-            if !has_playlist(&name)? {
-                create_playlist(c, &name)?;
-            }
-        }
-        Mutation::RenamePlaylist { name, new_name } => {
-            validate_name(&new_name)?;
-            validate_name(&name)?;
-            if has_playlist(&name)? || !has_playlist(&new_name)? {
-                rename_playlist(c, &name, &new_name)?;
-            }
-        }
-        Mutation::DeletePlaylist { name } => {
-            validate_name(&name)?;
-            if has_playlist(&name)? {
-                delete_playlist(c, &name)?;
-            }
-        }
-        Mutation::AddTrackToPlaylist { name, track } => {
-            validate_name(&name)?;
-            add_track_to_playlist(c, &name, &track)?;
-        }
-        Mutation::RemoveTrackFromPlaylist { name, track } => {
-            validate_name(&name)?;
-            remove_track_from_playlist(c, &name, &track)?;
-        }
-        Mutation::DeletePlaylistCover { name } => {
-            validate_name(&name)?;
-            delete_playlist_cover_art(c, &name)?;
-        }
-        Mutation::SetUi { key, value } => return set_ui_option(config_path, &key, &value).map(Some).map_err(Refused),
-    }
-    Ok(None)
+#[derive(Serialize)]
+struct Snapshot<'a> {
+    schema: u32,
+    generation: u64,
+    units: Vec<&'a Unit>,
 }
 
-/// Collages and playlists are files, and their names are the names of the files.
-fn validate_name(name: &str) -> Result<(), MutationError> {
-    if name.trim().is_empty() || name.contains('/') || name.contains('\0') {
-        return Err(MutationError::Refused(format!("{name:?} is not a valid name")));
-    }
-    Ok(())
-}
-
-/// The table at a key of a table of the configuration file, created if it is not there.
-fn child_table<'a>(
-    parent: &'a mut dyn toml_edit::TableLike,
-    key: &str,
-) -> Result<&'a mut dyn toml_edit::TableLike, String> {
-    if !parent.contains_key(key) {
-        let mut table = toml_edit::Table::new();
-        // Written as `[web.ui]`, without a `[web]` of its own.
-        table.set_implicit(true);
-        parent.insert(key, toml_edit::Item::Table(table));
-    }
-    parent
-        .get_mut(key)
-        .and_then(toml_edit::Item::as_table_like_mut)
-        .ok_or_else(|| format!("`{key}` is not a table in the configuration file"))
-}
-
-fn toml_value(value: &Value) -> Result<toml_edit::Value, String> {
-    Ok(match value {
-        Value::Bool(x) => (*x).into(),
-        Value::Number(x) => match (x.as_i64(), x.as_f64()) {
-            (Some(x), _) => x.into(),
-            (None, Some(x)) => x.into(),
-            (None, None) => return Err(format!("{x} is not a number that the configuration can hold")),
-        },
-        Value::String(x) => x.as_str().into(),
-        Value::Array(xs) => {
-            let mut array = toml_edit::Array::new();
-            for x in xs {
-                array.push(toml_value(x)?);
-            }
-            array.into()
-        }
-        Value::Object(xs) => {
-            let mut table = toml_edit::InlineTable::new();
-            for (key, x) in xs {
-                table.insert(key, toml_value(x)?);
-            }
-            table.into()
-        }
-        Value::Null => return Err("null is not a value that the configuration can hold".to_owned()),
+async fn get_snapshot(State(server): State<Arc<Server>>) -> Response {
+    let library = server.units.library();
+    Json(Snapshot {
+        schema: SCHEMA,
+        generation: library.generation,
+        units: library.units.values().map(Arc::as_ref).collect(),
     })
+    .into_response()
 }
 
-/// Set an option of `[web.ui]` in the configuration file, and return the configuration that the
-/// file now holds. The caller holds the write lock.
-///
-/// Only the options of `[web.ui]` can be set, since the request comes from a browser. The rest of
-/// the file is kept as it was written, comments and all. The new file is parsed before it replaces
-/// the old one, so a value that the configuration rejects never reaches the file.
-fn set_ui_option(config_path: &Path, key: &str, value: &Value) -> Result<Config, String> {
-    let path: Vec<&str> = key.split('.').collect();
-    let settable = match path.as_slice() {
-        ["sidebar_width" | "detail_width" | "detail_split"] => true,
-        ["tables", kind, "columns" | "auto_columns" | "widths" | "sort"] => WEB_TABLE_KINDS.contains(kind),
-        _ => false,
-    };
-    if !settable {
-        return Err(format!("web.ui.{key} is not an option of the web app's interface"));
-    }
-
-    // Edit the file itself, and not a symlink to it.
-    let config_path =
-        fs::canonicalize(config_path).map_err(|e| format!("Failed to read the configuration file: {e}"))?;
-    let text = fs::read_to_string(&config_path).map_err(|e| format!("Failed to read the configuration file: {e}"))?;
-    let mut document: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| format!("Failed to read the configuration file: {e}"))?;
-    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
-    for key in ["web", "ui"].iter().chain(&path[..path.len() - 1]) {
-        table = child_table(table, key)?;
-    }
-    let option = path[path.len() - 1];
-    if value.is_null() {
-        table.remove(option);
-    } else {
-        let mut new = toml_value(value)?;
-        match table.get_mut(option) {
-            // Replace the value in place, which keeps the comments around the option.
-            Some(item) => {
-                if let Some(old) = item.as_value() {
-                    *new.decor_mut() = old.decor().clone();
-                }
-                *item = toml_edit::Item::Value(new);
-            }
-            None => {
-                table.insert(option, toml_edit::Item::Value(new));
-            }
-        }
-    }
-
-    let unwritable = |e: io::Error| {
-        format!(
-            "Failed to write the configuration file ({}): {e}. The setting was not saved.",
-            config_path.display()
-        )
-    };
-    let metadata = fs::metadata(&config_path).map_err(unwritable)?;
-    if metadata.permissions().readonly() {
-        return Err(unwritable(io::Error::from(io::ErrorKind::PermissionDenied)));
-    }
-    let mut temporary = config_path.clone().into_os_string();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    fs::write(&temporary, document.to_string()).map_err(unwritable)?;
-    // The configuration file may be private: the file that replaces it is as private.
-    fs::set_permissions(&temporary, metadata.permissions()).map_err(unwritable)?;
-    let config = match Config::parse(Some(&temporary)) {
-        Ok(config) => config,
-        Err(e) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(e
-                .to_string()
-                .replace(&temporary.display().to_string(), &config_path.display().to_string()));
-        }
-    };
-    fs::rename(&temporary, &config_path).map_err(|e| {
-        let _ = fs::remove_file(&temporary);
-        unwritable(e)
-    })?;
-    info!("Set web.ui.{key} in the configuration file");
-    Ok(config)
+#[derive(Serialize)]
+struct Manifest<'a> {
+    schema: u32,
+    generation: u64,
+    /// The hash of each unit, by its kind and ID.
+    units: BTreeMap<UnitKind, BTreeMap<&'a str, &'a str>>,
 }
 
-/// Run a write on a blocking thread, then load what it changed and answer with it.
+async fn get_manifest(State(server): State<Arc<Server>>) -> Response {
+    let library = server.units.library();
+    let mut units: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for (key, unit) in &library.units {
+        units
+            .entry(key.kind)
+            .or_default()
+            .insert(key.id.as_str(), unit.hash.as_str());
+    }
+    Json(Manifest {
+        schema: SCHEMA,
+        generation: library.generation,
+        units,
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct UnitsRequest {
+    units: Vec<RequestedUnit>,
+}
+
+/// The key of a unit that a browser asks for. A tab that was opened on another version of the app
+/// may ask for a kind of unit that this version does not have.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RequestedUnit {
+    Known(UnitKey),
+    Unknown { kind: String, id: String },
+}
+
+#[derive(Serialize)]
+struct UnitsAnswer {
+    generation: u64,
+    units: Vec<Arc<Unit>>,
+    /// The requested units that do not exist.
+    deleted: Vec<RequestedUnit>,
+}
+
+async fn post_units(State(server): State<Arc<Server>>, Json(request): Json<UnitsRequest>) -> Json<UnitsAnswer> {
+    let library = server.units.library();
+    let mut answer = UnitsAnswer {
+        generation: library.generation,
+        units: vec![],
+        deleted: vec![],
+    };
+    for requested in request.units {
+        let found = match &requested {
+            RequestedUnit::Known(key) => library.units.get(key),
+            RequestedUnit::Unknown { .. } => None,
+        };
+        match found {
+            Some(unit) => answer.units.push(unit.clone()),
+            None => answer.deleted.push(requested),
+        }
+    }
+    Json(answer)
+}
+
+async fn get_events(State(server): State<Arc<Server>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let json_event = |event: Event, data: Value| Ok(event.data(data.to_string()));
+    let changes = BroadcastStream::new(server.units.subscribe()).map(move |message| match message {
+        Ok(event) => json_event(Event::default(), json!(event)),
+        // The browser fell behind, so it has to compare against the manifest.
+        Err(BroadcastStreamRecvError::Lagged(_)) => json_event(Event::default().event("resync"), json!({})),
+    });
+    let hello = json_event(
+        Event::default().event("hello"),
+        json!({"schema": SCHEMA, "generation": server.units.library().generation}),
+    );
+    Sse::new(tokio_stream::once(hello).chain(changes)).keep_alive(KeepAlive::default())
+}
+
+/// Make a write, then load what it changed and answer with it.
 async fn write(
-    server: &Arc<Server>,
-    apply: impl FnOnce(&Config, &Path) -> Result<Option<Config>, MutationError> + Send + 'static,
-) -> Response {
-    let generation = server.library().generation;
-    let c = server.config();
-    let config_path = server.config_path.clone();
-    let result = tokio::task::spawn_blocking(move || apply(&c, &config_path)).await;
-    match result {
-        Ok(Ok(new_config)) => {
-            if let Some(new_config) = new_config {
-                *server.config.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(new_config);
-            }
+    server: Arc<Server>,
+    apply: impl FnOnce(&Server) -> Result<(), WriteError> + Send + 'static,
+) -> Result<Json<Changes>, WriteError> {
+    let write = move || {
+        let generation = server.units.library().generation;
+        apply(&server)?;
+        if let Err(e) = server.refresh() {
+            error!("Failed to load the library after a write: {e}");
         }
-        Ok(Err(e)) => return e.into_response(),
-        Err(e) => return MutationError::refused(e).into_response(),
-    }
-    if let Err(e) = server.refresh().await {
-        error!("Failed to load the library after a write: {e}");
-    }
-    Json(server.changes_since(generation)).into_response()
-}
-
-async fn post_mutation(State(server): State<Arc<Server>>, Json(mutation): Json<Mutation>) -> Response {
-    debug!("Write from the browser: {mutation:?}");
-    write(&server, move |c, config_path| apply_mutation(c, config_path, mutation)).await
-}
-
-/// Set a cover art from the bytes of an upload. The library takes cover arts as files, so the
-/// upload is written into the cache directory first.
-fn set_cover(
-    c: &Config,
-    headers: &HeaderMap,
-    image: &[u8],
-    set: impl FnOnce(&Path) -> Result<(), MutationError>,
-) -> Result<Option<Config>, MutationError> {
-    let extension = match headers.get(header::CONTENT_TYPE).and_then(|x| x.to_str().ok()) {
-        Some("image/jpeg") => "jpg",
-        Some("image/png") => "png",
-        other => {
-            return Err(MutationError::Refused(format!(
-                "A cover art must be a JPEG or a PNG image: got {}",
-                other.unwrap_or("no content type")
-            )));
-        }
+        Ok(Json(server.units.changes_since(generation)))
     };
-    let _lock = try_write_lock(c, WRITE_LOCK_TIMEOUT)
-        .map_err(MutationError::refused)?
-        .ok_or(MutationError::Busy)?;
-    let upload = c.cache_dir.join(format!("web-upload.{extension}"));
-    fs::write(&upload, image).map_err(MutationError::refused)?;
-    let result = set(&upload);
-    let _ = fs::remove_file(&upload);
-    result.map(|()| None)
+    // A write that panics is refused. The browser would send it again forever if the server failed.
+    spawn_blocking(write).await?
+}
+
+async fn post_mutation(
+    State(server): State<Arc<Server>>,
+    Json(mutation): Json<Mutation>,
+) -> Result<Json<Changes>, WriteError> {
+    debug!("Write from the browser: {mutation:?}");
+    write(server, move |server| apply_mutation(server, mutation)).await
+}
+
+fn cover_upload<'a>(headers: &'a HeaderMap, image: &'a [u8]) -> CoverUpload<'a> {
+    CoverUpload {
+        content_type: headers.get(header::CONTENT_TYPE).and_then(|x| x.to_str().ok()),
+        image,
+    }
 }
 
 async fn put_release_cover(
@@ -866,11 +450,9 @@ async fn put_release_cover(
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
     image: Bytes,
-) -> Response {
-    write(&server, move |c, _| {
-        set_cover(c, &headers, &image, |path| {
-            set_release_cover_art(c, &id, path).map_err(MutationError::refused)
-        })
+) -> Result<Json<Changes>, WriteError> {
+    write(server, move |server| {
+        set_release_cover(&server.config(), &id, &cover_upload(&headers, &image))
     })
     .await
 }
@@ -880,63 +462,31 @@ async fn put_playlist_cover(
     UrlPath(name): UrlPath<String>,
     headers: HeaderMap,
     image: Bytes,
-) -> Response {
-    write(&server, move |c, _| {
-        validate_name(&name)?;
-        set_cover(c, &headers, &image, |path| {
-            set_playlist_cover_art(c, &name, path).map_err(MutationError::refused)
-        })
+) -> Result<Json<Changes>, WriteError> {
+    write(server, move |server| {
+        set_playlist_cover(&server.config(), &name, &cover_upload(&headers, &image))
     })
     .await
 }
 
-async fn get_snapshot(State(server): State<Arc<Server>>) -> Response {
-    let library = server.library();
-    let units: Vec<&Unit> = library.units.values().map(Arc::as_ref).collect();
-    Json(json!({"schema": SCHEMA, "generation": library.generation, "units": units})).into_response()
+async fn delete_release_cover(
+    State(server): State<Arc<Server>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Changes>, WriteError> {
+    write(server, move |server| {
+        apply_mutation(server, Mutation::DeleteReleaseCover { id })
+    })
+    .await
 }
 
-async fn get_manifest(State(server): State<Arc<Server>>) -> Response {
-    let library = server.library();
-    let mut manifest: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
-    for unit in library.units.values() {
-        manifest.entry(unit.kind).or_default().insert(&unit.id, &unit.hash);
-    }
-    Json(json!({"schema": SCHEMA, "generation": library.generation, "units": manifest})).into_response()
-}
-
-#[derive(Deserialize)]
-struct UnitsRequest {
-    units: Vec<UnitRef>,
-}
-
-/// Fetch units by their IDs. The ones that no longer exist are returned as `deleted`.
-async fn post_units(State(server): State<Arc<Server>>, Json(request): Json<UnitsRequest>) -> Response {
-    let library = server.library();
-    let mut units: Vec<&Unit> = vec![];
-    let mut deleted = vec![];
-    for unit in &request.units {
-        let found = kind_of(&unit.kind).and_then(|kind| library.units.get(&(kind, unit.id.clone())));
-        match found {
-            Some(found) => units.push(found),
-            None => deleted.push(unit),
-        }
-    }
-    Json(json!({"generation": library.generation, "units": units, "deleted": deleted})).into_response()
-}
-
-async fn get_events(State(server): State<Arc<Server>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let changes = BroadcastStream::new(server.events.subscribe()).map(|message| {
-        Ok(match message {
-            Ok(change) => Event::default().data(change),
-            // The browser fell behind, so it has to compare against the manifest.
-            Err(BroadcastStreamRecvError::Lagged(_)) => Event::default().event("resync").data("{}"),
-        })
-    });
-    let hello = Event::default()
-        .event("hello")
-        .data(json!({"schema": SCHEMA, "generation": server.library().generation}).to_string());
-    Sse::new(tokio_stream::once(Ok(hello)).chain(changes)).keep_alive(KeepAlive::default())
+async fn delete_playlist_cover(
+    State(server): State<Arc<Server>>,
+    UrlPath(name): UrlPath<String>,
+) -> Result<Json<Changes>, WriteError> {
+    write(server, move |server| {
+        apply_mutation(server, Mutation::DeletePlaylistCover { name })
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -945,101 +495,36 @@ struct CoverQuery {
     size: Option<u32>,
 }
 
-fn image_content_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|x| x.to_str())
-        .map(str::to_lowercase)
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        _ => "application/octet-stream",
-    }
-}
-
-/// The bytes and the content type of a cover art, or of its thumbnail.
-///
-/// A thumbnail is made the first time that it is asked for and kept in the cache directory, under
-/// the version of the cover art that it was made from. Like the read cache, the thumbnails can be
-/// deleted at any time. A cover art that cannot be made smaller is served as it is.
-fn read_cover(c: &Config, path: &Path, size: Option<u32>) -> io::Result<(Vec<u8>, &'static str)> {
-    let original = |path: &Path| Ok((fs::read(path)?, image_content_type(path)));
-    let Some(size) = size else {
-        return original(path);
-    };
-    let Some(version) = file_version(path) else {
-        return Err(io::ErrorKind::NotFound.into());
-    };
-    let thumbnail_path = c.web_thumbnails_dir().join(format!("{version}-{size}.jpg"));
-    if let Ok(thumbnail) = fs::read(&thumbnail_path) {
-        return Ok((thumbnail, "image/jpeg"));
-    }
-    let image = match image::open(path) {
-        Ok(image) if image.width() > size || image.height() > size => image,
-        Ok(_) => return original(path),
-        Err(e) => {
-            debug!("Failed to make a thumbnail of {}: {e}", path.display());
-            return original(path);
-        }
-    };
-    let thumbnail = image
-        .resize_to_fill(size, size, image::imageops::FilterType::Triangle)
-        .into_rgb8();
-    let mut encoded = vec![];
-    if let Err(e) = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 85).encode_image(&thumbnail) {
-        debug!("Failed to make a thumbnail of {}: {e}", path.display());
-        return original(path);
-    }
-    // Two requests can make the same thumbnail at once, so each writes its own file and moves it
-    // into place.
-    fs::create_dir_all(c.web_thumbnails_dir())?;
-    let temporary = c
-        .web_thumbnails_dir()
-        .join(format!(".{version}-{size}.{}.tmp", uuid::Uuid::now_v7()));
-    fs::write(&temporary, &encoded)?;
-    fs::rename(&temporary, &thumbnail_path)?;
-    Ok((encoded, "image/jpeg"))
-}
-
 /// Serve the cover art that `find` returns the path of.
 async fn serve_cover(
-    server: &Arc<Server>,
+    server: Arc<Server>,
     size: Option<u32>,
-    find: impl FnOnce(&Config) -> Option<PathBuf> + Send + 'static,
-) -> Response {
+    find: impl FnOnce(&Config) -> Result<Option<PathBuf>, CacheError> + Send + 'static,
+) -> Result<Response, ReadError> {
     if size.is_some_and(|size| !THUMBNAIL_SIZES.contains(&size)) {
-        return (StatusCode::BAD_REQUEST, "No thumbnails of that size").into_response();
+        return Err(ReadError::BadRequest("No thumbnails of that size"));
     }
-    let c = server.config();
-    let cover = tokio::task::spawn_blocking(move || find(&c).map(|path| read_cover(&c, &path, size))).await;
-    match cover {
-        Ok(Some(Ok((image, content_type)))) => (
-            [
-                (header::CONTENT_TYPE, content_type),
-                // The URL of a cover art has its version in it, so a changed cover art has
-                // another URL.
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-            ],
-            image,
-        )
-            .into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Some(Err(e))) if e.kind() == io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
-        Ok(Some(Err(e))) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    let read = move || {
+        let c = server.config();
+        let path = find(&c)?.ok_or(ReadError::NotFound)?;
+        Ok::<_, ReadError>(read_cover(&c, &path, size)?)
+    };
+    let cover = spawn_blocking(read).await??;
+    let headers = [
+        (header::CONTENT_TYPE, cover.content_type),
+        // The URL of a cover art has its version in it, so a changed cover art has another URL.
+        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+    ];
+    Ok((headers, cover.image).into_response())
 }
 
 async fn get_release_cover(
     State(server): State<Arc<Server>>,
     UrlPath(id): UrlPath<String>,
     Query(query): Query<CoverQuery>,
-) -> Response {
-    serve_cover(&server, query.size, move |c| {
-        get_release(c, &id).ok().flatten()?.cover_image_path
+) -> Result<Response, ReadError> {
+    serve_cover(server, query.size, move |c| {
+        Ok(get_release(c, &id)?.and_then(|release| release.cover_image_path))
     })
     .await
 }
@@ -1048,23 +533,9 @@ async fn get_playlist_cover(
     State(server): State<Arc<Server>>,
     UrlPath(name): UrlPath<String>,
     Query(query): Query<CoverQuery>,
-) -> Response {
-    serve_cover(&server, query.size, move |c| {
-        get_playlist(c, &name).ok().flatten()?.cover_path
-    })
-    .await
-}
-
-async fn delete_release_cover(State(server): State<Arc<Server>>, UrlPath(id): UrlPath<String>) -> Response {
-    write(&server, move |c, config_path| {
-        apply_mutation(c, config_path, Mutation::DeleteReleaseCover { id })
-    })
-    .await
-}
-
-async fn delete_playlist_cover(State(server): State<Arc<Server>>, UrlPath(name): UrlPath<String>) -> Response {
-    write(&server, move |c, config_path| {
-        apply_mutation(c, config_path, Mutation::DeletePlaylistCover { name })
+) -> Result<Response, ReadError> {
+    serve_cover(server, query.size, move |c| {
+        Ok(get_playlist(c, &name)?.and_then(|playlist| playlist.cover_path))
     })
     .await
 }
@@ -1074,14 +545,11 @@ async fn get_track_audio(
     State(server): State<Arc<Server>>,
     UrlPath(id): UrlPath<String>,
     request: Request,
-) -> Response {
-    let c = server.config();
-    let track = tokio::task::spawn_blocking(move || get_track(&c, &id)).await;
-    let Ok(Ok(Some(track))) = track else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+) -> Result<Response, ReadError> {
+    let track = spawn_blocking(move || get_track(&server.config(), &id)).await??;
+    let track = track.ok_or(ReadError::NotFound)?;
     match ServeFile::new(&track.source_path).oneshot(request).await {
-        Ok(response) => response.map(Body::new),
+        Ok(response) => Ok(response.map(Body::new)),
         Err(e) => match e {},
     }
 }
@@ -1102,7 +570,7 @@ fn bundle_content_type(path: &str) -> &'static str {
 
 /// Serve the browser bundle. The app routes in the browser, so every path that is not a file of
 /// the bundle is the app itself.
-async fn get_bundle(method: Method, uri: axum::http::Uri, headers: HeaderMap) -> Response {
+async fn get_bundle(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path.starts_with("api/") || !matches!(method, Method::GET | Method::HEAD) {
         return StatusCode::NOT_FOUND.into_response();
@@ -1211,42 +679,6 @@ fn router(server: Arc<Server>) -> Router {
         .with_state(server)
 }
 
-/// Reload the units whenever another process commits to the cache.
-fn watch_cache(server: Arc<Server>, runtime: tokio::runtime::Handle) {
-    std::thread::spawn(move || {
-        // The connection, with the inode of the database that it is open on: the cache is replaced
-        // by a new file when it is invalidated.
-        let mut connection = None;
-        let mut seen: Option<(u64, i64)> = None;
-        loop {
-            std::thread::sleep(CACHE_POLL_INTERVAL);
-            let c = server.config();
-            let Ok(inode) = fs::metadata(c.cache_database_path()).map(|m| m.ino()) else {
-                continue;
-            };
-            if seen.is_none_or(|(seen_inode, _)| seen_inode != inode) {
-                connection = connect(&c).ok();
-            }
-            let Some(conn) = &connection else { continue };
-            let Ok(version) = conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)) else {
-                connection = None;
-                continue;
-            };
-            // The first look loads the library too: it may have changed between the load that the
-            // server started with and this look.
-            if seen != Some((inode, version)) {
-                let server = server.clone();
-                runtime.spawn(async move {
-                    if let Err(e) = server.refresh().await {
-                        error!("Failed to load the library after the cache changed: {e}");
-                    }
-                });
-            }
-            seen = Some((inode, version));
-        }
-    });
-}
-
 /// Serve the web app until the process is signalled to stop.
 ///
 /// `config_path` is the configuration file that `c` was parsed from. The server writes the options
@@ -1254,40 +686,34 @@ fn watch_cache(server: Arc<Server>, runtime: tokio::runtime::Handle) {
 /// starts.
 pub fn serve_web(c: Config, config_path: PathBuf) -> Result<(), WebError> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    runtime.block_on(async move {
-        let address = if c.web.host.contains(':') {
-            format!("[{}]:{}", c.web.host, c.web.port)
-        } else {
-            format!("{}:{}", c.web.host, c.web.port)
-        };
-        let listener = tokio::net::TcpListener::bind(&address)
-            .await
-            .map_err(|source| WebError::Bind {
-                address: address.clone(),
-                source,
-            })?;
-        let server = Arc::new(Server {
-            config: RwLock::new(Arc::new(c)),
-            config_path,
-            library: RwLock::default(),
-            history: Mutex::default(),
-            refreshing: tokio::sync::Mutex::new(()),
-            events: broadcast::channel(1024).0,
-        });
-        if let Err(e) = server.refresh().await {
-            error!("Failed to load the library: {e}");
-        }
-        watch_cache(server.clone(), tokio::runtime::Handle::current());
-        // Pick up what changed in the source directory while no one was looking. The watch above
-        // sees the update.
-        let c = server.config();
-        std::thread::spawn(move || {
-            if let Err(e) = update_cache(&c, false, false) {
-                error!("Failed to update the read cache after starting the web app: {e}");
-            }
-        });
+    let address = if c.web.host.contains(':') {
+        format!("[{}]:{}", c.web.host, c.web.port)
+    } else {
+        format!("{}:{}", c.web.host, c.web.port)
+    };
+    let listener = runtime
+        .block_on(TcpListener::bind(&address))
+        .map_err(|source| WebError::Bind {
+            address: address.clone(),
+            source,
+        })?;
 
-        use tokio::signal::unix::{SignalKind, signal};
+    let server = Arc::new(Server::new(c, config_path));
+    if let Err(e) = server.refresh() {
+        error!("Failed to load the library: {e}");
+    }
+    let watched = server.clone();
+    thread::spawn(move || watch_cache(&watched));
+    // Pick up what changed in the source directory while no one was looking. The watch above sees
+    // the update.
+    let c = server.config();
+    thread::spawn(move || {
+        if let Err(e) = update_cache(&c, false, false) {
+            error!("Failed to update the read cache after starting the web app: {e}");
+        }
+    });
+
+    let served = runtime.block_on(async {
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut terminate = signal(SignalKind::terminate())?;
         let mut reload = signal(SignalKind::user_defined2())?;
@@ -1297,50 +723,20 @@ pub fn serve_web(c: Config, config_path: PathBuf) -> Result<(), WebError> {
         // cache, and the server keeps serving meanwhile.
         tokio::spawn(async move {
             while reload.recv().await.is_some() {
-                reload_config(&server).await;
+                let server = server.clone();
+                if let Err(e) = spawn_blocking(move || server.reload()).await {
+                    error!("Failed to reload the configuration of the web app: {e}");
+                }
             }
         });
         tokio::select! {
-            result = axum::serve(listener, app) => Ok(result?),
+            result = axum::serve(listener, app) => result,
             // The event streams never end, so the server does not wait for its connections.
             _ = interrupt.recv() => Ok(()),
             _ = terminate.recv() => Ok(()),
         }
-    })
-}
-
-/// Read the configuration file again. An invalid configuration is rejected, and the server keeps
-/// the one that it has.
-async fn reload_config(server: &Arc<Server>) {
-    let config_path = server.config_path.clone();
-    match tokio::task::spawn_blocking(move || Config::parse(Some(&config_path))).await {
-        Ok(Ok(config)) => {
-            let current = server.config();
-            if (&config.web.host, config.web.port) != (&current.web.host, current.web.port) {
-                warn!("The address of the web app changed in the configuration: restart the web app to move it");
-            }
-            let config = Arc::new(config);
-            *server.config.write().unwrap_or_else(PoisonError::into_inner) = config.clone();
-            info!("Reloaded the configuration of the web app");
-            // The cache is derived from the configuration: drop it if the new configuration
-            // invalidates it, and pick up whatever the new configuration changes in it.
-            let updated = tokio::task::spawn_blocking(move || {
-                maybe_invalidate_cache_database(&config)?;
-                update_cache(&config, false, false)
-            })
-            .await;
-            match updated {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => error!("Failed to update the read cache after reloading the configuration: {e}"),
-                Err(e) => error!("Failed to update the read cache after reloading the configuration: {e}"),
-            }
-            if let Err(e) = server.refresh().await {
-                error!("Failed to load the library after reloading the configuration: {e}");
-            }
-        }
-        Ok(Err(e)) => error!("Failed to reload the configuration of the web app: {e}"),
-        Err(e) => error!("Failed to reload the configuration of the web app: {e}"),
-    }
+    });
+    Ok(served?)
 }
 
 /// Signal the running web app to reload its configuration. Returns its PID, if it is running.
