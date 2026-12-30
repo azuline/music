@@ -309,9 +309,9 @@ export function LevelSlider(props: {
       step={props.step ?? 1}
       onChange={props.onChange}
       formatOptions={props.format}
-      className={cx("group touch-none", styles.slider, props.className)}
+      className={cx("touch-none", styles.slider, props.className)}
     >
-      <SliderTrack className="relative h-full w-full cursor-pointer">
+      <SliderTrack className="group relative h-full w-full cursor-pointer">
         {({ state }) => (
           <>
             <div className={cx("absolute inset-x-0 top-1/2 -translate-y-1/2 rounded-full", styles.rail)} />
