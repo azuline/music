@@ -49,9 +49,12 @@ third shows the selected release: its tracks on top, and its metadata below, on 
 - Click a row to select it. The arrow keys move the selection.
 - Double-click a row, or press Enter, to play it.
 - Press `/` to filter the list. The filter searches as you type.
-- Click a column header to sort by it. Right-click the header to choose the columns.
+- Click a column header to sort by it. Right-click the header, or use the columns button at the top
+  right of the list, to choose the columns.
 - Drag the borders between the columns, and the borders of the column headers, to resize them.
 - Right-click a row for the actions on it.
+- Every control works from the keyboard: Tab moves between the panes and the controls, the arrow
+  keys move within a table, a list, or a menu, and Space plays and pauses.
 
 The tracks table shows the artists of the tracks when they differ from the artists of the release,
 and the album when the tracks come from more than one release.

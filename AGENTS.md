@@ -36,6 +36,11 @@ Rust is the only implementation; see "Language Choice" in `docs/ARCHITECTURE.md`
   binary embeds and which is not committed. Its dependencies are the tarballs of `web/vendor/`,
   installed offline; to add one, add its tarball and those of its dependencies. It is typechecked
   by `tsc` and linted by `oxlint`; it has no formatter.
+  Every control of the interface (a button, a link, a field, a slider, a list, a table, a menu, a
+  dialog) is a component of React Aria, never a bare element with handlers and roles of its own.
+  The controls are styled in `web/src/ui.tsx`, and the layouts compose them. The styles are the
+  utilities of Tailwind, written on the elements; `web/src/app.css` holds only the theme, and takes
+  no class for a component.
 - `Cargo.toml` is the source of truth for the version (`[workspace.package]`) and the dependencies.
 - `music-py/src/<module>.rs` binds the library into the `music._rust` extension module. Declare each
   binding in `music-py/music/_rust.pyi`; `make typecheck` fails if the stub and the module disagree.
