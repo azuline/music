@@ -53,8 +53,17 @@
   --color-pending: #f0b83f;
   --color-failed: #ff6a5c;
 
-  --ease-screen: cubic-bezier(0.37, 0, 0.63, 1);
-  --animate-screen: screen 0.18s var(--ease-screen);
+  /* Motion. What appears settles quickly; what leaves is quicker, and does not linger. */
+  --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-leave: cubic-bezier(0.4, 0, 1, 1);
+  --animate-screen: screen 0.26s var(--ease-settle);
+  --animate-pop: pop 0.14s var(--ease-settle);
+  --animate-pop-out: fade 0.1s var(--ease-leave) reverse forwards;
+  --animate-fade: fade 0.18s ease-out;
+  --animate-fade-out: fade 0.14s var(--ease-leave) reverse forwards;
+  --animate-rise: rise 0.22s var(--ease-settle);
+  --animate-sheet: sheet 0.36s var(--ease-settle);
+  --animate-sheet-out: sheet-out 0.22s var(--ease-leave) forwards;
 
   --shadow-popover: 0 14px 44px #000c;
   --shadow-dock: 0 10px 34px #000a;
@@ -62,7 +71,39 @@
   @keyframes screen {
     from {
       opacity: 0;
-      transform: scale(0.97);
+      transform: scale(0.985);
+    }
+  }
+
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.98);
+    }
+  }
+
+  @keyframes sheet {
+    from {
+      transform: translateY(100%);
+    }
+  }
+
+  @keyframes sheet-out {
+    to {
+      transform: translateY(100%);
     }
   }
 }
@@ -92,6 +133,16 @@
     font-weight: var(--font-weight-normal);
     font-variant-numeric: tabular-nums;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* For those who ask for less motion, what changes does so at once. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 1ms !important;
+      transition-duration: 1ms !important;
+    }
   }
 }
 
