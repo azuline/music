@@ -222,6 +222,43 @@ entity = "artist"
 matcher = "genre:^K-Pop$"
 path_templates.release = "{{ releasedate.year }}. {{ releasetitle }}"
 
+# The web app, which `music web serve` serves. See WEB_APP.md for more details.
+[web]
+# The address and the port that the web app listens on. The web app has no
+# login: anyone who can reach this address can read and change the library. It
+# listens on this computer only by default; to reach it from other devices, set
+# the address of a private network interface, such as a Tailscale address.
+# These two options are applied when the server starts, not on reload.
+host = "127.0.0.1"
+port = 6871
+# The hostnames that the web app answers to. A request with any other `Host`
+# header is refused. By default, every hostname is answered.
+allowed_hosts = ["music.example.ts.net"]
+
+# The views in the sidebar of the web app. By default, the views of the
+# virtual filesystem are used. As soon as one view is defined here, the views
+# defined here replace them. `name`, `entity`, and `matcher` mean what they
+# mean in `[[vfs.views]]`.
+[[web.views]]
+name = "Releases"
+entity = "release"
+
+# The widths of the panes and the columns, sorts, and column widths of the
+# tables of the web app. The web app writes these options itself when you
+# resize a pane or change a table in the browser, and keeps the comments and
+# the formatting of the rest of this file. You can also edit them by hand.
+[web.ui]
+sidebar_width = 180
+detail_width = 420
+# The share of the final column that the tracks table may take.
+detail_split = 0.6
+
+# One table per kind: `releases` and `tracks`.
+[web.ui.tables.releases]
+columns = ["cover", "title", "artists", "year", "genres", "rating", "favorite"]
+sort = ["-added_at"]
+widths = { artists = 240 }
+
 # Stored metadata rules, which are run by the `music rules run-stored` command.
 # See METADATA_TOOLS.md for more details.
 [[stored_metadata_rules]]
@@ -236,6 +273,9 @@ The configuration file is read when a command starts.
 A mounted virtual filesystem applies a changed configuration file without being remounted when you
 run `music fs reload`. See
 [Reloading the Configuration](./VIRTUAL_FILESYSTEM.md#reloading-the-configuration).
+
+A running web app applies a changed configuration file when you run `music web reload`, except for
+`web.host` and `web.port`, which need a restart. See [Using the Web App](./WEB_APP.md).
 
 A running cache watcher does not pick up changes to the configuration file until it is restarted.
 

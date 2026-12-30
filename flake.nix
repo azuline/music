@@ -57,6 +57,14 @@
                 pkgs.rustc
                 pkgs.clippy
                 pkgs.rustfmt
+                # The toolchain of the web app's browser bundle, `web/`. Its JavaScript
+                # dependencies are the tarballs of `web/vendor/`.
+                pkgs.nodejs
+                pkgs.pnpm
+                pkgs.esbuild
+                pkgs.tailwindcss_4
+                pkgs.typescript
+                pkgs.oxlint
               ];
             })
           ];

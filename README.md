@@ -200,6 +200,7 @@ The following documents cover each topic in more depth:
 - [Configuration](./docs/CONFIGURATION.md)
 - [Available Commands](./docs/AVAILABLE_COMMANDS.md)
 - [Browsing the Virtual Filesystem](./docs/VIRTUAL_FILESYSTEM.md)
+- [Using the Web App](./docs/WEB_APP.md)
 - [Managing Releases](./docs/RELEASES.md)
 - [Managing Playlists & Collages](./docs/PLAYLISTS_COLLAGES.md)
 - [Improving Your Music Metadata](./docs/METADATA_TOOLS.md)

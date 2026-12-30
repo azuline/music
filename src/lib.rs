@@ -19,3 +19,5 @@ pub mod testing;
 pub mod tracks;
 pub mod virtualfs;
 pub mod watcher;
+#[cfg(feature = "web")]
+pub mod web;

@@ -427,6 +427,10 @@ enum Command {
     /// Manage the virtual filesystem.
     #[command(subcommand)]
     Fs(FsCommand),
+    /// Manage the web app.
+    #[cfg(feature = "web")]
+    #[command(subcommand)]
+    Web(WebCommand),
     /// Rewrite the tags of a release's tracks in Music's canonical format, move its embedded cover
     /// arts into an external cover art file, and rename its source directory and files per the
     /// source path templates. Accepts a release's UUID/path. If no release is specified, all
@@ -525,6 +529,24 @@ enum FsCommand {
     Reload,
     /// Unmount the virtual filesystem.
     Unmount,
+}
+
+#[cfg(feature = "web")]
+#[derive(Debug, Subcommand)]
+enum WebCommand {
+    /// Serve the web app.
+    Serve {
+        /// Run the server in the foreground (default: daemon).
+        #[arg(long, short)]
+        foreground: bool,
+        /// Set on the daemon process that this command starts.
+        #[arg(long, hide = true)]
+        daemonized: bool,
+    },
+    /// Reload the configuration of the running web app, without restarting it.
+    Reload,
+    /// Stop the running web app.
+    Stop,
 }
 
 /// The options of the commands that edit text, for editing it without $EDITOR.
@@ -787,6 +809,8 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
         Command::Config(command) => config_command(&ctx, command),
         Command::Cache(command) => cache_command(&ctx, command),
         Command::Fs(command) => fs_command(ctx, command),
+        #[cfg(feature = "web")]
+        Command::Web(command) => web_command(ctx, command),
         Command::Reflush {
             release,
             rename,
@@ -941,6 +965,36 @@ fn fs_command(ctx: Context, command: FsCommand) -> Result<()> {
         }
         FsCommand::Unmount => {
             unmount_virtualfs(&ctx.config);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "web")]
+fn web_command(ctx: Context, command: WebCommand) -> Result<()> {
+    use crate::web::{reload_web, serve_web, stop_web};
+    match command {
+        WebCommand::Serve { foreground, daemonized } => {
+            if !foreground && !daemonize(&ctx, daemonized, Some(&ctx.config.web_pid_path()))? {
+                return Ok(());
+            }
+            let config_path = ctx.config_path.unwrap_or_else(crate::config::config_path);
+            serve_web(ctx.config, config_path).map_err(|e| CliError::Failure(e.to_string()))
+        }
+        WebCommand::Reload => {
+            let Some(pid) = reload_web(&ctx.config) else {
+                info!("No-Op: No known web app running");
+                std::process::exit(1);
+            };
+            info!("Signalled the web app at process {pid} to reload its configuration");
+            Ok(())
+        }
+        WebCommand::Stop => {
+            let Some(pid) = stop_web(&ctx.config) else {
+                info!("No-Op: No known web app running");
+                std::process::exit(1);
+            };
+            info!("Stopped the web app at process {pid}");
             Ok(())
         }
     }

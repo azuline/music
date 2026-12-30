@@ -10,7 +10,7 @@ All tooling runs inside the Nix dev shell.
 ```bash
 nix develop --command make check      # typecheck + test + lintcheck; run before pushing
 nix develop --command make lint       # autoformat: cargo fmt, clippy --fix, ruff, prettier
-nix develop --command make build      # build the Rust extension module into music-py/music/_rust.so
+nix develop --command make build      # build the web bundle, the binary, and music-py/music/_rust.so
 nix develop --command make snapshot   # rewrite tests/cli/snapshots after an intended output change
 nix develop --command cargo test      # the Rust tests alone; add `--test cli` or a filter to narrow
 ```
@@ -29,6 +29,11 @@ Rust is the only implementation; see "Language Choice" in `docs/ARCHITECTURE.md`
 - The root package, `music`, is the library and the one `music` binary. `src/<module>.rs` is a
   module of the library. `src/cli.rs` (with `src/cli/`), `src/virtualfs.rs`, and `src/watcher.rs`
   are the frontends, which are subcommands of the binary. Do not add another crate or binary.
+- `src/web.rs` is the server of the web app, behind the default `web` feature. `web/` is its
+  browser application: TypeScript and React, bundled by `web/build.sh` into `web/dist`, which the
+  binary embeds and which is not committed. Its dependencies are the tarballs of `web/vendor/`,
+  installed offline; to add one, add its tarball and those of its dependencies. It is typechecked
+  by `tsc` and linted by `oxlint`; it has no formatter.
 - `Cargo.toml` is the source of truth for the version (`[workspace.package]`) and the dependencies.
 - `music-py/src/<module>.rs` binds the library into the `music._rust` extension module. Declare each
   binding in `music-py/music/_rust.pyi`; `make typecheck` fails if the stub and the module disagree.
@@ -48,7 +53,7 @@ Rust is the only implementation; see "Language Choice" in `docs/ARCHITECTURE.md`
   migrations. Never store state that exists only in the cache.
 - **The `cache` module owns SQLite.** Other modules use its read functions; the one exception is the
   rules engine's full-text search query.
-- **The `cli`, `virtualfs`, and `watcher` modules are frontends; the rest is the library.** A
+- **The `cli`, `virtualfs`, `watcher`, and `web` modules are frontends; the rest is the library.** A
   function that a script could use belongs to the library, and is bound in `music-py` and exported
   from `music`'s `__init__.py`. The library does not depend on a frontend.
 - **Take the write lock once per workload.** A function that writes to the source files takes the
@@ -115,7 +120,7 @@ files, and the cache, which a stub cannot reproduce.
 - The tests of a library module are its `mod tests`, at the bottom of `src/<module>.rs`.
 - The tests of the frontends are the integration tests of `tests/`: `tests/cli/` runs the `music`
   binary, `tests/virtualfs.rs` mounts the virtual filesystem, and `tests/watcher.rs` runs the
-  watcher. `tests/common/mod.rs` is their shared harness: `music(&library, &[..])` runs the binary,
+  watcher, and `tests/web.rs` serves the web app and makes HTTP requests to it. `tests/common/mod.rs` is their shared harness: `music(&library, &[..])` runs the binary,
   and `mount(&library)` mounts the filesystem for as long as its guard lives.
 - Tests are plain functions named `test_<function>_<scenario>`.
 - The fixtures of the Python suite live in the root `conftest.py`.

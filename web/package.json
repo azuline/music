@@ -1,0 +1,40 @@
+{
+  "name": "music-web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "react": "file:vendor/react-19.3.1.tgz",
+    "react-dom": "file:vendor/react-dom-19.3.1.tgz",
+    "wouter": "file:vendor/wouter-3.13.0.tgz",
+    "react-aria-components": "file:vendor/react-aria-components-1.23.0.tgz"
+  },
+  "devDependencies": {
+    "@types/react": "file:vendor/types-react-19.3.4.tgz",
+    "@types/react-dom": "file:vendor/types-react-dom-19.3.0.tgz"
+  },
+  "pnpm": {
+    "overrides": {
+      "aria-hidden": "file:vendor/aria-hidden-1.2.6.tgz",
+      "client-only": "file:vendor/client-only-0.0.1.tgz",
+      "clsx": "file:vendor/clsx-2.1.1.tgz",
+      "csstype": "file:vendor/csstype-3.2.4.tgz",
+      "@internationalized/date": "file:vendor/internationalized-date-3.12.4.tgz",
+      "@internationalized/number": "file:vendor/internationalized-number-3.6.10.tgz",
+      "@internationalized/string": "file:vendor/internationalized-string-3.2.10.tgz",
+      "react": "file:vendor/react-19.3.1.tgz",
+      "react-aria": "file:vendor/react-aria-3.54.0.tgz",
+      "react-aria-components": "file:vendor/react-aria-components-1.23.0.tgz",
+      "react-dom": "file:vendor/react-dom-19.3.1.tgz",
+      "react-stately": "file:vendor/react-stately-3.52.0.tgz",
+      "@react-types/shared": "file:vendor/react-types-shared-3.37.1.tgz",
+      "regexparam": "file:vendor/regexparam-3.0.0.tgz",
+      "scheduler": "file:vendor/scheduler-0.28.0.tgz",
+      "@swc/helpers": "file:vendor/swc-helpers-0.5.24.tgz",
+      "tslib": "file:vendor/tslib-2.9.1.tgz",
+      "@types/react": "file:vendor/types-react-19.3.4.tgz",
+      "@types/react-dom": "file:vendor/types-react-dom-19.3.0.tgz",
+      "use-sync-external-store": "file:vendor/use-sync-external-store-1.7.0.tgz",
+      "wouter": "file:vendor/wouter-3.13.0.tgz"
+    }
+  }
+}

@@ -11,3 +11,5 @@
 .mypy_cache
 result
 snapshots
+# The web app is not formatted.
+web

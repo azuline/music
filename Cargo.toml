@@ -32,12 +32,40 @@ toml = { version = "1.2", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }
 
+# The web app, `src/web.rs`. The async runtime stays inside that module.
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
+include_dir = { version = "0.7", optional = true }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", optional = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", optional = true, features = ["sync"] }
+toml_edit = { version = "0.23", optional = true }
+tower = { version = "0.5", optional = true, features = ["util"] }
+tower-http = { version = "0.6", optional = true, features = ["fs"] }
+
 [dev-dependencies]
 # The tests in `tests/` run the `music` binary over the libraries of `src/testing.rs`.
 music = { path = ".", features = ["testing"] }
 serde_json = "1"
+# The tests of the web app talk to the real server over HTTP.
+ureq = { version = "3", default-features = false }
 
 [features]
+default = ["web"]
+# The web app: `music web`. It embeds the browser bundle that `make web` builds into `web/dist/`.
+web = [
+    "dep:axum",
+    "dep:image",
+    "dep:include_dir",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:tokio-stream",
+    "dep:toml_edit",
+    "dep:tower",
+    "dep:tower-http",
+]
 # Builds the test libraries of `src/testing.rs` into the library.
 testing = []
 
