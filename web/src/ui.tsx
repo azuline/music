@@ -28,6 +28,7 @@ import {
   Slider,
   SliderThumb,
   SliderTrack,
+  Text,
   TextField,
   ToggleButton as AriaToggleButton,
   type ToggleButtonProps as AriaToggleButtonProps,
@@ -490,6 +491,8 @@ const DIALOG_INPUT = "mb-3 h-6.5 w-full rounded-full border border-outline bg-tr
 function QuestionForm({ question }: { question: Question }) {
   const [text, setText] = useState(question.kind === "text" ? question.value : "");
   const [number, setNumber] = useState(question.kind === "number" ? (question.value ?? NaN) : NaN);
+  // A number out of the range is said to be, rather than changed to the nearest one that is in it.
+  const outOfRange = question.kind === "number" && (number < question.min || number > question.max);
   const close = () => openedQuestion.set(null);
   const dismiss = () => {
     if (question.kind === "confirm") question.resolve(false);
@@ -497,6 +500,7 @@ function QuestionForm({ question }: { question: Question }) {
     close();
   };
   const answer = () => {
+    if (outOfRange) return;
     if (question.kind === "confirm") question.resolve(true);
     else if (question.kind === "text") question.resolve(text);
     else question.resolve({ value: Number.isNaN(number) ? null : number });
@@ -527,8 +531,13 @@ function QuestionForm({ question }: { question: Question }) {
               </TextField>
             )}
             {question.kind === "number" && (
-              <NumberField aria-label={question.title} autoFocus value={number} onChange={setNumber} minValue={question.min} maxValue={question.max} step={1}>
-                <Input className={DIALOG_INPUT} />
+              <NumberField aria-label={question.title} autoFocus value={number} onChange={setNumber} step={1} isInvalid={outOfRange}>
+                <Input className={cx(DIALOG_INPUT, "data-invalid:border-failed")} />
+                {outOfRange && (
+                  <Text slot="errorMessage" className="-mt-1.5 mb-3 block text-xs text-failed">
+                    Enter a number from {question.min} to {question.max}.
+                  </Text>
+                )}
               </NumberField>
             )}
             <div className="flex justify-end gap-1.5">
