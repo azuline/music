@@ -36,7 +36,7 @@ import {
   type WriteState,
 } from "./common";
 import { FACETED, filterReleases, filterTracks, sortValues, useSortedViews, useViewData, type ViewData } from "./library";
-import { artistLine, fold, formatDuration, playlistCover, releaseCover, tracksOf, yearOf } from "./model";
+import { artistLine, fold, formatDuration, playlistCover, releaseCover, trackOrder, tracksOf, yearOf } from "./model";
 import { player, useCurrentTrack, usePlayer } from "./player";
 import { Elapsed, NowPlaying, PlayButton, Duration, SeekBar, Transport } from "./playerui";
 import { useOutbox, useStatus, useUnit, useUnits } from "./store";
@@ -139,20 +139,23 @@ function Letters({ label, onJump }: { label: string; onJump: (letter: string) =>
       minValue={0}
       maxValue={last}
       defaultValue={last}
-      // The slider counts up from its bottom, and the letters go down from its top.
+      // The slider counts up from its bottom, and the letters go down from its top. A tap on the
+      // letter that the slider is at changes nothing, and jumps to it all the same.
       onChange={(value) => onJump(LETTERS[last - value] ?? "top")}
+      onChangeEnd={(value) => onJump(LETTERS[last - value] ?? "top")}
       className="absolute top-[65px] right-0 bottom-[46px] z-1 w-[13.3px] touch-none rounded-tl-md bg-black/25"
     >
-      <SliderTrack className="mx-auto h-[calc(100%-20px)] w-full translate-y-2.5">
+      {/* The track runs from the middle of the first letter to the middle of the last one, and the letters, which overhang it by half of one, are what a finger lands on. */}
+      <SliderTrack className="top-[1.724%] h-[96.552%]">
         <SliderThumb className="left-1/2 h-5 w-full rounded-sm outline-0 outline-white data-focus-visible:outline-1" />
+        <div aria-hidden="true" className="absolute inset-x-0 -inset-y-[1.786%] flex flex-col text-center text-[9px]/none text-dim/80">
+          {LETTERS.map((letter) => (
+            <span key={letter} className="grid min-h-0 flex-1 place-items-center">
+              {letter === "top" ? <Icon name="top" className="size-2.5" /> : letter}
+            </span>
+          ))}
+        </div>
       </SliderTrack>
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col text-center text-[9px]/none text-dim/80">
-        {LETTERS.map((letter) => (
-          <span key={letter} className="grid min-h-0 flex-1 place-items-center">
-            {letter === "top" ? <Icon name="top" className="size-2.5" /> : letter}
-          </span>
-        ))}
-      </div>
     </Slider>
   );
 }
@@ -179,9 +182,12 @@ function ItemList<T extends { id: string }>(props: {
   };
   const jump = (letter: string) => {
     if (!sortedBy) return;
-    // A letter that no row is under goes to the rows of the next one that has some.
-    const at = LETTERS.indexOf(letter);
-    const index = letter === "top" ? 0 : items.findIndex((item) => LETTERS.indexOf(letterOf(sortedBy(item))) >= at);
+    // A letter that no row is under goes to the rows of the next one that has some. The rows are
+    // looked up by their letter, not by their place: a name that starts with punctuation is
+    // sorted before the letters.
+    const letters = items.map((item) => letterOf(sortedBy(item)));
+    let index = letter === "top" ? 0 : -1;
+    for (let at = LETTERS.indexOf(letter); index < 0 && at < LETTERS.length; at++) index = letters.indexOf(LETTERS[at] ?? "");
     list.current?.scrollTo({ top: (index < 0 ? items.length - 1 : index) * ROW });
   };
   return (
@@ -519,7 +525,17 @@ function RowsScreen({ data }: { data: ViewData }) {
   const renamed = (name: string | null) => setUrl({ facet: name });
   const menu = collage !== undefined ? collageMenu(collage, renamed) : playlist !== undefined ? playlistMenu(playlist, renamed) : null;
   // The whole list plays: the tracks of a list of tracks, and those of every release of a list of releases.
-  const queue = () => trackRows?.map((t) => t.id) ?? (releaseRows ?? []).flatMap((r) => tracksOf(allTracks, r.id).map((t) => t.id));
+  const queue = () => {
+    if (trackRows) return trackRows.map((t) => t.id);
+    // The tracks are grouped in one pass over the library, rather than in one per release.
+    const byRelease = new Map<string, Track[]>();
+    for (const track of allTracks.values()) {
+      const tracks = byRelease.get(track.release);
+      if (tracks) tracks.push(track);
+      else byRelease.set(track.release, [track]);
+    }
+    return (releaseRows ?? []).flatMap((r) => (byRelease.get(r.id) ?? []).sort(trackOrder).map((t) => t.id));
+  };
   const play = (shuffle: boolean) => {
     const ids = queue();
     if (!ids.length) return;
