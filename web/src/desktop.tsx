@@ -447,7 +447,7 @@ function usePaneSize(ui: Ui | undefined, setting: PaneSetting) {
     value: dragged ?? ui?.[setting] ?? paneDefaults()[setting],
     onChange: setDragged,
     // A width is a whole number of pixels, and a share is kept to a pixel of a tall window.
-    onCommit: (value: number) => actions.setUi(setting, Math.round(value * 1000) / 1000),
+    onCommit: (value: number) => actions.setUi(setting, setting === "detail_split" ? Math.round(value * 1000) / 1000 : Math.round(value)),
     onReset: () => actions.setUi(setting, null),
   };
 }
