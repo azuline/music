@@ -374,7 +374,7 @@ export function RefusedToast() {
   return (
     <div
       role="status"
-      className="fixed bottom-20 left-1/2 z-25 flex max-w-[calc(100vw-20px)] -translate-x-1/2 items-center gap-2 rounded-2xl bg-popover py-1.5 pr-2 pl-4 shadow-popover phone:inset-x-4 phone:bottom-36 phone:translate-x-0 phone:flex-wrap phone:font-medium"
+      className="fixed bottom-20 left-1/2 z-25 flex animate-fade max-w-[calc(100vw-20px)] -translate-x-1/2 items-center gap-2 rounded-2xl bg-popover py-1.5 pr-2 pl-4 shadow-popover inset-ring inset-ring-white/8 phone:inset-x-4 phone:bottom-36 phone:translate-x-0 phone:flex-wrap phone:font-medium"
     >
       <span className="mr-1 phone:flex-[1_1_180px]">
         Not saved: {entry.label}. {entry.error}

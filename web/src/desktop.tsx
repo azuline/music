@@ -59,12 +59,16 @@ import {
   focusRing,
   Icon,
   IconButton,
+  type IconName,
   IconToggleButton,
   LevelSlider,
   type MenuEntry,
   openMenu,
   openMenuBelow,
   PaneResizer,
+  DOCK,
+  POPOVER,
+  POPOVER_MOTION,
   SearchInput,
   ToggleButton,
 } from "./ui";
@@ -82,8 +86,12 @@ type ColumnSizes = Parameters<NonNullable<ResizableTableContainerProps["onResize
 interface TableColumn<T> {
   id: string;
   label: string;
-  /** The width in pixels. The column without one takes the space that is left. */
+  /** What the header shows in place of the label, which a narrow column has no room for. */
+  icon?: IconName;
+  /** The width in pixels. The columns without one share the space that is left. */
   width?: number;
+  /** The share of the space that is left that a column without a width takes: 1 when it is not given. */
+  share?: number;
   align?: "end";
   /** Whether the rows can be sorted by the column. */
   sortable: boolean;
@@ -110,8 +118,6 @@ interface DataTableProps<T> {
   sort: readonly string[];
   onSort?: (sort: string[]) => void;
   empty?: string;
-  /** Whether the table fills its pane, rather than being as tall as its rows. */
-  fill: boolean;
   className?: string;
 }
 
@@ -140,7 +146,7 @@ function columnMenu<T>(kind: string, all: TableColumn<T>[], shown: TableColumn<T
         .filter((column) => column.label)
         .map((column) => ({
           label: column.label,
-          hint: shown.includes(column) ? "✓" : "",
+          checked: shown.includes(column),
           action: () => {
             const ids = shown.map((c) => c.id);
             actions.setUi(`tables.${kind}.columns`, shown.includes(column) ? ids.filter((id) => id !== column.id) : [...ids, column.id]);
@@ -198,8 +204,9 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
     const dragged = resizing?.get(column.id);
     if (dragged !== undefined) return dragged;
     const width = settings.widths[column.id] ?? column.width;
-    // A column fills the space that is left: the one without a width, or else the last one.
-    return width !== undefined && (flexible || index < columns.length - 1) ? width : "1fr";
+    // The columns without a width share the space that is left, and the last one takes it when
+    // every column has one.
+    return width !== undefined && (flexible || index < columns.length - 1) ? width : `${column.share ?? 1}fr`;
   };
 
   const activate = (key: Key) => {
@@ -210,7 +217,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
 
   return (
     <ResizableTableContainer
-      className={cx("scrollbar-thin relative overflow-auto", props.fill ? "min-h-0 flex-1" : "min-h-0 shrink", props.className)}
+      className={cx("scrollbar-thin relative overflow-auto", "min-h-0 flex-1", props.className)}
       onResizeStart={(widths) => {
         resized.current = { widths, column: null };
       }}
@@ -254,24 +261,24 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
                   isRowHeader={column === rowHeader}
                   allowsSorting={column.sortable && props.onSort !== undefined}
                   width={widthOf(column, index)}
-                  minWidth={column.width === undefined ? 80 : Math.min(column.width, 30)}
+                  minWidth={column.width === undefined ? (column.share === undefined ? 120 : 64) : Math.min(column.width, 30)}
                   textValue={column.label || column.id}
-                  className={cx("h-full cursor-default bg-header shadow-[0_1px_var(--color-line)] data-hovered:text-white", focusRing)}
+                  className={cx("h-full cursor-default bg-header shadow-[0_1px_var(--color-line)] transition-colors duration-150 data-hovered:text-white", focusRing)}
                 >
                   {({ sortDirection }) => (
                     <div
                       className={cx("flex h-full items-center pl-2", sortDirection && "text-white")}
                       onContextMenu={(event) => openMenu(event, columnMenu(kind, allColumns, columns))}
                     >
-                      <span className={cx("min-w-0 flex-1 truncate", column.align === "end" && "text-right")}>
-                        {column.label}
-                        {sortDirection === "ascending" ? " ↑" : sortDirection === "descending" ? " ↓" : ""}
+                      <span className={cx("flex min-w-0 flex-1 items-center gap-0.75", column.align === "end" && "justify-end")}>
+                        {column.icon ? <Icon name={column.icon} className="size-2.75" /> : <span className="truncate">{column.label}</span>}
+                        {sortDirection && <Icon name={sortDirection === "ascending" ? "up" : "down"} className="size-2 shrink-0" />}
                       </span>
                       <ColumnResizer
                         aria-label={`Width of ${column.label || column.id}`}
                         className={cx(
                           "h-full w-2 shrink-0 translate-x-1 cursor-col-resize touch-none bg-clip-content px-[3.5px] py-1.25",
-                          "group-hover/header:bg-white/25 data-hovered:bg-white data-resizing:bg-white data-focus-visible:bg-white",
+                          "transition-colors duration-150 group-hover/header:bg-white/25 data-hovered:bg-white data-resizing:bg-white data-focus-visible:bg-white",
                           focusRing,
                         )}
                       />
@@ -294,7 +301,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
                   columns={columns}
                   dependencies={[columns, state]}
                   className={cx(
-                    "h-full cursor-default whitespace-nowrap outline-0 select-none data-hovered:bg-hover data-selected:bg-selected",
+                    "group/row h-full cursor-default whitespace-nowrap outline-0 select-none data-hovered:bg-hover data-selected:bg-selected",
                     "data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
                     state && WRITE_MARKS[state],
                   )}
@@ -341,18 +348,21 @@ const RELEASE_COLUMNS: TableColumn<Release>[] = [
       </>
     ),
   },
-  { id: "artists", label: "Artist", width: 200, sortable: true, render: (r) => <span className="truncate">{artistLine(r.artists)}</span> },
-  { id: "year", label: "Year", width: 52, align: "end", sortable: true, render: (r) => dim(yearOf(r)) },
+  { id: "artists", label: "Artist", share: 0.7, sortable: true, render: (r) => <span className="truncate">{artistLine(r.artists)}</span> },
+  { id: "year", label: "Year", width: 60, align: "end", sortable: true, render: (r) => dim(yearOf(r)) },
   { id: "type", label: "Type", width: 88, sortable: true, render: (r) => dim(r.type) },
-  { id: "genres", label: "Genres", width: 188, sortable: true, render: (r) => dim(r.genres.join(", ")) },
+  { id: "genres", label: "Genres", share: 0.7, sortable: true, render: (r) => dim(r.genres.join(", ")) },
   { id: "labels", label: "Labels", width: 148, sortable: true, render: (r) => dim(r.labels.join(", ")) },
   { id: "added_at", label: "Added", width: 94, sortable: true, render: (r) => dim(r.added_at.slice(0, 10)) },
-  { id: "rating", label: "Rating", width: 56, align: "end", sortable: true, render: (r) => r.rating ?? "" },
+  { id: "rating", label: "Rating", width: 66, align: "end", sortable: true, render: (r) => r.rating ?? "" },
   {
     id: "favorite",
     label: "Favorite",
+    icon: "heart",
     width: 40,
     sortable: true,
+    // The heart of a release that is not a favorite shows only on the row that the pointer or the
+    // selection is on, so that the column reads as the favorites.
     render: (r) => (
       <IconToggleButton
         icon="heart"
@@ -360,6 +370,7 @@ const RELEASE_COLUMNS: TableColumn<Release>[] = [
         label="Favorite"
         isSelected={r.favorite}
         onChange={(favorite) => actions.setFavorite(r.id, favorite)}
+        className={r.favorite ? undefined : "opacity-0 group-data-hovered/row:opacity-100 group-data-selected/row:opacity-100 data-focus-visible:opacity-100"}
       />
     ),
   },
@@ -380,13 +391,13 @@ function useTrackColumns(tracks: Track[]): { columns: TableColumn<Track>[]; auto
         render: (t) => (
           <>
             {t.id === current && <Icon name="playing" className="mr-1.5 size-2.5" />}
-            <span className={cx("truncate", t.id === current ? "font-bold" : "font-semibold")}>{t.title}</span>
+            <span className="truncate font-semibold">{t.title}</span>
           </>
         ),
       },
-      { id: "artists", label: "Artist", width: 158, sortable: true, render: (t) => <span className="truncate">{artistLine(t.artists)}</span> },
-      { id: "album", label: "Album", width: 168, sortable: true, render: (t) => dim(releases.get(t.release)?.title) },
-      { id: "duration", label: "Time", width: 52, align: "end", sortable: true, render: (t) => dim(formatDuration(t.duration)) },
+      { id: "artists", label: "Artist", share: 0.7, sortable: true, render: (t) => <span className="truncate">{artistLine(t.artists)}</span> },
+      { id: "album", label: "Album", share: 0.7, sortable: true, render: (t) => dim(releases.get(t.release)?.title) },
+      { id: "duration", label: "Time", width: 58, align: "end", sortable: true, render: (t) => dim(formatDuration(t.duration)) },
     ];
     // The artist is shown when a track is not by the artists of its release, and the album when
     // the tracks are of more than one release.
@@ -413,6 +424,7 @@ function usePaneSize(ui: Ui | undefined, setting: PaneSetting) {
     onChange: setDragged,
     // A width is a whole number of pixels, and a share is kept to a pixel of a tall window.
     onCommit: (value: number) => actions.setUi(setting, Math.round(value * 1000) / 1000),
+    onReset: () => actions.setUi(setting, PANE_DEFAULTS[setting]),
   };
 }
 
@@ -429,7 +441,7 @@ function Nav({ width }: { width: number }) {
           aria-current={view.name === url.view ? "page" : undefined}
           className={cx(
             "flex h-5.5 cursor-default items-center pr-3 pl-3.5 text-soft data-hovered:bg-hover",
-            "data-current:bg-selected data-current:font-semibold data-current:text-white",
+            "data-current:bg-selected data-current:text-white",
             focusRing,
           )}
         >
@@ -476,7 +488,7 @@ function Facet({ kind, values }: { kind: string; values: FacetValue[] }) {
                 textValue={value}
                 className={cx(
                   "flex h-full cursor-default items-center justify-between gap-2 px-3 outline-0 data-hovered:bg-hover",
-                  "data-selected:bg-selected data-selected:font-semibold data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
+                  "data-selected:bg-selected data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
                   state && WRITE_MARKS[state],
                 )}
                 onContextMenu={(event) => {
@@ -484,7 +496,7 @@ function Facet({ kind, values }: { kind: string; values: FacetValue[] }) {
                 }}
               >
                 <span className="truncate">{value}</span>
-                <span className="text-xs font-normal text-faint">{count}</span>
+                <span className="text-xs text-faint">{count}</span>
               </ListBoxItem>
             );
           }}
@@ -506,7 +518,7 @@ function SyncButton() {
       <AriaButton
         className={cx(
           "ml-auto flex h-6.5 shrink-0 cursor-default items-center gap-2.25 rounded-full border px-2.75 font-medium whitespace-nowrap text-dim",
-          "data-hovered:bg-selected data-pressed:bg-selected",
+          "transition-colors duration-150 data-hovered:bg-selected data-hovered:text-white data-pressed:bg-pressed",
           outbox.length ? "border-outline" : "border-transparent",
           focusRing,
         )}
@@ -516,7 +528,7 @@ function SyncButton() {
         {outbox.length === 0 && <span>{offline ? "Offline" : "Saved"}</span>}
         {outbox.length > 0 && offline && <span>Offline</span>}
       </AriaButton>
-      <Popover placement="bottom end" offset={6} className="max-h-[70vh] w-90 overflow-hidden rounded-2xl bg-popover shadow-popover">
+      <Popover placement="bottom end" offset={6} className={cx("max-h-[70vh] w-90 origin-top-right overflow-hidden rounded-2xl", POPOVER, POPOVER_MOTION)}>
         <Changes />
       </Popover>
     </DialogTrigger>
@@ -534,8 +546,8 @@ function Inspector(props: { release: string | null; track: string | null; playli
   const pane = useRef<HTMLElement>(null);
   if (!release) {
     return (
-      <aside aria-label="Selection" style={{ width: props.width }} className="shrink-0">
-        <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">Select a release to see its tracks.</p>
+      <aside aria-label="Selection" style={{ width: props.width }} className={cx("grid shrink-0 place-items-center", UNDER_PLAY_BAR)}>
+        <p className="px-3.5 text-md font-medium text-faint">No release selected</p>
       </aside>
     );
   }
@@ -568,7 +580,8 @@ function Inspector(props: { release: string | null; track: string | null; playli
   const cover = releaseCover(release);
   return (
     <aside ref={pane} aria-label="Selection" style={{ width: props.width }} className="flex min-h-0 shrink-0 flex-col">
-      <div className="flex min-h-23 shrink flex-col" style={{ maxHeight: `${props.split.value * 100}%` }}>
+      {/* The tracks take their share of the pane whatever their number, so the border goes where it is dragged, past the last of them. */}
+      <div className="flex shrink-0 flex-col" style={{ height: `${props.split.value * 100}%` }}>
         <div className="flex min-h-10.25 shrink-0 items-center gap-2 py-1.75 pr-2.5 pl-3.5">
           <h2 className="text-base font-bold">Tracks</h2>
           <span className="mr-auto text-xs whitespace-nowrap text-dim">
@@ -590,14 +603,13 @@ function Inspector(props: { release: string | null; track: string | null; playli
           onActivate={(_, index) => play(index)}
           menu={(t, index) => trackMenu(t.id, { playlist: props.playlist, play: () => play(index) })}
           sort={[]}
-          fill={false}
         />
       </div>
       <PaneResizer
         label="Height of the tracks"
         orientation="horizontal"
-        min={0.1}
-        max={0.9}
+        min={0.15}
+        max={0.85}
         perPixel={() => 1 / (pane.current?.clientHeight || 1)}
         {...props.split}
       />
@@ -662,7 +674,7 @@ function PlayBar() {
   return (
     <section
       aria-label="Player"
-      className="fixed inset-x-3 bottom-3 z-10 grid h-14 grid-cols-[minmax(0,1fr)_auto_minmax(180px,1.5fr)_minmax(0,0.9fr)] items-center gap-4.5 rounded-[20px] bg-dock pr-3.5 pl-2 shadow-dock"
+      className={`fixed inset-x-3 bottom-3 z-10 grid h-14 grid-cols-[minmax(0,1fr)_auto_minmax(180px,1.5fr)_minmax(0,0.9fr)] items-center gap-4.5 rounded-[20px] pr-3.5 pl-2 ${DOCK}`}
     >
       <NowPlaying />
       <Transport size="bar" />
@@ -817,7 +829,6 @@ export function Desktop() {
               sort={sort}
               onSort={setSort}
               empty={query ? "Nothing matches the filter." : "There are no releases here."}
-              fill
               className={UNDER_PLAY_BAR}
             />
           ) : trackRows ? (
@@ -835,7 +846,6 @@ export function Desktop() {
               sort={sort}
               onSort={setSort}
               empty={query ? "Nothing matches the filter." : "There are no tracks here."}
-              fill
               className={UNDER_PLAY_BAR}
             />
           ) : (

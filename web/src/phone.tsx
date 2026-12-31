@@ -37,7 +37,7 @@ import { player, useCurrentTrack, usePlayer } from "./player";
 import { Elapsed, NowPlaying, PlayButton, Duration, SeekBar, Transport } from "./playerui";
 import { useOutbox, useStatus, useUnit, useUnits } from "./store";
 import type { Entity, Release, Track } from "./types";
-import { Button, Cover, cx, focusRing, Icon, IconButton, type IconName, type MenuEntry, openMenu, openMenuBelow, SearchInput, ToggleButton } from "./ui";
+import { Button, Cover, cx, focusRing, Icon, IconButton, type IconName, type MenuEntry, openMenu, openMenuBelow, DOCK, POPOVER, SearchInput, ToggleButton } from "./ui";
 
 const ICONS: Record<Entity, IconName> = {
   release: "disc",
@@ -78,7 +78,8 @@ const EMPTY = "px-4 py-5.5 text-dim";
 
 const ITEM = cx(
   "flex cursor-default items-center gap-3 rounded-2xl pr-3.5 pl-3 outline-0",
-  "data-pressed:bg-white/8 data-focus-visible:inset-ring data-focus-visible:inset-ring-white",
+  // A row lights up at once under a finger, and fades when it is let go.
+  "transition-colors duration-300 ease-out data-pressed:bg-white/10 data-pressed:duration-0 data-focus-visible:inset-ring data-focus-visible:inset-ring-white",
 );
 
 /** A list of a screen, of rows of one height. Only the rows in view are rendered. */
@@ -123,10 +124,8 @@ function ReleaseItem({ release, state, menu }: { release: Release; state: WriteS
         <p className="truncate text-md/4.5 font-semibold">{release.title}</p>
         <p className="truncate text-xs text-soft">{artistLine(release.artists)}</p>
       </div>
-      <div className="shrink-0 text-right text-xs text-dim">
-        {release.favorite && <Icon name="heart" className="ml-auto size-2.75 text-white" />}
-        <p>{yearOf(release)}</p>
-      </div>
+      {release.favorite && <Icon name="heart" className="size-2.75 text-soft" />}
+      <span className="shrink-0 text-xs text-dim">{yearOf(release)}</span>
     </GridListItem>
   );
 }
@@ -446,7 +445,7 @@ function Screens() {
 // The player.
 
 /** The player, as a screen. */
-function PlayerScreen({ close }: { close: () => void }) {
+function PlayerScreen({ leaving, close, onLeft }: { leaving: boolean; close: () => void; onLeft: () => void }) {
   const id = useCurrentTrack();
   const track = useUnit("track", id);
   const release = useUnit("release", track?.release);
@@ -457,7 +456,15 @@ function PlayerScreen({ close }: { close: () => void }) {
   const playlists = useUnits("playlist");
   const cover = releaseCover(release, 512) ?? playlistCover(playlists.get(source), 512);
   return (
-    <section aria-label="Player" className="absolute inset-0 z-5 flex animate-screen touch-none flex-col bg-black bg-page px-2 pt-2 pb-[calc(74px+env(safe-area-inset-bottom))]">
+    <section
+      aria-label="Player"
+      // The player rises from the dock, and goes back down into it.
+      onAnimationEnd={(event) => leaving && event.target === event.currentTarget && onLeft()}
+      className={cx(
+        "absolute inset-0 z-5 flex touch-none flex-col bg-black bg-page px-2 pt-2 pb-[calc(74px+env(safe-area-inset-bottom))]",
+        leaving ? "animate-sheet-out" : "animate-sheet",
+      )}
+    >
       {/* The cover is the largest square that fits what the controls leave. */}
       <div className="grid min-h-30 flex-1 place-items-center [container-type:size]">
         <div className="relative size-[min(100cqw,100cqh)]">
@@ -521,7 +528,11 @@ function Tab({ label, icon, selected, onPress, badge }: { label: string; icon: I
       aria-label={label}
       isSelected={selected}
       onChange={onPress}
-      className={cx("relative grid h-10.5 flex-1 cursor-default place-items-center rounded-full text-faint data-pressed:bg-white/20 data-selected:text-white", focusRing)}
+      className={cx(
+        "relative grid h-10.5 flex-1 cursor-default place-items-center rounded-full text-faint data-selected:text-white",
+        "transition-[background-color,color,scale] duration-200 ease-out data-pressed:scale-[0.94] data-pressed:bg-white/15 data-pressed:duration-75",
+        focusRing,
+      )}
     >
       <Icon name={icon} className="size-6.25" />
       {badge}
@@ -546,25 +557,39 @@ function ChangesBadge() {
 export function Phone() {
   const [url, setUrl] = useUrl();
   const [open, setOpen] = useState<"player" | "changes" | null>(null);
+  // The player stays for as long as it takes to leave.
+  const [leaving, setLeaving] = useState(false);
+  const closePlayer = () => setLeaving(true);
+  const playerShown = open === "player" && !leaving;
   const current = useCurrentTrack();
   const go = (search: boolean) => {
-    setOpen(null);
+    if (open === "player") closePlayer();
+    else setOpen(null);
     setUrl({ view: null, search, selected: null, facet: null, query: "" });
   };
   return (
     <div className="relative isolate h-full touch-pan-y overflow-hidden bg-page text-base select-none">
       <Screens />
-      {open === "player" && <PlayerScreen close={() => setOpen(null)} />}
+      {open === "player" && (
+        <PlayerScreen
+          leaving={leaving}
+          close={closePlayer}
+          onLeft={() => {
+            setLeaving(false);
+            setOpen(null);
+          }}
+        />
+      )}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-2 h-37.5 bg-fade" />
-      <ModalOverlay isOpen={open === "changes"} onOpenChange={(isOpen) => !isOpen && setOpen(null)} isDismissable className="fixed inset-0 z-8 bg-black/60">
-        <Modal className="absolute inset-x-2 bottom-35 max-h-[calc(100%-240px)] overflow-hidden rounded-3xl bg-popover">
+      <ModalOverlay isOpen={open === "changes"} onOpenChange={(isOpen) => !isOpen && setOpen(null)} isDismissable className="fixed inset-0 z-8 bg-black/60 data-entering:animate-fade data-exiting:animate-fade-out">
+        <Modal className={cx("absolute inset-x-2 bottom-35 max-h-[calc(100%-240px)] overflow-hidden rounded-3xl data-entering:animate-rise", POPOVER)}>
           <Changes />
         </Modal>
       </ModalOverlay>
       <RefusedToast />
       {/* The dock: the only part of the layout that floats. */}
-      <div className="absolute inset-x-2 bottom-[calc(8px+env(safe-area-inset-bottom))] z-7 touch-none overflow-hidden rounded-[27px] bg-dock">
-        {current && open !== "player" && (
+      <div className={`absolute inset-x-2 bottom-[calc(8px+env(safe-area-inset-bottom))] z-7 touch-none overflow-hidden rounded-[27px] ${DOCK}`}>
+        {current && !playerShown && (
           <section aria-label="Player">
             <div className="flex h-12 items-center pt-1.5 pr-2 pl-3.5">
               <AriaButton aria-label="Open the player" onPress={() => setOpen("player")} className={cx("flex min-w-0 flex-1 rounded-lg", focusRing)}>
@@ -576,9 +601,12 @@ export function Phone() {
           </section>
         )}
         <Toolbar aria-label="Screens" className="flex h-13 items-center px-1.5">
-          <Tab label="Library" icon="library" selected={!open && !url.search} onPress={() => go(false)} />
-          <Tab label="Changes" icon="sync" selected={open === "changes"} onPress={() => setOpen(open === "changes" ? null : "changes")} badge={<ChangesBadge />} />
-          <Tab label="Search" icon="search" selected={!open && url.search} onPress={() => go(true)} />
+          <Tab label="Library" icon="library" selected={!playerShown && open !== "changes" && !url.search} onPress={() => go(false)} />
+          <Tab label="Changes" icon="sync" selected={open === "changes"} onPress={() => {
+              if (open === "player") setLeaving(false);
+              setOpen(open === "changes" ? null : "changes");
+            }} badge={<ChangesBadge />} />
+          <Tab label="Search" icon="search" selected={!playerShown && open !== "changes" && url.search} onPress={() => go(true)} />
         </Toolbar>
       </div>
     </div>

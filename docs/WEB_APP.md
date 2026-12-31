@@ -52,6 +52,9 @@ third shows the selected release: its tracks on top, and its metadata below, on 
 - Click a column header to sort by it. Right-click the header, or use the columns button at the top
   right of the list, to choose the columns.
 - Drag the borders between the columns, and the borders of the column headers, to resize them.
+  Double-click a border between two panes to put it back where it is by default. The border under
+  the tracks of the selection goes where it is dragged, past the last of the tracks.
+- Rest the pointer on a button that shows only an icon to read what it does.
 - Right-click a row for the actions on it.
 - Every control works from the keyboard: Tab moves between the panes and the controls, the arrow
   keys move within a table, a list, or a menu, and Space plays and pauses.

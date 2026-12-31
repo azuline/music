@@ -50,7 +50,7 @@ export function NowPlaying() {
 
 const TRANSPORT = {
   // The play bar of the desktop.
-  bar: { side: "size-8.5 data-hovered:bg-selected", middle: "size-10.5 bg-black", sideIcon: "size-4.5", middleIcon: "size-5" },
+  bar: { side: "size-8.5 data-hovered:bg-selected", middle: "size-10.5 bg-black data-hovered:bg-neutral-900", sideIcon: "size-4.5", middleIcon: "size-5" },
   // The dock of the phone.
   mini: { side: "size-11", middle: "size-11", sideIcon: "size-4.5", middleIcon: "size-4.5" },
   // The player of the phone.
@@ -59,7 +59,7 @@ const TRANSPORT = {
 
 type TransportSize = keyof typeof TRANSPORT;
 
-const TRANSPORT_BUTTON = "grid shrink-0 cursor-default place-items-center rounded-full data-pressed:bg-neutral-800";
+const TRANSPORT_BUTTON = "grid shrink-0 cursor-default place-items-center rounded-full transition-[background-color,scale] duration-150 ease-out data-pressed:scale-[0.92] data-pressed:bg-neutral-800 data-pressed:duration-75";
 
 export function PlayButton({ size }: { size: TransportSize }) {
   const playing = usePlayer((state) => state.playing);

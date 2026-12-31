@@ -32,12 +32,26 @@ import {
   TextField,
   ToggleButton as AriaToggleButton,
   type ToggleButtonProps as AriaToggleButtonProps,
+  Tooltip,
+  TooltipTrigger,
 } from "react-aria-components";
 
 export const cx = clsx;
 
 /** The ring of the control that the keyboard is on. */
 export const focusRing = "outline-0 outline-white -outline-offset-2 data-focus-visible:outline-2";
+
+/** How a control answers the pointer: its colors ease, and it gives a little under a press. */
+const RESPONSIVE = "transition-[background-color,border-color,color,opacity,scale] duration-150 ease-out data-pressed:scale-[0.96] data-pressed:duration-75";
+
+/** The surface of what opens over the layout: a menu, a popover, a dialog. Its edge is lit, so that it stands off the black. */
+export const POPOVER = "bg-popover shadow-popover inset-ring inset-ring-white/8";
+
+/** How a popover arrives and leaves. Where it is placed gives it the corner that it grows out of. */
+export const POPOVER_MOTION = "data-entering:animate-pop data-exiting:animate-pop-out";
+
+/** The surface of what floats over the layout for good, which shows a blur of what scrolls under it. */
+export const DOCK = "bg-dock/80 shadow-dock inset-ring inset-ring-white/8 backdrop-blur-2xl backdrop-saturate-150";
 
 // Icons.
 
@@ -55,6 +69,8 @@ const PATHS = {
   shuffle: "M11 2l3 2.5L11 7V5.3H9.6L4.8 12H2v-1.6h2L8.8 3.7H11zM2 3.7h2.8l1.5 2.1-1 1.4-1.3-1.9H2zm9 5.3l3 2.5-3 2.5v-1.7H8.8L7.6 10.6l1-1.4 1 1.5H11z",
   repeat: "M11 1.5l3 2.5-3 2.5V4.8H4.6v3H3V3.2h8zM5 14.5 2 12l3-2.5v1.7h6.4v-3H13v4.6H5z",
   plus: "M7.2 2h1.6v5.2H14v1.6H8.8V14H7.2V8.8H2V7.2h5.2z",
+  check: "M6.3 12.6 2 8.3l1.2-1.2 3.1 3.1 6.5-6.5L14 4.9z",
+  up: "M8 3.5l5 5.6-1.2 1L8 5.9 4.2 10.1 3 9.1z",
   sync: "M8 2a6 6 0 0 1 5.7 4.2l-1.5.5A4.4 4.4 0 0 0 4.6 5.2L6.4 7H2V2.6l1.5 1.5A6 6 0 0 1 8 2zm6 7v4.4l-1.5-1.5A6 6 0 0 1 2.3 9.8l1.5-.5a4.4 4.4 0 0 0 7.6 1.5L9.6 9z",
   library: "M2 2h2v12H2zm3.5 0h2v12h-2zm4 .6 1.9-.5 3 11.3-1.9.5z",
   columns: "M2 2.5h3.2v11H2zm4.4 0h3.2v11H6.4zm4.4 0H14v11h-3.2z",
@@ -87,7 +103,8 @@ export function Cover({ src, className }: { src: string | null; className: strin
       </span>
     );
   }
-  return <img src={src} alt="" loading="lazy" decoding="async" className={cx("block shrink-0 object-cover", className)} />;
+  // The edge of a cover is lit, so that a dark one does not melt into the page.
+  return <img src={src} alt="" loading="lazy" decoding="async" className={cx("block shrink-0 bg-raised object-cover outline-1 -outline-offset-1 outline-white/10", className)} />;
 }
 
 // Buttons.
@@ -107,9 +124,9 @@ const TONES = {
   // What a dialog or a screen is for.
   solid: "border-white bg-white text-black outline-offset-2! data-hovered:bg-neutral-300 data-pressed:bg-neutral-400",
   // Among the controls of the player, which have no outlines.
-  quiet: "border-transparent bg-white/7 text-faint data-pressed:bg-pressed",
+  quiet: "border-transparent bg-white/7 text-faint data-hovered:bg-white/12 data-pressed:bg-pressed",
   // Over a cover art.
-  overlay: "border-transparent bg-black/70 text-soft data-pressed:bg-black",
+  overlay: "border-transparent bg-black/60 text-soft backdrop-blur-md data-hovered:bg-black/75 data-pressed:bg-black",
 } as const;
 const SELECTED_TONES = {
   outline: "text-dim data-selected:border-white data-selected:bg-white data-selected:text-black data-selected:outline-offset-2! data-selected:data-hovered:bg-neutral-300",
@@ -126,7 +143,7 @@ interface PillProps {
 }
 
 function pill(size: Size, round: boolean): string {
-  return cx(PILL, focusRing, round ? ROUND_SIZES[size] : PILL_SIZES[size]);
+  return cx(PILL, RESPONSIVE, focusRing, round ? ROUND_SIZES[size] : PILL_SIZES[size]);
 }
 
 /** A button with a label, or with an icon alone. */
@@ -149,7 +166,7 @@ export function ToggleButton({ size = "md", tone = "outline", icon, className, c
   );
 }
 
-const ICON_BUTTON = "grid shrink-0 cursor-default place-items-center rounded-full data-hovered:bg-selected data-pressed:bg-pressed data-disabled:opacity-40";
+const ICON_BUTTON = RESPONSIVE + " grid shrink-0 cursor-default place-items-center rounded-full data-hovered:bg-selected data-pressed:bg-pressed data-disabled:opacity-40";
 const ICON_BUTTON_SIZES: Record<Size, [button: string, icon: string]> = {
   sm: ["size-5.5", "size-3"],
   md: ["size-6.5", "size-4"],
@@ -164,13 +181,33 @@ interface IconButtonProps {
   className?: string;
 }
 
+/** Names a control that shows no text, when the pointer rests on it or the keyboard reaches it. A touch does not show it. */
+export function Hint({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <TooltipTrigger delay={700} closeDelay={0}>
+      {children}
+      <Tooltip
+        offset={6}
+        className={cx(
+          "pointer-events-none rounded-md bg-raised px-1.75 py-0.5 text-xs font-medium whitespace-nowrap text-soft shadow-popover inset-ring inset-ring-white/10",
+          "data-entering:animate-fade data-exiting:animate-fade-out",
+        )}
+      >
+        {label}
+      </Tooltip>
+    </TooltipTrigger>
+  );
+}
+
 /** A button that is only an icon. */
 export function IconButton({ icon, label, size = "md", className, ...props }: IconButtonProps & Omit<AriaButtonProps, "className" | "children" | "style" | "aria-label">) {
   const [button, glyph] = ICON_BUTTON_SIZES[size];
   return (
-    <AriaButton {...props} aria-label={label} className={cx(ICON_BUTTON, focusRing, button, "text-soft", className)}>
-      <Icon name={icon} className={glyph} />
-    </AriaButton>
+    <Hint label={label}>
+      <AriaButton {...props} aria-label={label} className={cx(ICON_BUTTON, focusRing, button, "text-soft data-hovered:text-white", className)}>
+        <Icon name={icon} className={glyph} />
+      </AriaButton>
+    </Hint>
   );
 }
 
@@ -178,9 +215,11 @@ export function IconButton({ icon, label, size = "md", className, ...props }: Ic
 export function IconToggleButton({ icon, label, size = "md", className, ...props }: IconButtonProps & Omit<AriaToggleButtonProps, "className" | "children" | "style" | "aria-label">) {
   const [button, glyph] = ICON_BUTTON_SIZES[size];
   return (
-    <AriaToggleButton {...props} aria-label={label} className={cx(ICON_BUTTON, focusRing, button, "text-faint data-selected:text-white", className)}>
-      <Icon name={icon} className={glyph} />
-    </AriaToggleButton>
+    <Hint label={label}>
+      <AriaToggleButton {...props} aria-label={label} className={cx(ICON_BUTTON, focusRing, button, "text-faint data-hovered:text-soft data-selected:text-white", className)}>
+        <Icon name={icon} className={glyph} />
+      </AriaToggleButton>
+    </Hint>
   );
 }
 
@@ -189,13 +228,13 @@ export function IconToggleButton({ icon, label, size = "md", className, ...props
 const FIELDS = {
   // A line in a toolbar of the desktop.
   compact: {
-    field: "h-6.5 gap-1 rounded-full border border-outline pr-1 pl-2.5 focus-within:border-white",
+    field: "h-6.5 gap-1 rounded-full border border-outline pr-1 pl-2.5 transition-colors duration-150 hover:border-white/45 focus-within:border-white focus-within:bg-white/5",
     clear: "size-4.5",
     icon: "size-2.5",
   },
   // The field of a screen of the phone. Its text is large enough that a phone does not zoom in on it.
   large: {
-    field: "h-11 gap-2 rounded-full bg-raised pr-1.5 pl-3.5 text-lg font-medium",
+    field: "h-11 gap-2 rounded-full bg-raised pr-1.5 pl-3.5 text-lg font-medium inset-ring inset-ring-transparent transition-shadow duration-150 focus-within:inset-ring-white/35",
     clear: "size-8.5",
     icon: "size-3.5",
   },
@@ -226,7 +265,7 @@ export function SearchInput(props: {
       />
       <AriaButton
         aria-label="Clear"
-        className={cx("grid shrink-0 place-items-center rounded-full text-dim group-data-empty:invisible data-hovered:text-white", focusRing, styles.clear)}
+        className={cx("grid shrink-0 place-items-center rounded-full text-dim transition-colors duration-150 group-data-empty:invisible data-hovered:bg-selected data-hovered:text-white data-pressed:bg-pressed", focusRing, styles.clear)}
       >
         <Icon name="close" className={styles.icon} />
       </AriaButton>
@@ -234,8 +273,8 @@ export function SearchInput(props: {
   );
 }
 
-/** The thumb of a bar of progress, which shows only while it is moved. */
-const HIDDEN_THUMB = "opacity-0 data-dragging:opacity-100 data-focus-visible:opacity-100";
+/** The thumb of a bar of progress, which shows only while the pointer is on the bar or it is moved. */
+const HIDDEN_THUMB = "scale-50 opacity-0 group-data-hovered:scale-100 group-data-hovered:opacity-100 data-dragging:scale-100 data-dragging:opacity-100 data-focus-visible:scale-100 data-focus-visible:opacity-100";
 
 const SLIDERS = {
   // The position in the track, in the play bar of the desktop.
@@ -270,17 +309,17 @@ export function LevelSlider(props: {
       step={props.step ?? 1}
       onChange={props.onChange}
       formatOptions={props.format}
-      className={cx("group touch-none", styles.slider, props.className)}
+      className={cx("touch-none", styles.slider, props.className)}
     >
-      <SliderTrack className="relative h-full w-full cursor-pointer">
+      <SliderTrack className="group relative h-full w-full cursor-pointer">
         {({ state }) => (
           <>
             <div className={cx("absolute inset-x-0 top-1/2 -translate-y-1/2 rounded-full", styles.rail)} />
             <div
-              className={cx("absolute left-0 top-1/2 -translate-y-1/2 rounded-full", styles.rail, styles.fill)}
+              className={cx("absolute left-0 top-1/2 -translate-y-1/2 rounded-full transition-colors duration-150", styles.rail, styles.fill)}
               style={{ width: `${state.getThumbPercent(0) * 100}%` }}
             />
-            <SliderThumb className={cx("top-1/2 rounded-full bg-white shadow-dock outline-0 outline-offset-2 outline-white data-focus-visible:outline-2", styles.thumb)} />
+            <SliderThumb className={cx("top-1/2 rounded-full bg-white shadow-dock outline-0 outline-offset-2 outline-white transition-[opacity,scale] duration-150 ease-out data-focus-visible:outline-2", styles.thumb)} />
           </>
         )}
       </SliderTrack>
@@ -303,6 +342,8 @@ export function PaneResizer(props: {
   onChange: (value: number | null) => void;
   /** Called with the value that the border is let go at. */
   onCommit: (value: number) => void;
+  /** Called when the border is double-clicked, which puts it back where it is by default. */
+  onReset: () => void;
   className?: string;
 }) {
   const { orientation, min, max } = props;
@@ -335,10 +376,12 @@ export function PaneResizer(props: {
       aria-valuenow={props.value}
       aria-valuemin={min}
       aria-valuemax={max}
+      onDoubleClick={props.onReset}
       className={cx(
-        // The line is a hairline, and what is grabbed is wider than it.
-        "relative z-4 shrink-0 touch-none outline-0 after:absolute hover:bg-white/50",
-        orientation === "vertical" ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1",
+        // The line is a hairline, and what is grabbed is wider than it. It lights up once the
+        // pointer rests on it, not as the pointer crosses it.
+        "relative z-4 shrink-0 touch-none outline-0 transition-colors duration-150 after:absolute hover:bg-white/50 hover:delay-150",
+        orientation === "vertical" ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1.25" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1.25",
         moving || isFocusVisible ? "bg-white/50" : "bg-line",
         props.className,
       )}
@@ -375,8 +418,10 @@ export interface MenuAction {
   label: string;
   action: () => void;
   disabled?: boolean | undefined;
-  /** What shows at the end of the item: a value, a check. */
+  /** What shows at the end of the item: a value. */
   hint?: string;
+  /** Whether the item is one of a set that is on, which shows a check at its end. */
+  checked?: boolean;
 }
 
 export type MenuEntry = MenuAction | { section: string; actions: MenuAction[] } | "separator";
@@ -411,24 +456,36 @@ function MenuAction({ entry }: { entry: MenuAction }) {
     >
       <span>{entry.label}</span>
       {entry.hint && <span className="text-dim">{entry.hint}</span>}
+      {entry.checked && <Icon name="check" className="size-3 self-center text-soft" />}
     </MenuItem>
   );
 }
 
 /** Shows the menu that is open. The app renders one. */
 export function MenuHost() {
-  const menu = useSignal(openedMenu);
+  const opened = useSignal(openedMenu);
+  // The menu keeps its items while it leaves.
+  const last = useRef(opened);
+  if (opened) last.current = opened;
+  const menu = last.current;
   const anchor = useRef<HTMLDivElement>(null);
   const close = () => openedMenu.set(null);
   return (
     <>
       <div ref={anchor} className="pointer-events-none fixed size-0" style={{ left: menu?.x ?? 0, top: menu?.y ?? 0 }} />
-      <Popover triggerRef={anchor} isOpen={menu !== null} onOpenChange={(open) => !open && close()} placement="bottom start" offset={0}>
+      <Popover
+        triggerRef={anchor}
+        isOpen={opened !== null}
+        onOpenChange={(open) => !open && close()}
+        placement="bottom start"
+        offset={0}
+        className={cx("data-[placement=bottom]:origin-top-left data-[placement=top]:origin-bottom-left", POPOVER_MOTION)}
+      >
         <Menu
           aria-label="Actions"
           autoFocus="first"
           onClose={close}
-          className="max-h-[70vh] min-w-52.5 overflow-auto rounded-2xl bg-popover p-1.5 shadow-popover outline-0"
+          className={cx("scrollbar-thin max-h-[70vh] min-w-52.5 overflow-auto rounded-2xl p-1.5 outline-0", POPOVER)}
         >
           {menu?.entries.map((entry, i) =>
             entry === "separator" ? (
@@ -486,7 +543,7 @@ export function askNumber(question: QuestionText & { value: number | null; min: 
   return new Promise((resolve) => openedQuestion.set({ ...question, kind: "number", resolve }));
 }
 
-const DIALOG_INPUT = "mb-3 h-6.5 w-full rounded-full border border-outline bg-transparent px-2.5 outline-0 select-text focus:border-white phone:h-9 phone:text-lg";
+const DIALOG_INPUT = "mb-3 h-6.5 w-full rounded-full border border-outline bg-transparent px-2.5 outline-0 transition-colors duration-150 select-text focus:border-white focus:bg-white/5 phone:h-9 phone:text-lg";
 
 function QuestionForm({ question }: { question: Question }) {
   const [text, setText] = useState(question.kind === "text" ? question.value : "");
@@ -511,10 +568,10 @@ function QuestionForm({ question }: { question: Question }) {
       isOpen
       isDismissable
       onOpenChange={(open) => !open && dismiss()}
-      className="fixed inset-0 z-40 grid place-items-center bg-black/60 p-3"
+      className="fixed inset-0 z-40 grid place-items-center bg-black/60 p-3 data-entering:animate-fade data-exiting:animate-fade-out"
     >
-      <Modal className="w-full max-w-95">
-        <Dialog className="rounded-2xl bg-popover p-4 shadow-popover outline-0">
+      <Modal className="w-full max-w-95 data-entering:animate-rise">
+        <Dialog className={cx("rounded-2xl p-4 outline-0", POPOVER)}>
           <form
             onSubmit={(event) => {
               event.preventDefault();
