@@ -836,8 +836,9 @@ export function Desktop() {
         {faceted && data.values ? <Facet kind={entity} values={data.values} /> : null}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex h-10 shrink-0 items-center gap-2 px-3">
-            <h1 className="max-w-75 truncate text-md font-semibold">{title}</h1>
-            <span className="mr-1 pt-0.5 text-2xs font-medium whitespace-nowrap text-faint tabular-nums">{count}</span>
+            <h1 className="max-w-75 min-w-12 truncate text-md font-semibold">{title}</h1>
+            {/* In a small window, the count leaves its room to the title: it is also beside the value in the list of them. */}
+            <span className={cx("mr-1 pt-0.5 text-2xs font-medium whitespace-nowrap text-faint tabular-nums", faceted && "max-xl:hidden")}>{count}</span>
             <SearchInput
               inputRef={filter}
               label="Filter this list"
