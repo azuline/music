@@ -632,12 +632,15 @@ function Inspector(props: { release: string | null; track: string | null; playli
             <Cover src={null} className="size-23 rounded-lg" />
           )}
           <div>
-            <Group aria-label="Pages of metadata" className="float-right mb-1 ml-2 flex h-6.5 items-center gap-0.5 rounded-full border border-outline px-0.5 font-semibold">
-              <IconButton icon="left" size="sm" label="Previous page" onPress={turn} />
-              <span className="px-0.5">{page} / 2</span>
-              <IconButton icon="right" size="sm" label="Next page" onPress={turn} />
-            </Group>
-            <h2 className="text-lg/5 font-bold text-balance wrap-anywhere">{release.title}</h2>
+            {/* The pager is beside the title while a word of the title fits there, and above it in a narrower pane, so no word is broken to pass it. */}
+            <div className="flex flex-wrap-reverse items-end justify-end gap-x-2 gap-y-1">
+              <h2 className="min-w-[min(100%,6rem)] flex-[1_1_min-content] text-lg/5 font-bold text-balance wrap-break-word">{release.title}</h2>
+              <Group aria-label="Pages of metadata" className="flex h-6.5 shrink-0 items-center gap-0.5 rounded-full border border-outline px-0.5 font-semibold">
+                <IconButton icon="left" size="sm" label="Previous page" onPress={turn} />
+                <span className="px-0.5">{page} / 2</span>
+                <IconButton icon="right" size="sm" label="Next page" onPress={turn} />
+              </Group>
+            </div>
             <p className="mt-0.5 font-semibold">{artistLine(release.artists)}</p>
             <p className="mt-0.5 text-dim">{[yearOf(release), release.type].filter(Boolean).join(" · ")}</p>
           </div>
