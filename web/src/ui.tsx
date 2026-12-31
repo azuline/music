@@ -55,14 +55,51 @@ export const DOCK = "bg-dock/80 shadow-dock inset-ring inset-ring-white/8 backdr
 
 // Icons.
 
+/** A rectangle with round corners, as a path. */
+const bar = (x: number, y: number, w: number, h: number, r = Math.min(w, h) / 2): string =>
+  `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1-${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1-${r}-${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r}-${r}z`;
+
+/** A triangle with round corners that points to the end of the line, or to its start, from `x`. */
+const wedge = (x: number, w: number, h: number, back = false): string => {
+  const corners: [number, number][] = [
+    [x, 8 - h / 2],
+    [x + (back ? -w : w), 8],
+    [x, 8 + h / 2],
+  ];
+  const r = w * 0.2;
+  // Each corner is cut at `r` from its point, and the cut is a curve through the point.
+  const towards = ([ax, ay]: [number, number], [bx, by]: [number, number]): string => {
+    const length = Math.hypot(bx - ax, by - ay);
+    return `${(ax + ((bx - ax) * r) / length).toFixed(2)} ${(ay + ((by - ay) * r) / length).toFixed(2)}`;
+  };
+  return corners
+    .map((corner, i) => {
+      const before = corners[(i + 2) % 3] ?? corner;
+      const after = corners[(i + 1) % 3] ?? corner;
+      return `${i ? "L" : "M"}${towards(corner, before)}Q${corner[0]} ${corner[1]} ${towards(corner, after)}`;
+    })
+    .join("") + "z";
+};
+
+// The glyphs are heavy and round, after Poweramp's.
 const PATHS = {
-  play: "M5 2.5v11l9-5.5z",
-  pause: "M4 2.5h3v11H4zM9 2.5h3v11H9z",
-  next: "M3 2.5v11l7-5.5zM11 2.5h2v11h-2z",
-  previous: "M13 2.5v11L6 8zM3 2.5h2v11H3z",
+  play: wedge(3.8, 9.4, 10.8),
+  pause: bar(2.9, 2, 3.9, 12) + bar(9.2, 2, 3.9, 12),
+  next: wedge(1.4, 6.9, 8.6) + wedge(8, 6.9, 8.6),
+  previous: wedge(14.6, 6.9, 8.6, true) + wedge(8, 6.9, 8.6, true),
+  // Further than the next track and the previous one: a jump in the track.
+  forward: wedge(0.7, 4.9, 6.9) + wedge(5.55, 4.9, 6.9) + wedge(10.4, 4.9, 6.9),
+  back: wedge(15.3, 4.9, 6.9, true) + wedge(10.45, 4.9, 6.9, true) + wedge(5.6, 4.9, 6.9, true),
   heart: "M8 14S1.5 10 1.5 5.6A3.4 3.4 0 0 1 8 4.2a3.4 3.4 0 0 1 6.5 1.4C14.5 10 8 14 8 14z",
   more: "M3 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z",
-  search: "M7 1.5a5.5 5.5 0 0 1 4.4 8.8l3.1 3.1-1.1 1.1-3.1-3.1A5.5 5.5 0 1 1 7 1.5zm0 1.6a3.9 3.9 0 1 0 0 7.8 3.9 3.9 0 0 0 0-7.8z",
+  moreVertical: "M8 1.6a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8zm0 5a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8zm0 5a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8z",
+  search: "M6.8 1a5.8 5.8 0 0 1 4.8 9.1l3.2 3.2-1.9 1.9-3.2-3.2A5.8 5.8 0 1 1 6.8 1zm0 2.4a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z",
+  // The way up to the screen that this one was opened from.
+  upward: "M9.3.5l5.1 5.9h-3.2v9.1H3.7v-3.4h4.1V6.4H4.5z",
+  // The tabs of the dock of the phone.
+  grid: bar(1.5, 1.5, 6, 6, 1.5) + bar(8.5, 1.5, 6, 6, 1.5) + bar(1.5, 8.5, 6, 6, 1.5) + bar(8.5, 8.5, 6, 6, 1.5),
+  meter: bar(0.3, 10.15, 4.3, 4.3) + bar(5.85, 1.55, 4.3, 12.9) + bar(11.4, 4.95, 4.3, 9.5),
+  stack: bar(1.4, 1.55, 13.2, 3.6) + bar(1.4, 6.2, 13.2, 3.6) + bar(1.4, 10.85, 13.2, 3.6),
   left: "M10.5 2 4.5 8l6 6 1.1-1.1L6.7 8l4.9-4.9z",
   right: "M5.5 2l6 6-6 6-1.1-1.1L9.3 8 4.4 3.1z",
   down: "M2 5.5l6 6 6-6-1.1-1.1L8 9.3 3.1 4.4z",
@@ -70,6 +107,9 @@ const PATHS = {
   repeat: "M11 1.5l3 2.5-3 2.5V4.8H4.6v3H3V3.2h8zM5 14.5 2 12l3-2.5v1.7h6.4v-3H13v4.6H5z",
   plus: "M7.2 2h1.6v5.2H14v1.6H8.8V14H7.2V8.8H2V7.2h5.2z",
   check: "M6.3 12.6 2 8.3l1.2-1.2 3.1 3.1 6.5-6.5L14 4.9z",
+  star: "M8 1.3l2 4.3 4.7.6-3.5 3.2.9 4.7L8 11.8l-4.1 2.3.9-4.7L1.3 6.2 6 5.6z",
+  // To the top of a list.
+  top: "M8 1.8l5 5-1.2 1.2L8 4.2 4.2 8 3 6.8zm0 6l5 5-1.2 1.2L8 10.2 4.2 14 3 12.8z",
   up: "M8 3.5l5 5.6-1.2 1L8 5.9 4.2 10.1 3 9.1z",
   sync: "M8 2a6 6 0 0 1 5.7 4.2l-1.5.5A4.4 4.4 0 0 0 4.6 5.2L6.4 7H2V2.6l1.5 1.5A6 6 0 0 1 8 2zm6 7v4.4l-1.5-1.5A6 6 0 0 1 2.3 9.8l1.5-.5a4.4 4.4 0 0 0 7.6 1.5L9.6 9z",
   library: "M2 2h2v12H2zm3.5 0h2v12h-2zm4 .6 1.9-.5 3 11.3-1.9.5z",
@@ -82,7 +122,7 @@ const PATHS = {
   close: "M3.6 2.5 8 6.9l4.4-4.4 1.1 1.1L9.1 8l4.4 4.4-1.1 1.1L8 9.1l-4.4 4.4-1.1-1.1L6.9 8 2.5 3.6z",
   // The bars of a meter: the track that is playing.
   playing: "M2 6h2.4v8H2zm4.8-4h2.4v12H6.8zm4.8 6H14v6h-2.4z",
-} as const;
+};
 
 export type IconName = keyof typeof PATHS;
 
@@ -115,10 +155,11 @@ const PILL = "inline-flex shrink-0 cursor-default items-center justify-center ga
 const PILL_SIZES: Record<Size, string> = {
   sm: "h-6 px-2.5 text-xs font-medium",
   md: "h-6.5 px-3 font-medium",
-  lg: "h-9 min-w-12.5 px-3.5 text-base font-semibold",
+  // The phone, whose buttons are pills of one height, as wide as a thumb.
+  lg: "h-[31px] min-w-[46.5px] px-3.5 text-3xs",
 };
-const ROUND_SIZES: Record<Size, string> = { sm: "size-6", md: "size-6.5", lg: "size-9.5" };
-const PILL_ICONS: Record<Size, string> = { sm: "size-3", md: "size-3", lg: "size-4" };
+const ROUND_SIZES: Record<Size, string> = { sm: "size-6", md: "size-6.5", lg: "h-[31px] w-[46.5px]" };
+const PILL_ICONS: Record<Size, string> = { sm: "size-3", md: "size-3", lg: "size-5 stroke-current stroke-[0.8] [stroke-linejoin:round]" };
 const TONES = {
   outline: "border-outline data-hovered:bg-selected data-pressed:bg-pressed",
   // What a dialog or a screen is for.
@@ -170,7 +211,7 @@ const ICON_BUTTON = RESPONSIVE + " grid shrink-0 cursor-default place-items-cent
 const ICON_BUTTON_SIZES: Record<Size, [button: string, icon: string]> = {
   sm: ["size-5.5", "size-3"],
   md: ["size-6.5", "size-4"],
-  lg: ["size-11", "size-4.5"],
+  lg: ["size-[35px]", "size-[17px]"],
 };
 
 interface IconButtonProps {
@@ -178,6 +219,8 @@ interface IconButtonProps {
   /** What the button does, which is all that a screen reader has of it. */
   label: string;
   size?: Size;
+  /** Whether the button has the outline of the pills that it is next to. */
+  outlined?: boolean;
   className?: string;
 }
 
@@ -200,11 +243,11 @@ export function Hint({ label, children }: { label: string; children: ReactNode }
 }
 
 /** A button that is only an icon. */
-export function IconButton({ icon, label, size = "md", className, ...props }: IconButtonProps & Omit<AriaButtonProps, "className" | "children" | "style" | "aria-label">) {
+export function IconButton({ icon, label, size = "md", outlined, className, ...props }: IconButtonProps & Omit<AriaButtonProps, "className" | "children" | "style" | "aria-label">) {
   const [button, glyph] = ICON_BUTTON_SIZES[size];
   return (
     <Hint label={label}>
-      <AriaButton {...props} aria-label={label} className={cx(ICON_BUTTON, focusRing, button, "text-soft data-hovered:text-white", className)}>
+      <AriaButton {...props} aria-label={label} className={cx(ICON_BUTTON, focusRing, button, outlined ? "border border-outline" : "text-soft data-hovered:text-white", className)}>
         <Icon name={icon} className={glyph} />
       </AriaButton>
     </Hint>
@@ -234,8 +277,8 @@ const FIELDS = {
   },
   // The field of a screen of the phone. Its text is large enough that a phone does not zoom in on it.
   large: {
-    field: "h-11 gap-2 rounded-full bg-raised pr-1.5 pl-3.5 text-lg font-medium inset-ring inset-ring-transparent transition-shadow duration-150 focus-within:inset-ring-white/35",
-    clear: "size-8.5",
+    field: "h-9 gap-2 rounded-full bg-white/7 pr-1 pl-3.5 text-lg inset-ring inset-ring-transparent transition-shadow duration-150 focus-within:inset-ring-white/35",
+    clear: "size-7",
     icon: "size-3.5",
   },
 } as const;
@@ -273,16 +316,10 @@ export function SearchInput(props: {
   );
 }
 
-/** The thumb of a bar of progress, which shows only while the pointer is on the bar or it is moved. */
-const HIDDEN_THUMB = "scale-50 opacity-0 group-data-hovered:scale-100 group-data-hovered:opacity-100 data-dragging:scale-100 data-dragging:opacity-100 data-focus-visible:scale-100 data-focus-visible:opacity-100";
-
 const SLIDERS = {
-  // The position in the track, in the play bar of the desktop.
-  bar: { slider: "h-5", rail: "h-1.5 bg-white/12", fill: "bg-soft group-data-hovered:bg-white", thumb: `size-3 ${HIDDEN_THUMB}` },
-  // The same, in the dock of the phone and in its player.
-  mini: { slider: "h-4.5", rail: "h-2.25 bg-white/7", fill: "bg-neutral-400", thumb: `size-3.5 ${HIDDEN_THUMB}` },
-  big: { slider: "h-7.5", rail: "h-2.5 bg-white/10", fill: "bg-soft", thumb: `size-4.5 ${HIDDEN_THUMB}` },
-  volume: { slider: "h-5", rail: "h-1 bg-white/12", fill: "bg-dim group-data-hovered:bg-white", thumb: "size-2.5" },
+  // The position in the track: a pill that slides in a groove, which has no played part.
+  groove: { slider: "h-5", track: "mx-[9px]", rail: "-inset-x-[9px] h-[10.5px] bg-white/7", fill: null, thumb: "h-[8.5px] w-4 bg-neutral-500 data-dragging:bg-neutral-300" },
+  volume: { slider: "h-5", track: "", rail: "h-1 bg-white/12", fill: "bg-dim group-data-hovered:bg-white", thumb: "size-2.5 bg-white shadow-dock" },
 } as const;
 
 /** A level that is dragged, or moved with the arrow keys: the played part of a track, the volume. */
@@ -311,15 +348,17 @@ export function LevelSlider(props: {
       formatOptions={props.format}
       className={cx("touch-none", styles.slider, props.className)}
     >
-      <SliderTrack className="group relative h-full w-full cursor-pointer">
+      <SliderTrack className={cx("group relative h-full cursor-pointer", styles.track)}>
         {({ state }) => (
           <>
-            <div className={cx("absolute inset-x-0 top-1/2 -translate-y-1/2 rounded-full", styles.rail)} />
-            <div
-              className={cx("absolute left-0 top-1/2 -translate-y-1/2 rounded-full transition-colors duration-150", styles.rail, styles.fill)}
-              style={{ width: `${state.getThumbPercent(0) * 100}%` }}
-            />
-            <SliderThumb className={cx("top-1/2 rounded-full bg-white shadow-dock outline-0 outline-offset-2 outline-white transition-[opacity,scale] duration-150 ease-out data-focus-visible:outline-2", styles.thumb)} />
+            <div className={cx("absolute top-1/2 -translate-y-1/2 rounded-full", styles.rail, styles.fill === null || "inset-x-0")} />
+            {styles.fill !== null && (
+              <div
+                className={cx("absolute left-0 top-1/2 -translate-y-1/2 rounded-full transition-colors duration-150", styles.rail, styles.fill)}
+                style={{ width: `${state.getThumbPercent(0) * 100}%` }}
+              />
+            )}
+            <SliderThumb className={cx("top-1/2 rounded-full outline-0 outline-offset-2 outline-white transition-[opacity,scale] duration-150 ease-out data-focus-visible:outline-2", styles.thumb)} />
           </>
         )}
       </SliderTrack>

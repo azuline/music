@@ -32,6 +32,7 @@ import {
   Changes,
   collageMenu,
   deleteRelease,
+  ENTITY_ICONS,
   foldQuery,
   newCollage,
   newPlaylist,
@@ -114,6 +115,8 @@ interface DataTableProps<T> {
   onActivate: (row: T, index: number) => void;
   menu?: (row: T, index: number) => MenuEntry[];
   writeState?: (row: T) => WriteState | undefined;
+  /** The row of what plays, which stays lit. */
+  playing?: string | undefined;
   /** The sort, as in `[web.ui.tables]`: the IDs of columns, with a dash before one that descends. */
   sort: readonly string[];
   onSort?: (sort: string[]) => void;
@@ -290,7 +293,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
           </TableHeader>
           <TableBody
             items={rows}
-            dependencies={[columns, props.writeState, props.menu]}
+            dependencies={[columns, props.writeState, props.menu, props.playing]}
             renderEmptyState={() => (props.empty ? <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">{props.empty}</p> : null)}
           >
             {(row) => {
@@ -299,10 +302,11 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
                 <Row
                   id={row.id}
                   columns={columns}
-                  dependencies={[columns, state]}
+                  dependencies={[columns, state, row.id === props.playing]}
                   className={cx(
                     "group/row h-full cursor-default whitespace-nowrap outline-0 select-none data-hovered:bg-hover data-selected:bg-selected",
                     "data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
+                    row.id === props.playing && "bg-white/7",
                     state && WRITE_MARKS[state],
                   )}
                   onContextMenu={(event) => {
@@ -445,6 +449,7 @@ function Nav({ width }: { width: number }) {
             focusRing,
           )}
         >
+          <Icon name={ENTITY_ICONS[view.entity]} className="mr-2 size-3 text-faint" />
           <span className="truncate">{view.name}</span>
         </Link>
       ))}
@@ -544,6 +549,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
   const { columns, auto } = useTrackColumns(tracks);
   const [picked, setPicked] = useState<string | null>(null);
   const pane = useRef<HTMLElement>(null);
+  const current = useCurrentTrack();
   if (!release) {
     return (
       <aside aria-label="Selection" style={{ width: props.width }} className={cx("grid shrink-0 place-items-center", UNDER_PLAY_BAR)}>
@@ -602,6 +608,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
           onSelect={(t) => setPicked(t.id)}
           onActivate={(_, index) => play(index)}
           menu={(t, index) => trackMenu(t.id, { playlist: props.playlist, play: () => play(index) })}
+          playing={current}
           sort={[]}
         />
       </div>
@@ -613,8 +620,10 @@ function Inspector(props: { release: string | null; track: string | null; playli
         perPixel={() => 1 / (pane.current?.clientHeight || 1)}
         {...props.split}
       />
-      <div className={cx("scrollbar-thin min-h-0 flex-1 overflow-auto", UNDER_PLAY_BAR)}>
-        <div className="grid grid-cols-[92px_minmax(0,1fr)] gap-3 pt-3 pr-3 pb-2 pl-3.5">
+      <div className={cx("scrollbar-thin relative min-h-0 flex-1 overflow-auto", UNDER_PLAY_BAR)}>
+        {/* The cover lights the top of the pane, and fades into it, as on the screen of a release of the phone. */}
+        {cover && <img src={releaseCover(release, 512) ?? cover} alt="" className="pointer-events-none absolute inset-x-0 top-0 h-48 w-full object-cover opacity-25 [mask-image:linear-gradient(#000_20%,#0000)]" />}
+        <div className="relative grid grid-cols-[92px_minmax(0,1fr)] gap-3 pt-3 pr-3 pb-2 pl-3.5">
           {cover ? (
             <Link href={cover} target="_blank" rel="noreferrer" aria-label="Open the cover" className={cx("rounded-lg", focusRing)}>
               <Cover src={releaseCover(release, 512)} className="size-23 rounded-lg" />
@@ -633,7 +642,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
             <p className="mt-0.5 text-dim">{[yearOf(release), release.type].filter(Boolean).join(" · ")}</p>
           </div>
         </div>
-        <Toolbar aria-label="Actions on the release" className="flex flex-wrap items-center gap-1.25 pr-3 pb-2 pl-3.5">
+        <Toolbar aria-label="Actions on the release" className="relative flex flex-wrap items-center gap-1.25 pr-3 pb-2 pl-3.5">
           <ToggleButton icon="heart" isSelected={release.favorite} onChange={(favorite) => actions.setFavorite(release.id, favorite)}>
             Favorite
           </ToggleButton>
@@ -645,7 +654,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
           </Button>
           <IconButton icon="more" label="More actions" onPress={(event) => openMenuBelow(event.target, releaseMenu(release.id, {}))} />
         </Toolbar>
-        <dl className="grid grid-cols-[86px_minmax(0,1fr)] gap-x-2 gap-y-1 px-3.5 pt-0.5 pb-3">
+        <dl className="relative grid grid-cols-[86px_minmax(0,1fr)] gap-x-2 gap-y-1 px-3.5 pt-0.5 pb-3">
           {fields
             .filter(([, value]) => value !== null && value !== "")
             .map(([key, value]) => (
@@ -665,6 +674,9 @@ function Inspector(props: { release: string | null; track: string | null; playli
   );
 }
 
+/** A time of the play bar, on a ground of its own, as in the player of the phone. */
+const PLAY_BAR_TIME = "grid h-5 min-w-9 shrink-0 place-items-center rounded-full bg-black px-1.5 text-white";
+
 /** What plays, and the controls of the player. It is the only part of the layout that floats. */
 function PlayBar() {
   const repeat = usePlayer((state) => state.repeat);
@@ -678,12 +690,12 @@ function PlayBar() {
     >
       <NowPlaying />
       <Transport size="bar" />
-      <div className="flex min-w-0 items-center gap-2.5 text-xs text-dim">
-        <span className="min-w-8 text-right">
+      <div className="flex min-w-0 items-center gap-2 text-2xs text-dim">
+        <span className={PLAY_BAR_TIME}>
           <Elapsed />
         </span>
-        <SeekBar variant="bar" className="flex-1" />
-        <span className="min-w-8">
+        <SeekBar className="flex-1" />
+        <span className={PLAY_BAR_TIME}>
           <Duration />
         </span>
       </div>
@@ -735,6 +747,7 @@ export function Desktop() {
   const tracks = useUnits("track");
   const states = useWriteStates();
   const filter = useRef<HTMLInputElement>(null);
+  const current = useCurrentTrack();
   const data = useViewData(url.view, url.facet);
   const entity = data.view?.entity;
   useShortcuts(filter);
@@ -843,6 +856,7 @@ export function Desktop() {
               onSelect={(t) => setUrl({ selected: t.id }, { replace: true })}
               onActivate={(_, index) => playTracks(index)}
               menu={(t, index) => trackMenu(t.id, { playlist, play: () => playTracks(index) })}
+              playing={current}
               sort={sort}
               onSort={setSort}
               empty={query ? "Nothing matches the filter." : "There are no tracks here."}

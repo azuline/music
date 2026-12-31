@@ -7,8 +7,8 @@ import { useLocation, useSearch } from "wouter";
 import { fold } from "./model";
 import { store, useOutbox, useStatus } from "./store";
 import { sync } from "./sync";
-import type { Mutation, OutboxEntry } from "./types";
-import { askNumber, askText, Button, confirm, cx, IconButton, type MenuAction, type MenuEntry } from "./ui";
+import type { Entity, Mutation, OutboxEntry } from "./types";
+import { askNumber, askText, Button, confirm, cx, IconButton, type IconName, type MenuAction, type MenuEntry } from "./ui";
 
 // The state that is in the URL: the view, what is selected in it, and how it is filtered.
 
@@ -24,6 +24,18 @@ export interface Url {
   sort: string | null;
   page: number;
 }
+
+/** The icon of a view, by what it lists. */
+export const ENTITY_ICONS: Record<Entity, IconName> = {
+  release: "disc",
+  track: "note",
+  artist: "person",
+  genre: "tag",
+  descriptor: "tag",
+  label: "tag",
+  collage: "library",
+  playlist: "list",
+};
 
 /** The address of a view. */
 export const viewPath = (view: string): string => `/v/${encodeURIComponent(view)}`;
