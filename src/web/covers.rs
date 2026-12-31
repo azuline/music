@@ -18,21 +18,26 @@ const THUMBNAIL_QUALITY: u8 = 85;
 pub struct Cover {
     pub image: Vec<u8>,
     pub content_type: &'static str,
+    /// The version of the cover art, which is that of the file and not of the thumbnail.
+    pub version: String,
 }
 
 /// Read a cover art, or its thumbnail if a size is given.
 pub fn read_cover(c: &Config, path: &Path, size: Option<u32>) -> io::Result<Cover> {
+    let version = file_version(path).ok_or(io::ErrorKind::NotFound)?;
     if let Some(size) = size
-        && let Some(image) = read_thumbnail(c, path, size)?
+        && let Some(image) = read_thumbnail(c, path, &version, size)?
     {
         return Ok(Cover {
             image,
             content_type: "image/jpeg",
+            version,
         });
     }
     Ok(Cover {
         image: fs::read(path)?,
         content_type: content_type(path),
+        version,
     })
 }
 
@@ -53,8 +58,7 @@ fn content_type(path: &Path) -> &'static str {
 /// A thumbnail is made the first time that it is asked for and kept in the cache directory, under
 /// the version of the cover art that it was made from. Like the read cache, the thumbnails can be
 /// deleted at any time.
-fn read_thumbnail(c: &Config, path: &Path, size: u32) -> io::Result<Option<Vec<u8>>> {
-    let version = file_version(path).ok_or(io::ErrorKind::NotFound)?;
+fn read_thumbnail(c: &Config, path: &Path, version: &str, size: u32) -> io::Result<Option<Vec<u8>>> {
     let dir = c.web_thumbnails_dir();
     let thumbnail_path = dir.join(format!("{version}-{size}.jpg"));
     if let Ok(thumbnail) = fs::read(&thumbnail_path) {

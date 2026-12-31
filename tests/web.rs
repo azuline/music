@@ -161,11 +161,52 @@ impl WebApp<'_> {
             .collect()
     }
 
+    /// Wait for the cover art of a unit to have another version than `previous`, and return it.
+    /// The version is null when the unit has no cover art.
+    fn next_cover_version(&self, kind: &str, id: &str, previous: &Value) -> Value {
+        let mut version = previous.clone();
+        let changed = retry_for(TIMEOUT, || {
+            version = self.unit(kind, id)["data"]["cover"].clone();
+            version != *previous
+        });
+        assert!(changed, "timed out waiting for the cover art of {kind} {id} to change");
+        version
+    }
+
+    /// Check what a browser gets from the URL of a cover art: the image, and for how long it may
+    /// keep it.
+    #[track_caller]
+    fn assert_cover(&self, url: &str, image: &[u8], cache_control: &str) {
+        let reply = self.get(url);
+        assert_eq!(
+            (
+                reply.status,
+                reply.header("content-type"),
+                reply.header("cache-control")
+            ),
+            (200, "image/jpeg", cache_control),
+            "{url}"
+        );
+        assert!(reply.body == image, "{url} is another image");
+    }
+
     fn unit(&self, kind: &str, id: &str) -> Value {
         let reply = self.post("/api/units", &json!({"units": [{"kind": kind, "id": id}]}));
         reply.json()["units"][0].clone()
     }
 }
+
+/// A JPEG of one color, whose sides are of `size` pixels.
+fn jpeg(size: u32, color: [u8; 3]) -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(size, size, image::Rgb(color));
+    let mut encoded = vec![];
+    image::codecs::jpeg::JpegEncoder::new(&mut encoded)
+        .encode_image(&image)
+        .unwrap();
+    encoded
+}
+
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 fn names(units: &[Value], key: &str) -> Vec<String> {
     units
@@ -605,6 +646,197 @@ fn test_web_writes() {
     assert_eq!(deleted.iter().filter(|unit| unit["kind"] == "track").count(), 2);
     assert!(!app.library.source_dir().join("Test Release 2").exists());
     app.mutate(json!({"op": "delete_release", "id": release_2}));
+}
+
+/// A cover art that is replaced by another file of the same name leaves the cache as it was: the
+/// cache has the path of the cover art only. The browsers are told of the new cover art
+/// nonetheless, and none of them keeps the old one.
+#[test]
+fn test_web_cover_replaced_in_place() {
+    let mut library = TestLibrary::new();
+    let app = serve(&mut library, "");
+    let c = &app.library.config;
+    let release = app.library.release_id("Test Release 1");
+    let url = format!("/api/releases/{release}/cover");
+    let cover_path = app.library.source_dir().join("Test Release 1/cover.jpg");
+    // The images are larger than the small thumbnail, and each has a size of its own.
+    let images: Vec<Vec<u8>> = (0..5).map(|i| jpeg(100 + 20 * i, [50 * i as u8, 0, 0])).collect();
+    let files: Vec<_> = (0..5)
+        .map(|i| app.library.dir().join(format!("image-{i}.jpg")))
+        .collect();
+    for (file, image) in files.iter().zip(&images) {
+        fs::write(file, image).unwrap();
+    }
+    let file = |i: usize| files[i].to_str().unwrap();
+    let cached_cover = || get_release(c, &release).unwrap().unwrap().cover_image_path;
+
+    // A browser listens for the changes.
+    let events = app.agent.get(app.url("/api/events")).call().unwrap();
+    let (event_tx, event_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (_, body) = events.into_parts();
+        for line in BufReader::new(body.into_reader()).lines() {
+            let Ok(line) = line else { return };
+            if event_tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let wait_for_event = |data: String| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let line = event_rx.recv_timeout(left).expect("timed out waiting for an event");
+            if line == format!("data: {data}") {
+                return;
+            }
+        }
+    };
+
+    // The command line sets the first cover art of the release. Its path is new to the cache.
+    assert_eq!(app.unit("release", &release)["data"]["cover"], Value::Null);
+    music(app.library, &["releases", "set-cover", &release, file(0)]).run();
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    let v0 = app.next_cover_version("release", &release, &Value::Null);
+    let v0 = v0.as_str().unwrap();
+    app.assert_cover(&format!("{url}?v={v0}"), &images[0], IMMUTABLE);
+    let small_0 = app.get(&format!("{url}?v={v0}&size=64"));
+    assert_eq!(small_0.header("cache-control"), IMMUTABLE);
+    assert!(small_0.body != images[0]);
+
+    // The command line replaces it with another image, at the same path. The unit of the release
+    // gets another version and another hash, which the listening browser is told.
+    music(app.library, &["releases", "set-cover", &release, file(1)]).run();
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    let v1 = app.next_cover_version("release", &release, &json!(v0));
+    let v1 = v1.as_str().unwrap();
+    assert_eq!(v1.len(), 16);
+    let unit = app.unit("release", &release);
+    assert_eq!(
+        app.get("/api/manifest").json()["units"]["release"][&release],
+        unit["hash"]
+    );
+    wait_for_event(json!({"kind": "release", "id": release, "hash": unit["hash"]}).to_string());
+    // The URL of the new version is of the new image, forever.
+    app.assert_cover(&format!("{url}?v={v1}"), &images[1], IMMUTABLE);
+    // A browser that still has the old version, or that has none, gets the new image too, but must
+    // not keep it: the URL that it asked for is not that of the image.
+    app.assert_cover(&format!("{url}?v={v0}"), &images[1], "no-cache");
+    app.assert_cover(&url, &images[1], "no-cache");
+    app.assert_cover(&format!("{url}?v="), &images[1], "no-cache");
+    app.assert_cover(&format!("{url}?v=0000000000000000"), &images[1], "no-cache");
+    // The thumbnails are of the new image, and follow the same rules.
+    let small_1 = app.get(&format!("{url}?v={v1}&size=64"));
+    assert_eq!((small_1.status, small_1.header("cache-control")), (200, IMMUTABLE));
+    assert!(small_1.body != small_0.body && small_1.body != images[1]);
+    app.assert_cover(&format!("{url}?v={v0}&size=64"), &small_1.body, "no-cache");
+    app.assert_cover(&format!("{url}?size=64"), &small_1.body, "no-cache");
+    app.assert_cover(&format!("{url}?v={v1}&size=64"), &small_1.body, IMMUTABLE);
+
+    // Another program overwrites the file, and nothing updates the cache.
+    fs::write(&cover_path, &images[2]).unwrap();
+    let v2 = app.next_cover_version("release", &release, &json!(v1));
+    let v2 = v2.as_str().unwrap();
+    assert!(v2 != v0);
+    app.assert_cover(&format!("{url}?v={v2}"), &images[2], IMMUTABLE);
+    app.assert_cover(&format!("{url}?v={v1}"), &images[2], "no-cache");
+    let small_2 = app.get(&format!("{url}?v={v2}&size=64"));
+    assert_eq!(small_2.header("cache-control"), IMMUTABLE);
+    assert!(small_2.body != small_1.body && small_2.body != images[2]);
+
+    // Another program moves a file over it.
+    fs::rename(&files[3], &cover_path).unwrap();
+    let v3 = app.next_cover_version("release", &release, &json!(v2));
+    let v3 = v3.as_str().unwrap();
+    app.assert_cover(&format!("{url}?v={v3}"), &images[3], IMMUTABLE);
+    app.assert_cover(&format!("{url}?v={v2}"), &images[3], "no-cache");
+
+    // The web app replaces it, and answers with the new version.
+    let reply = app.put(&url, "image/jpeg", &images[4]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    let v4 = changed(&reply.json(), "release", &release)["cover"].clone();
+    let v4 = v4.as_str().unwrap();
+    assert!(![v0, v1, v2, v3].contains(&v4));
+    app.assert_cover(&format!("{url}?v={v4}"), &images[4], IMMUTABLE);
+    app.assert_cover(&format!("{url}?v={v3}"), &images[4], "no-cache");
+
+    // The same image again is another version: a version is not a hash of the image.
+    let reply = app.put(&url, "image/jpeg", &images[4]);
+    let v5 = changed(&reply.json(), "release", &release)["cover"].clone();
+    let v5 = v5.as_str().unwrap();
+    assert!(v5 != v4);
+    app.assert_cover(&format!("{url}?v={v5}"), &images[4], IMMUTABLE);
+
+    // Another program removes the file, and nothing updates the cache: the release has no cover
+    // art, though the cache still has its path. The file comes back as a new version.
+    fs::remove_file(&cover_path).unwrap();
+    assert_eq!(app.next_cover_version("release", &release, &json!(v5)), Value::Null);
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    assert_eq!(app.get(&format!("{url}?v={v5}")).status, 404);
+    assert_eq!(app.get(&format!("{url}?v={v5}&size=64")).status, 404);
+    fs::write(&cover_path, &images[0]).unwrap();
+    let v6 = app.next_cover_version("release", &release, &Value::Null);
+    let v6 = v6.as_str().unwrap();
+    assert!(![v0, v5].contains(&v6));
+    app.assert_cover(&format!("{url}?v={v6}"), &images[0], IMMUTABLE);
+
+    // The other releases did not change in all of this.
+    let release_2 = app.library.release_id("Test Release 2");
+    assert_eq!(app.unit("release", &release_2)["data"]["cover"], Value::Null);
+
+    // Playlists: the same. The playlist of the test library has a cover art.
+    let url = "/api/playlists/Lala%20Lisa/cover";
+    let cover_path = app.library.source_dir().join("!playlists/Lala Lisa.jpg");
+    let cached_cover = || get_playlist(c, "Lala Lisa").unwrap().unwrap().cover_path;
+    let original = fs::read(&cover_path).unwrap();
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    let p0 = app.unit("playlist", "Lala Lisa")["data"]["cover"].clone();
+    let p0 = p0.as_str().unwrap();
+    app.assert_cover(&format!("{url}?v={p0}"), &original, IMMUTABLE);
+    app.assert_cover(url, &original, "no-cache");
+    // The version of a release's cover art is not that of a playlist's.
+    app.assert_cover(&format!("{url}?v={v6}"), &original, "no-cache");
+
+    // The command line replaces it at the same path.
+    music(app.library, &["playlists", "set-cover", "Lala Lisa", file(1)]).run();
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    let p1 = app.next_cover_version("playlist", "Lala Lisa", &json!(p0));
+    let p1 = p1.as_str().unwrap();
+    let unit = app.unit("playlist", "Lala Lisa");
+    wait_for_event(json!({"kind": "playlist", "id": "Lala Lisa", "hash": unit["hash"]}).to_string());
+    app.assert_cover(&format!("{url}?v={p1}"), &images[1], IMMUTABLE);
+    app.assert_cover(&format!("{url}?v={p0}"), &images[1], "no-cache");
+    let small_1 = app.get(&format!("{url}?v={p1}&size=64"));
+    assert_eq!((small_1.status, small_1.header("cache-control")), (200, IMMUTABLE));
+    app.assert_cover(&format!("{url}?v={p0}&size=64"), &small_1.body, "no-cache");
+
+    // Another program overwrites the file.
+    fs::write(&cover_path, &images[2]).unwrap();
+    let p2 = app.next_cover_version("playlist", "Lala Lisa", &json!(p1));
+    let p2 = p2.as_str().unwrap();
+    app.assert_cover(&format!("{url}?v={p2}"), &images[2], IMMUTABLE);
+    app.assert_cover(&format!("{url}?v={p1}"), &images[2], "no-cache");
+    let small_2 = app.get(&format!("{url}?v={p2}&size=64"));
+    assert!(small_2.body != small_1.body && small_2.body != images[2]);
+
+    // The web app replaces it.
+    let reply = app.put(url, "image/jpeg", &images[4]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(cached_cover(), Some(cover_path.clone()));
+    let p3 = changed(&reply.json(), "playlist", "Lala Lisa")["cover"].clone();
+    let p3 = p3.as_str().unwrap();
+    assert!(![p0, p1, p2].contains(&p3));
+    app.assert_cover(&format!("{url}?v={p3}"), &images[4], IMMUTABLE);
+    app.assert_cover(&format!("{url}?v={p2}"), &images[4], "no-cache");
+
+    // Another program removes the file.
+    fs::remove_file(&cover_path).unwrap();
+    assert_eq!(app.next_cover_version("playlist", "Lala Lisa", &json!(p3)), Value::Null);
+    assert_eq!(app.get(&format!("{url}?v={p3}")).status, 404);
+
+    // The release's cover art is as it was.
+    assert_eq!(app.unit("release", &release)["data"]["cover"], json!(v6));
 }
 
 #[test]

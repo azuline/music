@@ -159,11 +159,15 @@ and the interface settings. Each unit has a hash of its content.
   event is repaired.
 
 The server notices changes that other programs make by polling the version of the read cache, so a
-write from the command line, the virtual filesystem, or the watcher reaches the browser too.
+write from the command line, the virtual filesystem, or the watcher reaches the browser too. The
+read cache has the path of a cover and not its contents, so the server also polls the cover files
+for a cover that was replaced by another file of the same name.
 
 Cover art is not part of the units; a unit only carries the version of its cover, a hash of the
 path, the modification time, and the size of the file. Covers are served by the ID of the release or
-the name of the playlist, with the version in the URL, and are cached forever by the browser. Thumbnails of 64 and 512 pixels are generated on first request and kept in
+the name of the playlist. A request with the current version of the cover in its URL (`?v=`) is
+cached forever by the browser; a request without it, or with an older version, is answered with the
+current cover and `Cache-Control: no-cache`. Thumbnails of 64 and 512 pixels are generated on first request and kept in
 `{cache_dir}/web-thumbnails/`, which is as disposable as the read cache.
 
 In the browser, the copy is persisted in IndexedDB. Of the open tabs, one is the leader, chosen
