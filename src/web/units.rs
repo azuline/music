@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use log::debug;
@@ -130,7 +130,7 @@ struct ReleaseData<'a> {
     cover: Option<String>,
 }
 
-fn release_unit(r: &Release) -> Unit {
+fn release_unit(r: &Release, cover: Option<String>) -> Unit {
     let data = ReleaseData {
         id: &r.id,
         title: &r.releasetitle,
@@ -154,7 +154,7 @@ fn release_unit(r: &Release) -> Unit {
         labels: &r.labels,
         artists: artists_data(&r.releaseartists),
         added_at: &r.added_at,
-        cover: r.cover_image_path.as_deref().and_then(file_version),
+        cover,
     };
     Unit::new(UnitKind::Release, &r.id, data)
 }
@@ -205,11 +205,11 @@ struct PlaylistData<'a> {
     cover: Option<String>,
 }
 
-fn playlist_unit(playlist: &Playlist, tracks: &[Track]) -> Unit {
+fn playlist_unit(playlist: &Playlist, tracks: &[Track], cover: Option<String>) -> Unit {
     let data = PlaylistData {
         name: &playlist.name,
         tracks: tracks.iter().map(|t| t.id.as_str()).collect(),
-        cover: playlist.cover_path.as_deref().and_then(file_version),
+        cover,
     };
     Unit::new(UnitKind::Playlist, &playlist.name, data)
 }
@@ -291,10 +291,32 @@ fn ui_unit(ui: &WebUiConfig) -> Unit {
 
 pub type Units = BTreeMap<UnitKey, Arc<Unit>>;
 
-/// Read every unit from the cache.
-pub fn load_units(c: &Config) -> Result<Units, RulesError> {
+/// The cover art files of the units, each with the version that its unit has, or None if there was
+/// no file.
+///
+/// The cache has the path of a cover art and nothing of its contents, so a cover art that is
+/// replaced by another file of the same name does not change the cache. The server finds those by
+/// looking at the files themselves.
+pub type CoverVersions = Vec<(PathBuf, Option<String>)>;
+
+/// Whether a cover art file changed since its unit was loaded.
+pub fn covers_changed(covers: &CoverVersions) -> bool {
+    covers.iter().any(|(path, version)| file_version(path) != *version)
+}
+
+/// Read every unit from the cache, and the version of every cover art from its file.
+pub fn load_units(c: &Config) -> Result<(Units, CoverVersions), RulesError> {
+    let mut covers = vec![];
+    let mut cover_version = |path: Option<&Path>| {
+        let version = file_version(path?);
+        covers.push((path?.to_owned(), version.clone()));
+        version
+    };
     let mut units = vec![];
-    units.extend(list_releases(c, None, true)?.iter().map(release_unit));
+    for release in list_releases(c, None, true)? {
+        let cover = cover_version(release.cover_image_path.as_deref());
+        units.push(release_unit(&release, cover));
+    }
     units.extend(list_tracks(c, None)?.iter().map(track_unit));
     for name in list_collages(c)? {
         units.push(collage_unit(&name, &get_collage_releases(c, &name)?));
@@ -302,17 +324,19 @@ pub fn load_units(c: &Config) -> Result<Units, RulesError> {
     for name in list_playlists(c)? {
         // The playlist may have been deleted since it was listed.
         if let Some(playlist) = get_playlist(c, &name)? {
-            units.push(playlist_unit(&playlist, &get_playlist_tracks(c, &name)?));
+            let cover = cover_version(playlist.cover_path.as_deref());
+            units.push(playlist_unit(&playlist, &get_playlist_tracks(c, &name)?, cover));
         }
     }
     for (position, view) in c.web.views.iter().enumerate() {
         units.push(view_unit(c, position, view)?);
     }
     units.push(ui_unit(&c.web.ui));
-    Ok(units
+    let units = units
         .into_iter()
         .map(|unit| (unit.key.clone(), Arc::new(unit)))
-        .collect())
+        .collect();
+    Ok((units, covers))
 }
 
 /// The units as of one load of the cache.

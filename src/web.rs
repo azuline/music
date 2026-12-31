@@ -16,10 +16,13 @@
 //! The server holds the current units in memory. It reloads them from the cache after each of its
 //! own writes, and whenever another process commits to the cache: it polls SQLite's
 //! `PRAGMA data_version`, which changes on every such commit. This is how the changes of the
-//! command line, the virtual filesystem, and the watcher reach the browser.
+//! command line, the virtual filesystem, and the watcher reach the browser. One change never commits
+//! to the cache: a cover art that is replaced by another file of the same name. The server finds
+//! those by polling the cover art files.
 //!
 //! Cover arts and audio are not units. They are served by the ID of their release, playlist, or
-//! track, and never by a path. Thumbnails of the cover arts are made on first request and kept in
+//! track, and never by a path. A browser keeps a cover art forever when it asks for it by its
+//! version, which is in its unit, and asks again otherwise. Thumbnails of the cover arts are made on first request and kept in
 //! the cache directory.
 //!
 //! The server has no login. Whoever can reach its address can change the library, so the address
@@ -44,7 +47,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
@@ -71,7 +74,9 @@ use tower_http::services::ServeFile;
 
 use self::covers::{THUMBNAIL_SIZES, read_cover};
 use self::ui_settings::{UiSettingError, write_ui_setting};
-use self::units::{Changes, SCHEMA, Unit, UnitKey, UnitKind, UnitStore, load_units, short_hash};
+use self::units::{
+    Changes, CoverVersions, SCHEMA, Unit, UnitKey, UnitKind, UnitStore, covers_changed, load_units, short_hash,
+};
 use self::writes::{CoverUpload, Mutation, WriteError, apply_mutation, set_playlist_cover, set_release_cover};
 use crate::cache::{
     CacheError, connect, get_playlist, get_release, get_track, maybe_invalidate_cache_database, update_cache,
@@ -112,6 +117,10 @@ static BUNDLE: Dir<'static> = include_dir!("$MUSIC_WEB_BUNDLE");
 /// How often the server checks whether another process changed the cache.
 const CACHE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// How often the server checks whether a cover art file changed. It looks at every cover art of
+/// the library, so it does so less often than it polls the cache.
+const COVER_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// How long the server waits after it failed to load the library before it tries again.
 const CACHE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -125,6 +134,8 @@ struct Server {
     /// read until `config` is replaced, so that an older configuration never replaces a newer one.
     config_path: Mutex<PathBuf>,
     units: UnitStore,
+    /// The cover art files as of the last load of the cache.
+    covers: Mutex<Arc<CoverVersions>>,
     /// Serializes the loads of the cache.
     refreshing: Mutex<()>,
 }
@@ -135,6 +146,7 @@ impl Server {
             config: RwLock::new(Arc::new(c)),
             config_path: Mutex::new(config_path),
             units: UnitStore::new(),
+            covers: Mutex::default(),
             refreshing: Mutex::new(()),
         }
     }
@@ -150,8 +162,16 @@ impl Server {
     /// Load the units from the cache, and tell the browsers what changed.
     fn refresh(&self) -> Result<(), RulesError> {
         let _refreshing = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
-        self.units.replace(load_units(&self.config())?);
+        let (units, covers) = load_units(&self.config())?;
+        self.units.replace(units);
+        *self.covers.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(covers);
         Ok(())
+    }
+
+    /// Whether a cover art file changed since the units were loaded.
+    fn covers_changed(&self) -> bool {
+        let covers = self.covers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        covers_changed(&covers)
     }
 
     /// Set an option of `[web.ui]`. The other options that were edited in the configuration file
@@ -237,14 +257,20 @@ impl CacheWatch {
     }
 }
 
-/// Reload the units whenever another process commits to the cache. Never returns.
+/// Reload the units whenever another process commits to the cache or changes a cover art file.
+/// Never returns.
 fn watch_cache(server: &Server) {
     let mut watch = CacheWatch::default();
+    let mut covers_checked = Instant::now();
     loop {
         thread::sleep(CACHE_POLL_INTERVAL);
+        let covers_changed = covers_checked.elapsed() >= COVER_POLL_INTERVAL && {
+            covers_checked = Instant::now();
+            server.covers_changed()
+        };
         match watch.changed(&server.config()) {
-            Ok(false) => {}
-            Ok(true) => {
+            Ok(false) if !covers_changed => {}
+            Ok(_) => {
                 if let Err(e) = server.refresh() {
                     error!("Failed to load the library after the cache changed: {e}");
                     // Report the change again.
@@ -493,14 +519,17 @@ async fn delete_playlist_cover(
 struct CoverQuery {
     /// The width of the thumbnail to serve. The cover art itself is served without it.
     size: Option<u32>,
+    /// The version of the cover art that the browser has in its unit.
+    v: Option<String>,
 }
 
 /// Serve the cover art that `find` returns the path of.
 async fn serve_cover(
     server: Arc<Server>,
-    size: Option<u32>,
+    query: CoverQuery,
     find: impl FnOnce(&Config) -> Result<Option<PathBuf>, CacheError> + Send + 'static,
 ) -> Result<Response, ReadError> {
+    let size = query.size;
     if size.is_some_and(|size| !THUMBNAIL_SIZES.contains(&size)) {
         return Err(ReadError::BadRequest("No thumbnails of that size"));
     }
@@ -510,10 +539,18 @@ async fn serve_cover(
         Ok::<_, ReadError>(read_cover(&c, &path, size)?)
     };
     let cover = spawn_blocking(read).await??;
+    // A URL with the version of a cover art in it is never that of another cover art, so the
+    // browser can keep what it gets from it forever. A URL without the version, or with the version
+    // of a cover art that was replaced since, is that of whichever cover art there is, so the
+    // browser must not keep it: it would show it in place of the cover arts that follow.
+    let cache_control = if query.v.as_deref() == Some(cover.version.as_str()) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     let headers = [
         (header::CONTENT_TYPE, cover.content_type),
-        // The URL of a cover art has its version in it, so a changed cover art has another URL.
-        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        (header::CACHE_CONTROL, cache_control),
     ];
     Ok((headers, cover.image).into_response())
 }
@@ -523,7 +560,7 @@ async fn get_release_cover(
     UrlPath(id): UrlPath<String>,
     Query(query): Query<CoverQuery>,
 ) -> Result<Response, ReadError> {
-    serve_cover(server, query.size, move |c| {
+    serve_cover(server, query, move |c| {
         Ok(get_release(c, &id)?.and_then(|release| release.cover_image_path))
     })
     .await
@@ -534,7 +571,7 @@ async fn get_playlist_cover(
     UrlPath(name): UrlPath<String>,
     Query(query): Query<CoverQuery>,
 ) -> Result<Response, ReadError> {
-    serve_cover(server, query.size, move |c| {
+    serve_cover(server, query, move |c| {
         Ok(get_playlist(c, &name)?.and_then(|playlist| playlist.cover_path))
     })
     .await
