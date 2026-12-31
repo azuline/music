@@ -794,7 +794,11 @@ export function Phone() {
   };
   return (
     <div className="relative isolate h-full touch-pan-y overflow-hidden bg-page select-none" style={{ "--dock": `calc(${docked ? 117 : 52}px + env(safe-area-inset-bottom))` } as CSSProperties}>
-      {changesShown ? <ChangesScreen /> : <Screens />}
+      {/* The screen under the changes is only hidden, so that it is still scrolled to where it was. */}
+      <div className={cx("contents", changesShown && "invisible")}>
+        <Screens />
+      </div>
+      {changesShown && <ChangesScreen />}
       {playerMounted && <PlayerScreen leaving={!playerShown} onLeft={() => setPlayerMounted(false)} />}
       {/* The margin under the dock is too low for a row, so none shows in it. */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-2 h-[calc(30px+env(safe-area-inset-bottom))] bg-black" />
