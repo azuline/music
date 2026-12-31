@@ -82,7 +82,13 @@ export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boo
       if (next.over !== null) params.set("over", next.over);
       const base = next.search ? "/search" : next.view === null ? "/" : viewPath(next.view);
       const query = params.toString();
-      navigate(query ? `${base}?${query}` : base, { replace: options?.replace });
+      // The player and the changes are one step over the screen that they were opened from, which is
+      // what `state` tells `closeOver`. One takes the place of the other.
+      const swap = url.over !== null && next.over !== null;
+      navigate(query ? `${base}?${query}` : base, {
+        replace: options?.replace || (swap && url.over !== next.over),
+        state: swap ? history.state : next.over !== null && !options?.replace ? { over: true } : null,
+      });
     },
     [url, navigate],
   );

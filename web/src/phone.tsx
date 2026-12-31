@@ -781,16 +781,21 @@ export function Phone() {
   // The player stays for as long as it takes to leave.
   const [playerMounted, setPlayerMounted] = useState(playerShown);
   if (playerShown && !playerMounted) setPlayerMounted(true);
-  // Nothing plays any more once the page is loaded again, so the player that was open does not open again.
+  // The player has nothing to show once the track that was playing is gone, such as from an old link.
   const stale = url.over === "player" && current === undefined;
   useEffect(() => {
     if (stale) setUrl({ over: null }, { replace: true });
   }, [stale, setUrl]);
+  // What is closed leaves the history, so that going back does not open it again.
+  const closeOver = () => {
+    if (history.state?.over) history.back();
+    else setUrl({ over: null }, { replace: true });
+  };
   const go = (search: boolean) => {
     // Under the player and the changes, a screen is where it was left. Its tab goes back to it
     // first, and then to its start.
-    if (url.over !== null && search === url.search) setUrl({ over: null });
-    else setUrl({ view: null, search, selected: null, facet: null, query: "", over: null });
+    if (url.over !== null && search === url.search) closeOver();
+    else setUrl({ view: null, search, selected: null, facet: null, query: "", over: null }, { replace: url.over !== null });
   };
   return (
     <div className="relative isolate h-full touch-pan-y overflow-hidden bg-page select-none" style={{ "--dock": `calc(${docked ? 117 : 52}px + env(safe-area-inset-bottom))` } as CSSProperties}>
@@ -819,7 +824,7 @@ export function Phone() {
         <Toolbar aria-label="Screens" className="flex h-[45px] items-center px-[1.5px]">
           <Tab label="Library" icon="grid" selected={url.over === null && !url.search} onPress={() => go(false)} />
           <Tab label="Search" icon="search" selected={url.over === null && url.search} onPress={() => go(true)} />
-          <Tab label="Changes" icon="stack" selected={changesShown} onPress={() => setUrl({ over: changesShown ? null : "changes" })} badge={<ChangesBadge />} />
+          <Tab label="Changes" icon="stack" selected={changesShown} onPress={() => (changesShown ? closeOver() : setUrl({ over: "changes" }))} badge={<ChangesBadge />} />
         </Toolbar>
       </div>
     </div>
