@@ -844,7 +844,7 @@ export function Desktop() {
               placeholder={`Filter ${kind}`}
               value={url.query}
               onChange={(query) => setUrl({ query }, { replace: true })}
-              className="max-w-70 flex-1"
+              className="max-w-70 min-w-32 flex-1"
             />
             {listMenu && <IconButton icon="more" label={`Actions on ${title}`} onPress={(event) => openMenuBelow(event.target, listMenu)} />}
             <SyncButton />
