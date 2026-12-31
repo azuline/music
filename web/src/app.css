@@ -11,6 +11,11 @@
     Inter, "Hiragino Sans", "Noto Sans CJK JP", "Yu Gothic", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
 
   /* The interface is dense: its text is smaller than Tailwind's, and so is its scale. */
+  /* The two smallest are of the phone alone, whose lists are those of Poweramp. */
+  --text-4xs: 8.5px;
+  --text-4xs--line-height: 11px;
+  --text-3xs: 10px;
+  --text-3xs--line-height: 13px;
   --text-2xs: 11px;
   --text-2xs--line-height: 15px;
   --text-xs: 12px;
@@ -149,6 +154,11 @@
 /* The background of the page: black, lit from the top. */
 @utility bg-page {
   background-image: linear-gradient(180deg, #19191b 0, #0d0d0e 38%, #000 100%);
+}
+
+/* The ground of the player of the phone, which is lit enough that its black discs stand off it. */
+@utility bg-stage {
+  background-image: linear-gradient(180deg, #2b2b2d 0, #252527 52%, #161617 100%);
 }
 
 /* The fade that the floating play bar sits on. */

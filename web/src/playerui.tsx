@@ -7,12 +7,12 @@ import { useUnit } from "./store";
 import { Cover, cx, focusRing, Icon, type IconName, LevelSlider } from "./ui";
 
 /** The played part of the track, which is dragged, or moved with the arrow keys, to seek. */
-export function SeekBar({ variant, className }: { variant: "bar" | "mini" | "big"; className?: string }) {
+export function SeekBar({ className }: { className?: string }) {
   const time = usePlayerTime();
   return (
     <LevelSlider
       label="Position in track"
-      variant={variant}
+      variant="groove"
       value={time}
       max={player.duration}
       onChange={(seconds) => player.seek(seconds)}
@@ -32,17 +32,20 @@ export function Duration() {
   return <>{formatDuration(player.duration)}</>;
 }
 
-/** The playing track: its cover, its title, and its artists. */
+/** The playing track: its cover, its title, and its artists. On the phone, its release too, on lines as small as those of its lists. */
 export function NowPlaying() {
   const id = useCurrentTrack();
   const track = useUnit("track", id);
   const release = useUnit("release", track?.release);
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left phone:gap-3">
-      <Cover src={releaseCover(release, 64)} className="size-10 rounded-lg phone:size-9" />
-      <div className="min-w-0">
-        <p className="truncate text-base font-semibold">{track?.title ?? "Nothing is playing"}</p>
-        <p className="truncate text-xs text-dim phone:font-medium phone:text-soft">{track ? artistLine(track.artists) : ""}</p>
+    <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+      <Cover src={releaseCover(release, 64)} className="size-10 rounded-lg phone:size-8" />
+      <div className="min-w-0 phone:flex phone:flex-col phone:gap-px">
+        <p className="truncate text-base font-semibold phone:text-[9.5px]/[13px] phone:font-normal">{track?.title ?? "Nothing is playing"}</p>
+        <p className="truncate text-xs text-dim phone:text-4xs phone:text-white/90">
+          {track ? artistLine(track.artists) : ""}
+          {release && <span className="hidden phone:inline"> - {release.title}</span>}
+        </p>
       </div>
     </div>
   );
@@ -50,12 +53,16 @@ export function NowPlaying() {
 
 const TRANSPORT = {
   // The play bar of the desktop.
-  bar: { side: "size-8.5 data-hovered:bg-selected", middle: "size-10.5 bg-black data-hovered:bg-neutral-900", sideIcon: "size-4.5", middleIcon: "size-5" },
+  bar: { side: "size-8 bg-black data-hovered:bg-neutral-900", middle: "size-10.5 bg-black data-hovered:bg-neutral-900", sideIcon: "size-5", middleIcon: "size-5.5" },
   // The dock of the phone.
-  mini: { side: "size-11", middle: "size-11", sideIcon: "size-4.5", middleIcon: "size-4.5" },
-  // The player of the phone.
-  big: { side: "size-15.5 bg-black", middle: "size-22.5 bg-black", sideIcon: "size-7.5", middleIcon: "size-11" },
+  mini: { side: "size-11", middle: "size-11", sideIcon: "size-5", middleIcon: "size-5" },
+  // The player of the phone: black discs that grow towards the middle one.
+  big: { side: "size-[55.7px] bg-black", middle: "size-[77px] bg-black", sideIcon: "size-[37px]", middleIcon: "size-10" },
 } as const;
+
+/** The discs at the two ends of the player of the phone, which jump in the track. */
+const JUMP = { side: "size-[42px] bg-black", sideIcon: "size-6" };
+const JUMP_SECONDS = 10;
 
 type TransportSize = keyof typeof TRANSPORT;
 
@@ -71,8 +78,7 @@ export function PlayButton({ size }: { size: TransportSize }) {
   );
 }
 
-function SkipButton({ size, label, icon, onPress }: { size: TransportSize; label: string; icon: IconName; onPress: () => void }) {
-  const styles = TRANSPORT[size];
+function SkipButton({ styles, label, icon, onPress }: { styles: { side: string; sideIcon: string }; label: string; icon: IconName; onPress: () => void }) {
   return (
     <Button aria-label={label} onPress={onPress} className={cx(TRANSPORT_BUTTON, focusRing, styles.side)}>
       <Icon name={icon} className={styles.sideIcon} />
@@ -80,13 +86,17 @@ function SkipButton({ size, label, icon, onPress }: { size: TransportSize; label
   );
 }
 
-/** The previous track, play or pause, and the next track. */
+/** The previous track, play or pause, and the next track. The player of the phone has a jump back and a jump ahead in the track around them. */
 export function Transport({ size, className }: { size: TransportSize; className?: string }) {
+  const styles = TRANSPORT[size];
+  const jump = (seconds: number) => player.seek(Math.min(Math.max(player.time + seconds, 0), player.duration));
   return (
-    <Group aria-label="Playback" className={cx("flex items-center gap-1", className)}>
-      <SkipButton size={size} label="Previous" icon="previous" onPress={() => player.previous()} />
+    <Group aria-label="Playback" className={cx("flex items-center", size === "big" ? "gap-0.5" : "gap-1", className)}>
+      {size === "big" && <SkipButton styles={JUMP} label={`Back ${JUMP_SECONDS} seconds`} icon="back" onPress={() => jump(-JUMP_SECONDS)} />}
+      <SkipButton styles={styles} label="Previous" icon="previous" onPress={() => player.previous()} />
       <PlayButton size={size} />
-      <SkipButton size={size} label="Next" icon="next" onPress={() => player.next()} />
+      <SkipButton styles={styles} label="Next" icon="next" onPress={() => player.next()} />
+      {size === "big" && <SkipButton styles={JUMP} label={`Forward ${JUMP_SECONDS} seconds`} icon="forward" onPress={() => jump(JUMP_SECONDS)} />}
     </Group>
   );
 }

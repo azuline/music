@@ -63,7 +63,16 @@ The tracks table shows the artists of the tracks when they differ from the artis
 and the album when the tracks come from more than one release.
 
 On a phone, the web app shows one screen at a time: the views, then a list, then a release. The
-playing track stays at the bottom of the screen; tap it to open the player.
+lists are compact: each release and each track is one line, with its length at the end of the line.
+
+- The dock at the bottom of the screen has the playing track, the position in it, and four tabs: the
+  library, the player, the search, and the changes that are not saved yet. Tap the playing track,
+  or the tab of the player, to open the player.
+- The buttons over a list shuffle it, play it, filter it, and choose its order. A list that is
+  ordered by name has letters down its side: tap one, or slide down them, to jump to it.
+- Hold a row for the actions on it.
+- In the player, the two outer buttons jump ten seconds back and ahead in the track. Tap the title
+  to go to the release of the track.
 
 The views are those of the virtual filesystem, unless `[[web.views]]` are configured. See
 [Configuration](./CONFIGURATION.md).
