@@ -27,6 +27,9 @@ export function allArtistNames(artists: Artists): string[] {
 
 export const yearOf = (r: Release): string => (r.releasedate ?? r.originaldate ?? "").slice(0, 4);
 
+/** The type of a release, as it is written in prose: "Album", "EP". */
+export const typeOf = (r: Release): string => (r.type === "ep" ? "EP" : r.type.charAt(0).toUpperCase() + r.type.slice(1));
+
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
   const s = Math.floor(seconds);

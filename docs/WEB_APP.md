@@ -65,9 +65,9 @@ and the album when the tracks come from more than one release.
 On a phone, the web app shows one screen at a time: the views, then a list, then a release. The
 lists are compact: each release and each track is one line, with its length at the end of the line.
 
-- The dock at the bottom of the screen has the playing track, the position in it, and four tabs: the
-  library, the player, the search, and the changes that are not saved yet. Tap the playing track,
-  or the tab of the player, to open the player.
+- The dock at the bottom of the screen has the playing track, the position in it, and three tabs: the
+  library, the search, and the changes that are not saved yet. Tap the playing track to open the
+  player. Go back, or tap the library, to close it.
 - The buttons over a list shuffle it, play it, filter it, and choose its order. A list that is
   ordered by name has letters down its side: tap one, or slide down them, to jump to it.
 - Hold a row for the actions on it.

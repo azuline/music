@@ -50,8 +50,8 @@ export const POPOVER = "bg-popover shadow-popover inset-ring inset-ring-white/8"
 /** How a popover arrives and leaves. Where it is placed gives it the corner that it grows out of. */
 export const POPOVER_MOTION = "data-entering:animate-pop data-exiting:animate-pop-out";
 
-/** The surface of what floats over the layout for good, which shows a blur of what scrolls under it. */
-export const DOCK = "bg-dock/80 shadow-dock inset-ring inset-ring-white/8 backdrop-blur-2xl backdrop-saturate-150";
+/** The surface of what floats over the layout for good. What scrolls under it does not show through. */
+export const DOCK = "bg-dock shadow-dock";
 
 // Icons.
 
@@ -98,7 +98,6 @@ const PATHS = {
   upward: "M9.3.5l5.1 5.9h-3.2v9.1H3.7v-3.4h4.1V6.4H4.5z",
   // The tabs of the dock of the phone.
   grid: bar(1.5, 1.5, 6, 6, 1.5) + bar(8.5, 1.5, 6, 6, 1.5) + bar(1.5, 8.5, 6, 6, 1.5) + bar(8.5, 8.5, 6, 6, 1.5),
-  meter: bar(0.3, 10.15, 4.3, 4.3) + bar(5.85, 1.55, 4.3, 12.9) + bar(11.4, 4.95, 4.3, 9.5),
   stack: bar(1.4, 1.55, 13.2, 3.6) + bar(1.4, 6.2, 13.2, 3.6) + bar(1.4, 10.85, 13.2, 3.6),
   left: "M10.5 2 4.5 8l6 6 1.1-1.1L6.7 8l4.9-4.9z",
   right: "M5.5 2l6 6-6 6-1.1-1.1L9.3 8 4.4 3.1z",
@@ -118,6 +117,8 @@ const PATHS = {
   note: "M6 2.5 13 1v9.5a2.3 2.3 0 1 1-1.5-2.2V4.3L7.5 5.2v6.6A2.3 2.3 0 1 1 6 9.6z",
   person: "M8 1.8a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM2.5 14c0-3 2.4-4.8 5.5-4.8s5.5 1.8 5.5 4.8z",
   tag: "M2 2h5.6l6.6 6.6-5.6 5.6L2 7.6zm3 1.9a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z",
+  // A barcode: a label has a number for each of its releases.
+  barcode: bar(1.5, 3, 1.6, 10, 0.4) + bar(4.2, 3, 2.6, 10, 0.4) + bar(7.9, 3, 1, 10, 0.4) + bar(10, 3, 1.6, 10, 0.4) + bar(12.7, 3, 1.8, 10, 0.4),
   list: "M2 3h1.8v1.8H2zm3.4.1H14v1.6H5.4zM2 7.1h1.8v1.8H2zm3.4.1H14v1.6H5.4zM2 11.2h1.8V13H2zm3.4.1H14v1.6H5.4z",
   close: "M3.6 2.5 8 6.9l4.4-4.4 1.1 1.1L9.1 8l4.4 4.4-1.1 1.1L8 9.1l-4.4 4.4-1.1-1.1L6.9 8 2.5 3.6z",
   // The bars of a meter: the track that is playing.
@@ -143,8 +144,7 @@ export function Cover({ src, className }: { src: string | null; className: strin
       </span>
     );
   }
-  // The edge of a cover is lit, so that a dark one does not melt into the page.
-  return <img src={src} alt="" loading="lazy" decoding="async" className={cx("block shrink-0 bg-raised object-cover outline-1 -outline-offset-1 outline-white/10", className)} />;
+  return <img src={src} alt="" loading="lazy" decoding="async" className={cx("block shrink-0 bg-raised object-cover", className)} />;
 }
 
 // Buttons.
@@ -153,8 +153,8 @@ type Size = "sm" | "md" | "lg";
 
 const PILL = "inline-flex shrink-0 cursor-default items-center justify-center gap-1.5 rounded-full border whitespace-nowrap data-disabled:opacity-40";
 const PILL_SIZES: Record<Size, string> = {
-  sm: "h-6 px-2.5 text-xs font-medium",
-  md: "h-6.5 px-3 font-medium",
+  sm: "h-6 px-2.5 font-medium phone:h-[31px] phone:px-3.5 phone:text-3xs",
+  md: "h-6.5 px-3 font-medium phone:h-[31px] phone:px-4",
   // The phone, whose buttons are pills of one height, as wide as a thumb.
   lg: "h-[31px] min-w-[46.5px] px-3.5 text-3xs",
 };
@@ -166,13 +166,10 @@ const TONES = {
   solid: "border-white bg-white text-black outline-offset-2! data-hovered:bg-neutral-300 data-pressed:bg-neutral-400",
   // Among the controls of the player, which have no outlines.
   quiet: "border-transparent bg-white/7 text-faint data-hovered:bg-white/12 data-pressed:bg-pressed",
-  // Over a cover art.
-  overlay: "border-transparent bg-black/60 text-soft backdrop-blur-md data-hovered:bg-black/75 data-pressed:bg-black",
 } as const;
 const SELECTED_TONES = {
-  outline: "text-dim data-selected:border-white data-selected:bg-white data-selected:text-black data-selected:outline-offset-2! data-selected:data-hovered:bg-neutral-300",
+  outline: "text-soft data-selected:border-transparent data-selected:bg-white/20 data-selected:text-white data-selected:data-hovered:bg-white/25",
   quiet: "data-selected:text-white",
-  overlay: "data-selected:text-white",
 } as const;
 
 interface PillProps {
@@ -232,7 +229,7 @@ export function Hint({ label, children }: { label: string; children: ReactNode }
       <Tooltip
         offset={6}
         className={cx(
-          "pointer-events-none rounded-md bg-raised px-1.75 py-0.5 text-xs font-medium whitespace-nowrap text-soft shadow-popover inset-ring inset-ring-white/10",
+          "pointer-events-none rounded-md bg-raised px-1.75 py-0.5 text-2xs font-medium whitespace-nowrap text-soft shadow-popover inset-ring inset-ring-white/10",
           "data-entering:animate-fade data-exiting:animate-fade-out",
         )}
       >
@@ -271,15 +268,16 @@ export function IconToggleButton({ icon, label, size = "md", className, ...props
 const FIELDS = {
   // A line in a toolbar of the desktop.
   compact: {
-    field: "h-6.5 gap-1 rounded-full border border-outline pr-1 pl-2.5 transition-colors duration-150 hover:border-white/45 focus-within:border-white focus-within:bg-white/5",
+    field: "h-6.5 gap-1 rounded-full border border-white/20 pr-1 pl-2.5 transition-colors duration-150 hover:border-white/45 focus-within:border-white focus-within:bg-white/5",
     clear: "size-4.5",
     icon: "size-2.5",
   },
-  // The field of a screen of the phone. Its text is large enough that a phone does not zoom in on it.
+  // The field of a screen of the phone, as high as its buttons. The browser of an iPhone, the only
+  // one that knows of `-webkit-touch-callout`, zooms in on a field whose text is smaller than 16px.
   large: {
-    field: "h-9 gap-2 rounded-full bg-white/7 pr-1 pl-3.5 text-lg inset-ring inset-ring-transparent transition-shadow duration-150 focus-within:inset-ring-white/35",
-    clear: "size-7",
-    icon: "size-3.5",
+    field: "h-[31px] gap-2 rounded-full bg-white/8 pr-0.5 pl-3.5 text-xs supports-[-webkit-touch-callout:none]:text-lg inset-ring inset-ring-transparent transition-shadow duration-150 focus-within:inset-ring-white/35",
+    clear: "size-6.5",
+    icon: "size-2.75",
   },
 } as const;
 
@@ -468,6 +466,8 @@ export type MenuEntry = MenuAction | { section: string; actions: MenuAction[] } 
 interface OpenMenu {
   x: number;
   y: number;
+  /** Whether the menu ends at `x`, rather than starts at it. */
+  end?: boolean;
   entries: MenuEntry[];
 }
 
@@ -482,7 +482,9 @@ export function openMenu(event: { clientX: number; clientY: number; preventDefau
 /** Open a menu below an element, as the menu of a button. */
 export function openMenuBelow(element: Element, entries: MenuEntry[]): void {
   const box = element.getBoundingClientRect();
-  openedMenu.set({ x: box.left, y: box.bottom + 4, entries });
+  // The menu of a button at the end of the window opens inwards, from the end of the button.
+  const end = box.right > (innerWidth * 2) / 3;
+  openedMenu.set({ x: end ? box.right : box.left, y: box.bottom + 4, end, entries });
 }
 
 function MenuAction({ entry }: { entry: MenuAction }) {
@@ -491,10 +493,10 @@ function MenuAction({ entry }: { entry: MenuAction }) {
       isDisabled={entry.disabled ?? false}
       onAction={entry.action}
       textValue={entry.label}
-      className="flex cursor-default justify-between gap-4.5 rounded-lg px-2.5 py-0.75 font-medium outline-0 data-disabled:text-faint data-focused:bg-selected phone:px-3.5 phone:py-2.5 phone:text-md"
+      className="flex cursor-default justify-between gap-4.5 rounded-[7px] px-2.5 py-0.75 text-soft outline-0 data-disabled:text-faint data-focus-visible:bg-selected data-hovered:bg-selected data-hovered:text-white data-pressed:bg-selected phone:px-3.5 phone:py-2.5 phone:text-white"
     >
       <span>{entry.label}</span>
-      {entry.hint && <span className="text-dim">{entry.hint}</span>}
+      {entry.hint && <span className="text-dim tabular-nums">{entry.hint}</span>}
       {entry.checked && <Icon name="check" className="size-3 self-center text-soft" />}
     </MenuItem>
   );
@@ -516,22 +518,25 @@ export function MenuHost() {
         triggerRef={anchor}
         isOpen={opened !== null}
         onOpenChange={(open) => !open && close()}
-        placement="bottom start"
+        placement={menu?.end ? "bottom end" : "bottom start"}
         offset={0}
-        className={cx("data-[placement=bottom]:origin-top-left data-[placement=top]:origin-bottom-left", POPOVER_MOTION)}
+        className={cx(
+          menu?.end ? "data-[placement=bottom]:origin-top-right data-[placement=top]:origin-bottom-right" : "data-[placement=bottom]:origin-top-left data-[placement=top]:origin-bottom-left",
+          POPOVER_MOTION,
+        )}
       >
         <Menu
           aria-label="Actions"
           autoFocus="first"
           onClose={close}
-          className={cx("scrollbar-thin max-h-[70vh] min-w-52.5 overflow-auto rounded-2xl p-1.5 outline-0", POPOVER)}
+          className={cx("scrollbar-thin max-h-[70vh] min-w-50 overflow-auto rounded-xl p-1.25 phone:min-w-46 phone:rounded-2xl outline-0", POPOVER)}
         >
           {menu?.entries.map((entry, i) =>
             entry === "separator" ? (
               <Separator key={i} className="mx-1 my-1.25 border-t border-line" />
             ) : "section" in entry ? (
               <MenuSection key={i}>
-                <Header className="px-2.5 py-0.75 text-xs font-semibold text-faint phone:px-3.5">{entry.section}</Header>
+                <Header className="px-2.5 py-0.75 text-2xs font-medium text-faint phone:px-3.5 phone:pt-1.5 phone:text-3xs">{entry.section}</Header>
                 {entry.actions.map((action, j) => (
                   <MenuAction key={j} entry={action} />
                 ))}
@@ -582,7 +587,7 @@ export function askNumber(question: QuestionText & { value: number | null; min: 
   return new Promise((resolve) => openedQuestion.set({ ...question, kind: "number", resolve }));
 }
 
-const DIALOG_INPUT = "mb-3 h-6.5 w-full rounded-full border border-outline bg-transparent px-2.5 outline-0 transition-colors duration-150 select-text focus:border-white focus:bg-white/5 phone:h-9 phone:text-lg";
+const DIALOG_INPUT = "mb-3 h-6.5 w-full rounded-full border border-outline bg-transparent px-2.5 outline-0 transition-colors duration-150 select-text focus:border-white focus:bg-white/5 phone:h-9 phone:px-3.5 supports-[-webkit-touch-callout:none]:phone:text-lg";
 
 function QuestionForm({ question }: { question: Question }) {
   const [text, setText] = useState(question.kind === "text" ? question.value : "");
@@ -609,7 +614,7 @@ function QuestionForm({ question }: { question: Question }) {
       onOpenChange={(open) => !open && dismiss()}
       className="fixed inset-0 z-40 grid place-items-center bg-black/60 p-3 data-entering:animate-fade data-exiting:animate-fade-out"
     >
-      <Modal className="w-full max-w-95 data-entering:animate-rise">
+      <Modal className="w-full max-w-90 data-entering:animate-rise phone:max-w-72">
         <Dialog className={cx("rounded-2xl p-4 outline-0", POPOVER)}>
           <form
             onSubmit={(event) => {
@@ -617,10 +622,10 @@ function QuestionForm({ question }: { question: Question }) {
               answer();
             }}
           >
-            <Heading slot="title" className="mb-1.5 text-md font-bold">
+            <Heading slot="title" className="mb-1 text-md font-semibold phone:text-xs">
               {question.title}
             </Heading>
-            {question.text && <p className="mb-2.5 text-dim">{question.text}</p>}
+            {question.text && <p className="mb-3 text-dim phone:text-3xs">{question.text}</p>}
             {question.kind === "text" && (
               <TextField aria-label={question.title} autoFocus value={text} onChange={setText}>
                 <Input className={DIALOG_INPUT} />
@@ -630,7 +635,7 @@ function QuestionForm({ question }: { question: Question }) {
               <NumberField aria-label={question.title} autoFocus value={number} onChange={setNumber} step={1} isInvalid={outOfRange}>
                 <Input className={cx(DIALOG_INPUT, "data-invalid:border-failed")} />
                 {outOfRange && (
-                  <Text slot="errorMessage" className="-mt-1.5 mb-3 block text-xs text-failed">
+                  <Text slot="errorMessage" className="-mt-1.5 mb-3 block text-2xs text-failed phone:text-3xs">
                     Enter a number from {question.min} to {question.max}.
                   </Text>
                 )}

@@ -2,13 +2,12 @@
 // the dialogs that make them.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Dialog, Heading } from "react-aria-components";
 import { useLocation, useSearch } from "wouter";
 import { fold } from "./model";
 import { store, useOutbox, useStatus } from "./store";
 import { sync } from "./sync";
 import type { Entity, Mutation, OutboxEntry } from "./types";
-import { askNumber, askText, Button, confirm, cx, IconButton, type IconName, type MenuAction, type MenuEntry } from "./ui";
+import { askNumber, askText, Button, confirm, cx, type IconName, type MenuAction, type MenuEntry } from "./ui";
 
 // The state that is in the URL: the view, what is selected in it, and how it is filtered.
 
@@ -23,6 +22,8 @@ export interface Url {
   query: string;
   sort: string | null;
   page: number;
+  /** What is open over the view on a phone. Going back closes it. */
+  over: "player" | "changes" | null;
 }
 
 /** The icon of a view, by what it lists. */
@@ -32,7 +33,7 @@ export const ENTITY_ICONS: Record<Entity, IconName> = {
   artist: "person",
   genre: "tag",
   descriptor: "tag",
-  label: "tag",
+  label: "barcode",
   collage: "library",
   playlist: "list",
 };
@@ -45,6 +46,7 @@ export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boo
   const search = useSearch();
   const url = useMemo<Url>(() => {
     const params = new URLSearchParams(search);
+    const over = params.get("over");
     // The path of the router is already decoded in part, so a name with a percent sign is read from the address itself.
     const view = path.startsWith("/v/") ? decodeURIComponent(location.pathname.slice(3)) : null;
     return {
@@ -55,6 +57,7 @@ export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boo
       query: params.get("q") ?? "",
       sort: params.get("sort"),
       page: Number(params.get("p") ?? "1") || 1,
+      over: over === "player" || over === "changes" ? over : null,
     };
   }, [path, search]);
   const set = useCallback(
@@ -76,6 +79,7 @@ export function useUrl(): [Url, (change: Partial<Url>, options?: { replace?: boo
       if (next.query) params.set("q", next.query);
       if (next.sort) params.set("sort", next.sort);
       if (next.page > 1) params.set("p", String(next.page));
+      if (next.over !== null) params.set("over", next.over);
       const base = next.search ? "/search" : next.view === null ? "/" : viewPath(next.view);
       const query = params.toString();
       navigate(query ? `${base}?${query}` : base, { replace: options?.replace });
@@ -325,9 +329,9 @@ function Change({ entry }: { entry: OutboxEntry }) {
   return (
     <li className={cx("flex items-start gap-2 py-1.5 pr-3 pl-4", failed ? "mark-failed" : "mark-pending")}>
       <div className="min-w-0 flex-1">
-        <p className="truncate font-semibold">{entry.label}</p>
+        <p className="truncate font-medium">{entry.label}</p>
         {failed && <p className="wrap-anywhere">{entry.error}</p>}
-        <p className={cx("text-xs", failed ? "text-dim" : "text-pending")}>{failed ? "Refused. The change was reverted." : "Saving"}</p>
+        <p className={cx("text-2xs phone:text-3xs", failed ? "text-dim" : "text-pending")}>{failed ? "Refused. The change was reverted." : "Saving"}</p>
       </div>
       {failed && (
         <div className="flex gap-1 phone:flex-col">
@@ -343,37 +347,27 @@ function Change({ entry }: { entry: OutboxEntry }) {
   );
 }
 
-/** The dialog of the writes that are being saved and of the ones that the server refused. It goes in a popover or in a modal. */
-export function Changes() {
+/** What the server has not confirmed yet: the writes that are being saved, and the ones that it refused. */
+export function ChangeList() {
   const outbox = useOutbox();
   const status = useStatus();
   return (
-    <Dialog className="scrollbar-thin max-h-[inherit] overflow-auto outline-0">
-      {({ close }) => (
-        <>
-          <header className="sticky top-0 z-1 flex items-center gap-2 bg-popover pt-3 pr-3 pb-2 pl-4">
-            <Heading slot="title" className="mr-auto text-md font-bold">
-              Changes
-            </Heading>
-            <IconButton icon="close" label="Close" onPress={close} />
-          </header>
-          <p className="px-4 pb-3 text-dim">
-            {status.connection === "offline"
-              ? "The server cannot be reached. Changes are kept here and saved when it can."
-              : outbox.length
-                ? "Changes show at once, and are saved to the library in order."
-                : "Every change is saved to the library."}
-          </p>
-          {outbox.length > 0 && (
-            <ul className="pb-1.5">
-              {outbox.map((entry) => (
-                <Change key={entry.seq} entry={entry} />
-              ))}
-            </ul>
-          )}
-        </>
+    <>
+      <p className="px-4 pb-3 text-dim phone:text-3xs">
+        {status.connection === "offline"
+          ? "The server cannot be reached. Changes are kept here and saved when it can."
+          : outbox.length
+            ? "Changes show at once, and are saved to the library in order."
+            : "Every change is saved to the library."}
+      </p>
+      {outbox.length > 0 && (
+        <ul className="pb-1.5">
+          {outbox.map((entry) => (
+            <Change key={entry.seq} entry={entry} />
+          ))}
+        </ul>
       )}
-    </Dialog>
+    </>
   );
 }
 
