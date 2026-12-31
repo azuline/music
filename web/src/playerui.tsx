@@ -39,10 +39,11 @@ export function NowPlaying() {
   const release = useUnit("release", track?.release);
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-      <Cover src={releaseCover(release, 64)} className="size-10 rounded-lg phone:size-8" />
+      {/* The small size of a cover is 64 pixels wide, which is too few of them on a dense display. */}
+      <Cover src={releaseCover(release, 512)} className="size-10 rounded-lg phone:size-8 phone:rounded-[10px]" />
       <div className="min-w-0 phone:flex phone:flex-col phone:gap-px">
-        <p className="truncate text-base font-semibold phone:text-[9.5px]/[13px] phone:font-normal">{track?.title ?? "Nothing is playing"}</p>
-        <p className="truncate text-xs text-dim phone:text-4xs phone:text-white/90">
+        <p className="truncate font-medium phone:text-3xs phone:font-normal">{track?.title ?? "Nothing is playing"}</p>
+        <p className="truncate text-2xs text-dim phone:text-4xs phone:font-medium phone:text-white/90">
           {track ? artistLine(track.artists) : ""}
           {release && <span className="hidden phone:inline"> - {release.title}</span>}
         </p>

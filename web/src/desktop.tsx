@@ -7,8 +7,10 @@ import {
   Column,
   ColumnResizer,
   type ColumnProps,
+  Dialog,
   DialogTrigger,
   Group,
+  Heading,
   Button as AriaButton,
   type Key,
   Link,
@@ -29,7 +31,7 @@ import {
 } from "react-aria-components";
 import {
   actions,
-  Changes,
+  ChangeList,
   collageMenu,
   deleteRelease,
   ENTITY_ICONS,
@@ -48,7 +50,7 @@ import {
   type WriteState,
 } from "./common";
 import { FACETED, type FacetValue, filterReleases, filterTracks, sortValues, useSortedViews, useViewData } from "./library";
-import { artistLine, formatDuration, plural, releaseCover, tracksOf, yearOf } from "./model";
+import { artistLine, formatDuration, plural, releaseCover, tracksOf, typeOf, yearOf } from "./model";
 import { player, useCurrentTrack, usePlayer } from "./player";
 import { Elapsed, NowPlaying, Duration, SeekBar, Transport } from "./playerui";
 import { useOutbox, useStatus, useUnit, useUnits } from "./store";
@@ -77,7 +79,7 @@ import {
 /** The height of a row of a table and of a list, in pixels. */
 const ROW = 22;
 /** The room under a pane that scrolls, which the play bar floats over, and which a row is not scrolled into. */
-const UNDER_PLAY_BAR = "pb-21 scroll-pb-21";
+const UNDER_PLAY_BAR = "pb-20 scroll-pb-20";
 
 // Tables.
 
@@ -93,10 +95,19 @@ interface TableColumn<T> {
   width?: number;
   /** The share of the space that is left that a column without a width takes: 1 when it is not given. */
   share?: number;
-  align?: "end";
+  align?: "end" | "center";
   /** Whether the rows can be sorted by the column. */
   sortable: boolean;
   render: (row: T) => ReactNode;
+}
+
+/** Where a column puts its header and its cells. The last column, and the first one, keep to the margins of the pane. */
+function columnPlace<T>(column: TableColumn<T>, columns: TableColumn<T>[]): string {
+  return cx(
+    column.align === "center" ? "justify-center" : column === columns[0] ? "pl-3" : "pl-2",
+    column.align === "end" && "justify-end tabular-nums",
+    column === columns.at(-1) && "pr-3",
+  );
 }
 
 interface DataTableProps<T> {
@@ -255,7 +266,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
           onSortChange={({ column, direction }) => props.onSort?.([direction === "descending" ? `-${column}` : String(column)])}
           className="outline-0"
         >
-          <TableHeader columns={columns} dependencies={[columns, resizing, settings.widths]} className="group/header text-xs font-medium text-dim">
+          <TableHeader columns={columns} dependencies={[columns, resizing, settings.widths]} className="group/header text-2xs font-medium text-faint">
             {(column) => {
               const index = columns.indexOf(column);
               return (
@@ -270,18 +281,18 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
                 >
                   {({ sortDirection }) => (
                     <div
-                      className={cx("flex h-full items-center pl-2", sortDirection && "text-white")}
+                      className={cx("relative flex h-full items-center", columnPlace(column, columns), sortDirection && "text-soft")}
                       onContextMenu={(event) => openMenu(event, columnMenu(kind, allColumns, columns))}
                     >
-                      <span className={cx("flex min-w-0 flex-1 items-center gap-0.75", column.align === "end" && "justify-end")}>
+                      <span className="flex min-w-0 items-center gap-0.75">
                         {column.icon ? <Icon name={column.icon} className="size-2.75" /> : <span className="truncate">{column.label}</span>}
                         {sortDirection && <Icon name={sortDirection === "ascending" ? "up" : "down"} className="size-2 shrink-0" />}
                       </span>
                       <ColumnResizer
                         aria-label={`Width of ${column.label || column.id}`}
                         className={cx(
-                          "h-full w-2 shrink-0 translate-x-1 cursor-col-resize touch-none bg-clip-content px-[3.5px] py-1.25",
-                          "transition-colors duration-150 group-hover/header:bg-white/25 data-hovered:bg-white data-resizing:bg-white data-focus-visible:bg-white",
+                          "absolute inset-y-0 -right-1 w-2 cursor-col-resize touch-none bg-clip-content px-[3.5px] py-1.25",
+                          "transition-colors duration-150 group-hover/header:bg-white/20 data-hovered:bg-white data-resizing:bg-white data-focus-visible:bg-white",
                           focusRing,
                         )}
                       />
@@ -294,7 +305,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
           <TableBody
             items={rows}
             dependencies={[columns, props.writeState, props.menu, props.playing]}
-            renderEmptyState={() => (props.empty ? <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">{props.empty}</p> : null)}
+            renderEmptyState={() => (props.empty ? <p className="max-w-[46ch] px-3 py-1 text-faint">{props.empty}</p> : null)}
           >
             {(row) => {
               const state = props.writeState?.(row);
@@ -318,11 +329,7 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
                 >
                   {(column) => (
                     <Cell
-                      className={cx(
-                        "flex h-full items-center truncate pl-2 outline-0",
-                        column.align === "end" && "justify-end",
-                        column === columns.at(-1) && "pr-2.5",
-                      )}
+                      className={cx("flex h-full items-center truncate outline-0", columnPlace(column, columns))}
                     >
                       {column.render(row)}
                     </Cell>
@@ -340,30 +347,31 @@ function DataTable<T extends { id: string }>(props: DataTableProps<T>) {
 const dim = (text: ReactNode) => <span className="truncate text-dim">{text}</span>;
 
 const RELEASE_COLUMNS: TableColumn<Release>[] = [
-  { id: "cover", label: "", width: 26, sortable: false, render: (r) => <Cover src={releaseCover(r, 64)} className="size-4.5 rounded-sm" /> },
+  { id: "cover", label: "", width: 30, sortable: false, render: (r) => <Cover src={releaseCover(r, 64)} className="size-4.5 rounded-[3px]" /> },
   {
     id: "title",
     label: "Title",
     sortable: true,
     render: (r) => (
       <>
-        <span className="truncate font-semibold">{r.title}</span>
-        {r.new && <span role="img" aria-label="New" className="ml-1.5 size-1.25 shrink-0 rounded-full bg-white" />}
+        <span className="truncate font-medium">{r.title}</span>
+        {r.new && <span role="img" aria-label="New" className="ml-1.5 size-1.25 shrink-0 rounded-full bg-faint" />}
       </>
     ),
   },
-  { id: "artists", label: "Artist", share: 0.7, sortable: true, render: (r) => <span className="truncate">{artistLine(r.artists)}</span> },
-  { id: "year", label: "Year", width: 60, align: "end", sortable: true, render: (r) => dim(yearOf(r)) },
-  { id: "type", label: "Type", width: 88, sortable: true, render: (r) => dim(r.type) },
+  { id: "artists", label: "Artist", share: 0.7, sortable: true, render: (r) => <span className="truncate text-soft">{artistLine(r.artists)}</span> },
+  { id: "year", label: "Year", width: 48, sortable: true, render: (r) => dim(yearOf(r)) },
+  { id: "type", label: "Type", width: 88, sortable: true, render: (r) => dim(typeOf(r)) },
   { id: "genres", label: "Genres", share: 0.7, sortable: true, render: (r) => dim(r.genres.join(", ")) },
   { id: "labels", label: "Labels", width: 148, sortable: true, render: (r) => dim(r.labels.join(", ")) },
   { id: "added_at", label: "Added", width: 94, sortable: true, render: (r) => dim(r.added_at.slice(0, 10)) },
-  { id: "rating", label: "Rating", width: 66, align: "end", sortable: true, render: (r) => r.rating ?? "" },
+  { id: "rating", label: "Rating", width: 60, align: "end", sortable: true, render: (r) => dim(r.rating ?? "") },
   {
     id: "favorite",
     label: "Favorite",
     icon: "heart",
-    width: 40,
+    width: 44,
+    align: "center",
     sortable: true,
     // The heart of a release that is not a favorite shows only on the row that the pointer or the
     // selection is on, so that the column reads as the favorites.
@@ -380,14 +388,17 @@ const RELEASE_COLUMNS: TableColumn<Release>[] = [
   },
 ];
 const RELEASE_DEFAULTS = ["cover", "title", "artists", "year", "genres", "rating", "favorite"];
-const TRACK_DEFAULTS = ["position", "title", "duration"];
+const TRACK_DEFAULTS = ["title", "duration"];
+/** The tracks of one release are numbered. */
+const RELEASE_TRACK_DEFAULTS = ["position", ...TRACK_DEFAULTS];
 
 function useTrackColumns(tracks: Track[]): { columns: TableColumn<Track>[]; auto: string[] } {
   const releases = useUnits("release");
   const current = useCurrentTrack();
   return useMemo(() => {
+    const single = new Set(tracks.map((t) => t.release)).size === 1;
     const columns: TableColumn<Track>[] = [
-      { id: "position", label: "#", width: 42, align: "end", sortable: true, render: (t) => dim(t.tracknumber) },
+      { id: "position", label: "#", width: 34, align: "end", sortable: true, render: (t) => dim(t.tracknumber) },
       {
         id: "title",
         label: "Title",
@@ -395,13 +406,17 @@ function useTrackColumns(tracks: Track[]): { columns: TableColumn<Track>[]; auto
         render: (t) => (
           <>
             {t.id === current && <Icon name="playing" className="mr-1.5 size-2.5" />}
-            <span className="truncate font-semibold">{t.title}</span>
+            <span className="truncate font-medium">{t.title}</span>
           </>
         ),
       },
-      { id: "artists", label: "Artist", share: 0.7, sortable: true, render: (t) => <span className="truncate">{artistLine(t.artists)}</span> },
+      { id: "artists", label: "Artist", share: 0.7, sortable: true, render: (t) => {
+          // The artists of a track stand out where they are not those of its release.
+          const line = artistLine(t.artists);
+          return single && line === artistLine(releases.get(t.release)?.artists ?? {}) ? dim(line) : <span className="truncate text-soft">{line}</span>;
+        } },
       { id: "album", label: "Album", share: 0.7, sortable: true, render: (t) => dim(releases.get(t.release)?.title) },
-      { id: "duration", label: "Time", width: 58, align: "end", sortable: true, render: (t) => dim(formatDuration(t.duration)) },
+      { id: "duration", label: "Time", width: 56, align: "end", sortable: true, render: (t) => dim(formatDuration(t.duration)) },
     ];
     // The artist is shown when a track is not by the artists of its release, and the album when
     // the tracks are of more than one release.
@@ -409,7 +424,7 @@ function useTrackColumns(tracks: Track[]): { columns: TableColumn<Track>[]; auto
     if (tracks.some((t) => artistLine(t.artists) !== artistLine(releases.get(t.release)?.artists ?? {}))) {
       auto.push("artists");
     }
-    if (new Set(tracks.map((t) => t.release)).size > 1) auto.push("album");
+    if (tracks.length > 0 && !single) auto.push("album");
     return { columns, auto };
   }, [tracks, releases, current]);
 }
@@ -418,17 +433,22 @@ function useTrackColumns(tracks: Track[]): { columns: TableColumn<Track>[]; auto
 
 type PaneSetting = "sidebar_width" | "detail_width" | "detail_split";
 
-const PANE_DEFAULTS: Record<PaneSetting, number> = { sidebar_width: 180, detail_width: 420, detail_split: 0.6 };
+/** The size that a pane has by default. In a small window, the selection leaves more room to the table, and its metadata is not under the play bar. */
+const paneDefaults = (): Record<PaneSetting, number> => ({
+  sidebar_width: 180,
+  detail_width: innerWidth < 1200 ? 320 : 420,
+  detail_split: innerHeight < 800 ? 0.5 : 0.6,
+});
 
 /** The size of a pane, from `[web.ui]`, and what its border needs to resize it. */
 function usePaneSize(ui: Ui | undefined, setting: PaneSetting) {
   const [dragged, setDragged] = useState<number | null>(null);
   return {
-    value: dragged ?? ui?.[setting] ?? PANE_DEFAULTS[setting],
+    value: dragged ?? ui?.[setting] ?? paneDefaults()[setting],
     onChange: setDragged,
     // A width is a whole number of pixels, and a share is kept to a pixel of a tall window.
-    onCommit: (value: number) => actions.setUi(setting, Math.round(value * 1000) / 1000),
-    onReset: () => actions.setUi(setting, PANE_DEFAULTS[setting]),
+    onCommit: (value: number) => actions.setUi(setting, setting === "detail_split" ? Math.round(value * 1000) / 1000 : Math.round(value)),
+    onReset: () => actions.setUi(setting, null),
   };
 }
 
@@ -436,15 +456,15 @@ function Nav({ width }: { width: number }) {
   const views = useSortedViews();
   const [url] = useUrl();
   return (
-    <nav aria-label="Library" style={{ width }} className={cx("scrollbar-none shrink-0 overflow-auto pt-2.25", UNDER_PLAY_BAR)}>
-      <h2 className="pt-3.5 pr-3 pb-1 pl-3.5 text-xs font-semibold text-faint">Library</h2>
+    <nav aria-label="Library" style={{ width }} className={cx("scrollbar-none shrink-0 overflow-auto", UNDER_PLAY_BAR)}>
+      <h2 className="flex h-10 items-center px-3 text-2xs font-medium text-faint">Library</h2>
       {views.map((view) => (
         <Link
           key={view.name}
           href={viewPath(view.name)}
           aria-current={view.name === url.view ? "page" : undefined}
           className={cx(
-            "flex h-5.5 cursor-default items-center pr-3 pl-3.5 text-soft data-hovered:bg-hover",
+            "flex h-5.5 cursor-default items-center px-3 text-soft data-hovered:bg-hover",
             "data-current:bg-selected data-current:text-white",
             focusRing,
           )}
@@ -467,7 +487,7 @@ function Facet({ kind, values }: { kind: string; values: FacetValue[] }) {
   const menuOf = kind === "collage" ? collageMenu : kind === "playlist" ? playlistMenu : null;
   return (
     <section aria-label={`The ${kind}s`} className="flex min-h-0 w-46 shrink-0 flex-col border-r border-line">
-      <div className="flex items-center gap-1.5 p-2 pb-1.75">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 px-2">
         <SearchInput label={`Filter ${kind}s`} value={query} onChange={setQuery} className="flex-1" />
         {create && <IconButton icon="plus" label={`New ${kind}`} onPress={() => void create().then((name) => name && setUrl({ facet: name }))} />}
       </div>
@@ -492,7 +512,7 @@ function Facet({ kind, values }: { kind: string; values: FacetValue[] }) {
                 id={value}
                 textValue={value}
                 className={cx(
-                  "flex h-full cursor-default items-center justify-between gap-2 px-3 outline-0 data-hovered:bg-hover",
+                  "group flex h-full cursor-default items-center justify-between gap-2 px-3 outline-0 data-hovered:bg-hover",
                   "data-selected:bg-selected data-focus-visible:inset-ring data-focus-visible:inset-ring-white/70",
                   state && WRITE_MARKS[state],
                 )}
@@ -500,8 +520,8 @@ function Facet({ kind, values }: { kind: string; values: FacetValue[] }) {
                   if (menuOf) openMenu(event, menuOf(value, (name) => url.facet === value && setUrl({ facet: name })));
                 }}
               >
-                <span className="truncate">{value}</span>
-                <span className="text-xs text-faint">{count}</span>
+                <span className="truncate text-soft group-data-selected:text-white">{value}</span>
+                <span className="text-2xs text-faint tabular-nums">{count}</span>
               </ListBoxItem>
             );
           }}
@@ -522,7 +542,7 @@ function SyncButton() {
     <DialogTrigger>
       <AriaButton
         className={cx(
-          "ml-auto flex h-6.5 shrink-0 cursor-default items-center gap-2.25 rounded-full border px-2.75 font-medium whitespace-nowrap text-dim",
+          "ml-auto flex h-6.5 shrink-0 cursor-default items-center gap-2 rounded-full border px-2.5 text-2xs font-medium whitespace-nowrap text-faint",
           "transition-colors duration-150 data-hovered:bg-selected data-hovered:text-white data-pressed:bg-pressed",
           outbox.length ? "border-outline" : "border-transparent",
           focusRing,
@@ -533,8 +553,13 @@ function SyncButton() {
         {outbox.length === 0 && <span>{offline ? "Offline" : "Saved"}</span>}
         {outbox.length > 0 && offline && <span>Offline</span>}
       </AriaButton>
-      <Popover placement="bottom end" offset={6} className={cx("max-h-[70vh] w-90 origin-top-right overflow-hidden rounded-2xl", POPOVER, POPOVER_MOTION)}>
-        <Changes />
+      <Popover placement="bottom end" offset={6} className={cx("max-h-[70vh] w-90 origin-top-right rounded-xl", POPOVER, POPOVER_MOTION)}>
+        <Dialog className="scrollbar-thin max-h-[inherit] overflow-auto outline-0">
+          <Heading slot="title" className="px-4 pt-3 pb-1 text-md font-semibold">
+            Changes
+          </Heading>
+          <ChangeList />
+        </Dialog>
       </Popover>
     </DialogTrigger>
   );
@@ -553,7 +578,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
   if (!release) {
     return (
       <aside aria-label="Selection" style={{ width: props.width }} className={cx("grid shrink-0 place-items-center", UNDER_PLAY_BAR)}>
-        <p className="px-3.5 text-md font-medium text-faint">No release selected</p>
+        <p className="px-3 text-faint">No release selected</p>
       </aside>
     );
   }
@@ -572,7 +597,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
           ["Added", release.added_at.slice(0, 10)],
         ]
       : [
-          ["Type", release.type],
+          ["Type", typeOf(release)],
           ["Original", release.originaldate],
           ["Composed", release.compositiondate],
           ["Recorded", release.recordingdate],
@@ -588,9 +613,9 @@ function Inspector(props: { release: string | null; track: string | null; playli
     <aside ref={pane} aria-label="Selection" style={{ width: props.width }} className="flex min-h-0 shrink-0 flex-col">
       {/* The tracks take their share of the pane whatever their number, so the border goes where it is dragged, past the last of them. */}
       <div className="flex shrink-0 flex-col" style={{ height: `${props.split.value * 100}%` }}>
-        <div className="flex min-h-10.25 shrink-0 items-center gap-2 py-1.75 pr-2.5 pl-3.5">
-          <h2 className="text-base font-bold">Tracks</h2>
-          <span className="mr-auto text-xs whitespace-nowrap text-dim">
+        <div className="flex h-10 shrink-0 items-center gap-2 px-3">
+          <h2 className="text-md font-semibold">Tracks</h2>
+          <span className="mr-auto pt-0.5 text-2xs font-medium whitespace-nowrap text-faint tabular-nums">
             {plural(tracks.length, "track")} · {formatDuration(duration)}
           </span>
           <Button size="sm" tone="solid" icon="play" onPress={() => play(0)}>
@@ -601,7 +626,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
           label="Tracks of the selection"
           kind="tracks"
           columns={columns}
-          defaults={TRACK_DEFAULTS}
+          defaults={RELEASE_TRACK_DEFAULTS}
           auto={auto}
           rows={tracks}
           selected={picked ?? props.track}
@@ -621,9 +646,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
         {...props.split}
       />
       <div className={cx("scrollbar-thin relative min-h-0 flex-1 overflow-auto", UNDER_PLAY_BAR)}>
-        {/* The cover lights the top of the pane, and fades into it, as on the screen of a release of the phone. */}
-        {cover && <img src={releaseCover(release, 512) ?? cover} alt="" className="pointer-events-none absolute inset-x-0 top-0 h-48 w-full object-cover opacity-25 [mask-image:linear-gradient(#000_20%,#0000)]" />}
-        <div className="relative grid grid-cols-[92px_minmax(0,1fr)] gap-3 pt-3 pr-3 pb-2 pl-3.5">
+        <div className="relative grid grid-cols-[92px_minmax(0,1fr)] gap-3 p-3">
           {cover ? (
             <Link href={cover} target="_blank" rel="noreferrer" aria-label="Open the cover" className={cx("rounded-lg", focusRing)}>
               <Cover src={releaseCover(release, 512)} className="size-23 rounded-lg" />
@@ -632,17 +655,17 @@ function Inspector(props: { release: string | null; track: string | null; playli
             <Cover src={null} className="size-23 rounded-lg" />
           )}
           <div>
-            <Group aria-label="Pages of metadata" className="float-right mb-1 ml-2 flex h-6.5 items-center gap-0.5 rounded-full border border-outline px-0.5 font-semibold">
+            <Group aria-label="Pages of metadata" className="float-right mb-1 ml-2 -mt-0.5 -mr-1.5 flex items-center text-2xs font-medium text-faint tabular-nums">
               <IconButton icon="left" size="sm" label="Previous page" onPress={turn} />
               <span className="px-0.5">{page} / 2</span>
               <IconButton icon="right" size="sm" label="Next page" onPress={turn} />
             </Group>
-            <h2 className="text-lg/5 font-bold text-balance wrap-anywhere">{release.title}</h2>
-            <p className="mt-0.5 font-semibold">{artistLine(release.artists)}</p>
-            <p className="mt-0.5 text-dim">{[yearOf(release), release.type].filter(Boolean).join(" · ")}</p>
+            <h2 className="text-md font-semibold text-balance wrap-anywhere">{release.title}</h2>
+            <p className="mt-0.5 text-soft">{artistLine(release.artists)}</p>
+            <p className="mt-0.5 text-dim">{[yearOf(release), typeOf(release)].filter(Boolean).join(" · ")}</p>
           </div>
         </div>
-        <Toolbar aria-label="Actions on the release" className="relative flex flex-wrap items-center gap-1.25 pr-3 pb-2 pl-3.5">
+        <Toolbar aria-label="Actions on the release" className="relative flex flex-wrap items-center gap-1.25 px-3 pb-3">
           <ToggleButton icon="heart" isSelected={release.favorite} onChange={(favorite) => actions.setFavorite(release.id, favorite)}>
             Favorite
           </ToggleButton>
@@ -654,7 +677,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
           </Button>
           <IconButton icon="more" label="More actions" onPress={(event) => openMenuBelow(event.target, releaseMenu(release.id, {}))} />
         </Toolbar>
-        <dl className="relative grid grid-cols-[86px_minmax(0,1fr)] gap-x-2 gap-y-1 px-3.5 pt-0.5 pb-3">
+        <dl className="relative grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-1 px-3 pb-3">
           {fields
             .filter(([, value]) => value !== null && value !== "")
             .map(([key, value]) => (
@@ -665,7 +688,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
             ))}
         </dl>
         {page === 2 && (
-          <div className="px-3.5 pb-3">
+          <div className="px-3 pb-3">
             <Button onPress={() => void deleteRelease(release.id)}>Move to trash…</Button>
           </div>
         )}
@@ -675,7 +698,7 @@ function Inspector(props: { release: string | null; track: string | null; playli
 }
 
 /** A time of the play bar, on a ground of its own, as in the player of the phone. */
-const PLAY_BAR_TIME = "grid h-5 min-w-9 shrink-0 place-items-center rounded-full bg-black px-1.5 text-white";
+const PLAY_BAR_TIME = "grid h-5 min-w-9.5 shrink-0 place-items-center rounded-full bg-black px-2 text-white";
 
 /** What plays, and the controls of the player. It is the only part of the layout that floats. */
 function PlayBar() {
@@ -686,11 +709,11 @@ function PlayBar() {
   return (
     <section
       aria-label="Player"
-      className={`fixed inset-x-3 bottom-3 z-10 grid h-14 grid-cols-[minmax(0,1fr)_auto_minmax(180px,1.5fr)_minmax(0,0.9fr)] items-center gap-4.5 rounded-[20px] pr-3.5 pl-2 ${DOCK}`}
+      className={`fixed inset-x-3 bottom-3 z-10 grid h-14 grid-cols-[minmax(0,1fr)_auto_minmax(180px,1.5fr)_minmax(0,0.9fr)] items-center gap-5 rounded-2xl pr-4 pl-2 ${DOCK}`}
     >
       <NowPlaying />
       <Transport size="bar" />
-      <div className="flex min-w-0 items-center gap-2 text-2xs text-dim">
+      <div className="flex min-w-0 items-center gap-2 text-2xs font-medium tabular-nums">
         <span className={PLAY_BAR_TIME}>
           <Elapsed />
         </span>
@@ -699,7 +722,7 @@ function PlayBar() {
           <Duration />
         </span>
       </div>
-      <div className="flex min-w-0 items-center justify-end gap-1.5 text-xs whitespace-nowrap text-dim">
+      <div className="flex min-w-0 items-center justify-end gap-1.5 text-2xs whitespace-nowrap text-faint">
         <span className="mr-1 truncate">{source}</span>
         <IconToggleButton icon="repeat" label="Repeat" isSelected={repeat} onChange={player.setRepeat} />
         <IconToggleButton icon="shuffle" label="Shuffle" isSelected={shuffle} onChange={player.setShuffle} />
@@ -812,16 +835,17 @@ export function Desktop() {
         />
         {faceted && data.values ? <Facet kind={entity} values={data.values} /> : null}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex min-h-10.25 flex-wrap items-center gap-x-2.5 gap-y-1.5 py-1.75 pr-2.5 pl-3.5">
-            <h1 className="max-w-75 truncate text-lg/6.5 font-bold">{title}</h1>
-            <span className="text-xs whitespace-nowrap text-dim">{count}</span>
+          <header className="flex h-10 shrink-0 items-center gap-2 px-3">
+            <h1 className="max-w-75 min-w-12 truncate text-md font-semibold">{title}</h1>
+            {/* In a small window, the count leaves its room to the title: it is also beside the value in the list of them. */}
+            <span className={cx("mr-1 pt-0.5 text-2xs font-medium whitespace-nowrap text-faint tabular-nums", faceted && "max-xl:hidden")}>{count}</span>
             <SearchInput
               inputRef={filter}
               label="Filter this list"
-              placeholder="Filter ( / )"
+              placeholder={`Filter ${kind}`}
               value={url.query}
               onChange={(query) => setUrl({ query }, { replace: true })}
-              className="max-w-70 flex-[1_1_130px]"
+              className="max-w-70 min-w-32 flex-1"
             />
             {listMenu && <IconButton icon="more" label={`Actions on ${title}`} onPress={(event) => openMenuBelow(event.target, listMenu)} />}
             <SyncButton />
@@ -863,7 +887,7 @@ export function Desktop() {
               className={UNDER_PLAY_BAR}
             />
           ) : (
-            <p className="max-w-[46ch] px-3.5 py-5.5 text-dim">
+            <p className="max-w-[46ch] px-3 py-1 text-faint">
               {data.view ? `Select one of the ${entity}s to see what is in it.` : "This view is not in the configuration."}
             </p>
           )}
@@ -877,7 +901,7 @@ export function Desktop() {
           {...detail}
         />
         <Inspector release={selectedRelease} track={selectedTrack?.id ?? null} playlist={playlist} width={detail.value} split={split} />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-3 h-26 bg-fade" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-3 h-24 bg-fade" />
       </div>
       <PlayBar />
       <RefusedToast />
