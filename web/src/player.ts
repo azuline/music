@@ -17,7 +17,40 @@ export interface PlayerState {
   source: string;
 }
 
+// The queue is saved apart from the rest of the state. A queue can be the whole library, so it is
+// written when it changes, and not with each step of the volume.
 const SAVED = "music-player";
+const SAVED_QUEUE = "music-player-queue";
+
+function read(key: string): unknown {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+/** Save a value, and return whether the browser kept it: the storage can be full, or forbidden. */
+function write(key: string, value: unknown): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function forget(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // The storage is forbidden, so nothing is saved in it.
+  }
+}
+
+function sameQueue(a: readonly string[], b: readonly string[]): boolean {
+  return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+}
 
 class Player {
   private audio = new Audio();
@@ -26,12 +59,17 @@ class Player {
   state: PlayerState = { queue: [], index: 0, playing: false, repeat: false, shuffle: false, volume: 1, source: "" };
 
   constructor() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(SAVED) ?? "null") as Partial<PlayerState> | null;
-      if (saved) this.state = { ...this.state, ...saved, playing: false };
-    } catch {
-      // Start with an empty queue.
-    }
+    const saved = read(SAVED) as Partial<PlayerState> | null;
+    const queue = read(SAVED_QUEUE);
+    if (saved && typeof saved === "object") this.state = { ...this.state, ...saved, playing: false };
+    this.state.queue = Array.isArray(queue) ? (queue as string[]) : [];
+    // The queue is not saved when it does not fit, and the saved index is then of no track.
+    if (!this.current) this.state.index = 0;
+    // What is saved is what was read, so that a later change is compared with it.
+    write(SAVED, this.settings());
+    window.addEventListener("storage", (event) => {
+      if (event.key === SAVED_QUEUE || event.key === null) this.overwritten = true;
+    });
     this.audio.preload = "auto";
     this.audio.volume = this.state.volume;
     this.audio.addEventListener("timeupdate", () => this.emitTime());
@@ -41,11 +79,14 @@ class Player {
     this.audio.addEventListener("pause", () => this.set({ playing: false }));
     if (this.current) this.audio.src = this.url(this.current);
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.setActionHandler("play", () => this.toggle());
-      navigator.mediaSession.setActionHandler("pause", () => this.toggle());
+      // The system can send an action twice (a headset does), so each one sets the state that it names.
+      navigator.mediaSession.setActionHandler("play", () => this.resume());
+      navigator.mediaSession.setActionHandler("pause", () => this.pause());
       navigator.mediaSession.setActionHandler("previoustrack", () => this.previous());
       navigator.mediaSession.setActionHandler("nexttrack", () => this.next());
     }
+    this.describeState();
+    this.describe();
   }
 
   get current(): string | undefined {
@@ -66,11 +107,56 @@ class Player {
   }
 
   private set(change: Partial<PlayerState>): void {
-    this.state = { ...this.state, ...change };
-    const { playing: _, ...saved } = this.state;
-    localStorage.setItem(SAVED, JSON.stringify(saved));
+    const before = this.state;
+    this.state = { ...before, ...change };
+    const saved = this.settings();
+    const changed = Object.entries(saved).some(([key, value]) => before[key as keyof PlayerState] !== value);
+    if (!sameQueue(this.state.queue, before.queue) || (changed && this.overwritten)) {
+      // A queue that cannot be saved is forgotten, so that a reload does not start the one before it.
+      if (!write(SAVED_QUEUE, this.state.queue)) forget(SAVED_QUEUE);
+      this.overwritten = false;
+    }
+    if (changed) write(SAVED, saved);
+    this.describeState();
     for (const listener of [...this.listeners]) listener();
   }
+
+  /** Whether another tab saved its queue over the queue of this one, whose index is then not of it. */
+  private overwritten = false;
+
+  /** The state that is saved apart from the queue. */
+  private settings(): Omit<PlayerState, "playing" | "queue"> {
+    const { playing: _, queue: __, ...saved } = this.state;
+    return saved;
+  }
+
+  private describeState(): void {
+    if (!("mediaSession" in navigator)) return;
+    navigator.mediaSession.playbackState = !this.current ? "none" : this.state.playing ? "playing" : "paused";
+  }
+
+  private described: (() => void)[] = [];
+
+  /** Tell the system what plays, for its controls. */
+  private describe = (): void => {
+    if (!("mediaSession" in navigator)) return;
+    for (const stop of this.described) stop();
+    const id = this.current;
+    const track = id ? store.get("track", id) : undefined;
+    const release = track && store.get("release", track.release);
+    // The library loads after the player, and an edit changes what the system shows.
+    this.described = id ? [store.subscribeKey("track", id, this.describe)] : [];
+    if (track) this.described.push(store.subscribeKey("release", track.release, this.describe));
+    const cover = releaseCover(release, 512);
+    navigator.mediaSession.metadata = track
+      ? new MediaMetadata({
+          title: track.title,
+          artist: artistLine(track.artists),
+          album: release?.title,
+          artwork: cover ? [{ src: cover }] : [],
+        })
+      : null;
+  };
 
   private emitTime(): void {
     for (const listener of [...this.timeListeners]) listener();
@@ -81,22 +167,12 @@ class Player {
 
   private load(index: number, play: boolean): void {
     this.set({ index });
+    this.describe();
     const id = this.current;
     if (!id) return;
     this.audio.src = this.url(id);
-    if (play) void this.audio.play().catch(() => {});
+    if (play) this.resume();
     this.emitTime();
-    const track = store.get("track", id);
-    const release = track && store.get("release", track.release);
-    if (track && "mediaSession" in navigator) {
-      const cover = releaseCover(release, 512);
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: track.title,
-        artist: artistLine(track.artists),
-        album: release?.title,
-        artwork: cover ? [{ src: cover }] : [],
-      });
-    }
   }
 
   /** Play a list of tracks, starting at one of them. */
@@ -106,10 +182,17 @@ class Player {
     this.load(index, true);
   }
 
+  resume(): void {
+    if (this.current) void this.audio.play().catch(() => {});
+  }
+
+  pause(): void {
+    this.audio.pause();
+  }
+
   toggle(): void {
-    if (!this.current) return;
-    if (this.audio.paused) void this.audio.play().catch(() => {});
-    else this.audio.pause();
+    if (this.audio.paused) this.resume();
+    else this.pause();
   }
 
   next(ended = false): void {
