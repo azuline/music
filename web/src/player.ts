@@ -65,6 +65,11 @@ class Player {
     this.state.queue = Array.isArray(queue) ? (queue as string[]) : [];
     // The queue is not saved when it does not fit, and the saved index is then of no track.
     if (!this.current) this.state.index = 0;
+    // What is saved is what was read, so that a later change is compared with it.
+    write(SAVED, this.settings());
+    window.addEventListener("storage", (event) => {
+      if (event.key === SAVED_QUEUE || event.key === null) this.overwritten = true;
+    });
     this.audio.preload = "auto";
     this.audio.volume = this.state.volume;
     this.audio.addEventListener("timeupdate", () => this.emitTime());
@@ -104,12 +109,25 @@ class Player {
   private set(change: Partial<PlayerState>): void {
     const before = this.state;
     this.state = { ...before, ...change };
-    const { playing: _, queue, ...saved } = this.state;
-    // A queue that cannot be saved is forgotten, so that a reload does not start the one before it.
-    if (!sameQueue(queue, before.queue) && !write(SAVED_QUEUE, queue)) forget(SAVED_QUEUE);
-    if (Object.entries(saved).some(([key, value]) => before[key as keyof PlayerState] !== value)) write(SAVED, saved);
+    const saved = this.settings();
+    const changed = Object.entries(saved).some(([key, value]) => before[key as keyof PlayerState] !== value);
+    if (!sameQueue(this.state.queue, before.queue) || (changed && this.overwritten)) {
+      // A queue that cannot be saved is forgotten, so that a reload does not start the one before it.
+      if (!write(SAVED_QUEUE, this.state.queue)) forget(SAVED_QUEUE);
+      this.overwritten = false;
+    }
+    if (changed) write(SAVED, saved);
     this.describeState();
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Whether another tab saved its queue over the queue of this one, whose index is then not of it. */
+  private overwritten = false;
+
+  /** The state that is saved apart from the queue. */
+  private settings(): Omit<PlayerState, "playing" | "queue"> {
+    const { playing: _, queue: __, ...saved } = this.state;
+    return saved;
   }
 
   private describeState(): void {
