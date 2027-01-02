@@ -16,11 +16,12 @@ import type { Connection, Kind, Mutation, OutboxEntry, Unit, UnitRef } from "./t
 
 type Message =
   | { type: "units"; units: Unit[]; deleted: UnitRef[] }
-  | { type: "reset" }
+  /** Every unit was replaced. The units are null when the tabs can load them from IndexedDB. */
+  | { type: "reset"; schema: number; units: Unit[] | null }
   | { type: "outbox"; outbox: OutboxEntry[] }
   | { type: "status"; connection: Connection; ready: boolean }
   | { type: "leader" }
-  | { type: "hello" }
+  | { type: "hello"; schema: number | null }
   | { type: "mutate"; entry: OutboxEntry }
   | { type: "retry"; seq: number }
   | { type: "dismiss"; seq: number };
@@ -29,6 +30,11 @@ interface Manifest {
   schema: number;
   generation: number;
   units: Record<string, Record<string, string>>;
+}
+
+interface Snapshot {
+  schema: number;
+  units: Unit[];
 }
 
 const LOCK = "music-leader";
@@ -40,14 +46,41 @@ async function json<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** What the server changed for a write, from its answer. */
+async function changesOf(response: Response): Promise<{ units: Unit[]; deleted: UnitRef[] }> {
+  const { units, deleted } = (await response.json()) as { units: Unit[]; deleted: UnitRef[] };
+  if (!Array.isArray(units) || !Array.isArray(deleted)) throw new Error("The answer does not list the changes");
+  return { units, deleted };
+}
+
+/** Why the server refused a write, from its answer, when it says. */
+async function reasonOf(response: Response): Promise<string | undefined> {
+  return response
+    .json()
+    .then((body: { error?: string }) => body.error)
+    .catch(() => undefined);
+}
+
+/** The writes to IndexedDB can fail, over the quota for one. The tab then goes on from its memory. */
+const warnUnstored = (e: unknown) => console.warn("Failed to store a change in this browser:", e);
+
 class Sync {
   private db: Database | null = null;
+  /** The schema of the units in the store. Null until they come from IndexedDB or a snapshot. */
+  private schema: number | null = null;
+  /** Whether IndexedDB refused some of the units, so that a tab that opens cannot load them from it. */
+  private unstored = false;
   private channel = new BroadcastChannel("music");
   private leader = false;
   /** The work of the leader that changes the units, which runs one piece at a time. */
   private work: Promise<void> = Promise.resolve();
   private hinted = new Map<string, UnitRef>();
   private pumping = false;
+  /**
+   * The writes to delete from IndexedDB. One that it failed to delete is deleted together with the
+   * next, or else a reload would send it again over the writes after it.
+   */
+  private removed: number[] = [];
   /** The writes of this tab that no leader has taken yet. */
   private unsent = new Map<number, OutboxEntry>();
   private counter = 0;
@@ -56,6 +89,7 @@ class Sync {
     try {
       this.db = await Database.open();
       const stored = await this.db.load();
+      this.schema = stored.schema;
       store.reset(stored.units, stored.outbox);
       store.setStatus({ ready: stored.units.length > 0 });
     } catch (e) {
@@ -67,7 +101,7 @@ class Sync {
     if (navigator.locks) {
       // The lock is held until the tab closes.
       void navigator.locks.request(LOCK, () => new Promise<never>(() => void this.lead()));
-      this.channel.postMessage({ type: "hello" } satisfies Message);
+      this.channel.postMessage({ type: "hello", schema: this.schema } satisfies Message);
     } else {
       // Browsers only have locks on HTTPS and localhost. Elsewhere, each tab syncs on its own.
       void this.lead();
@@ -109,6 +143,9 @@ class Sync {
     if (this.leader) {
       switch (message.type) {
         case "hello":
+          if (this.schema !== null && (this.unstored || message.schema !== this.schema)) {
+            this.post({ type: "reset", schema: this.schema, units: [...store.baseUnits()] });
+          }
           this.channel.postMessage({ type: "outbox", outbox: [...store.outbox] } satisfies Message);
           this.channel.postMessage({ type: "status", ...store.status } satisfies Message);
           return;
@@ -126,8 +163,15 @@ class Sync {
       case "units":
         return store.apply(message.units, message.deleted);
       case "reset":
-        return void (this.db ? this.db.load().then((stored) => stored.units) : fetch("/api/snapshot").then((r) => json<{ units: Unit[] }>(r)).then((s) => s.units)).then(
-          (units) => store.reset(units, [...store.outbox]),
+        if (message.units) {
+          this.schema = message.schema;
+          return store.reset(message.units, [...store.outbox]);
+        }
+        return void (this.db ? this.db.load() : fetch("/api/snapshot").then((r) => json<Snapshot>(r))).then(
+          ({ schema, units }) => {
+            this.schema = schema;
+            store.reset(units, [...store.outbox]);
+          },
         );
       case "outbox": {
         for (const entry of message.outbox) this.unsent.delete(entry.seq);
@@ -157,6 +201,7 @@ class Sync {
     // The leader before this one may have written since this tab loaded.
     if (this.db) {
       const stored = await this.db.load();
+      this.schema = stored.schema;
       store.reset(stored.units, stored.outbox);
     }
     for (const entry of this.unsent.values()) await this.enqueue(entry);
@@ -216,7 +261,10 @@ class Sync {
 
   private async applyUnits(units: Unit[], deleted: UnitRef[]): Promise<void> {
     if (!units.length && !deleted.length) return;
-    await this.db?.apply(units, deleted);
+    await this.db?.apply(units, deleted).catch((e) => {
+      warnUnstored(e);
+      this.unstored = true;
+    });
     store.apply(units, deleted);
     this.post({ type: "units", units, deleted });
   }
@@ -225,14 +273,18 @@ class Sync {
   private reconcile(): void {
     void this.enqueueWork(async () => {
       const manifest = await json<Manifest>(await fetch("/api/manifest"));
-      const stored = this.db ? (await this.db.load()).schema : null;
       const have = new Map<string, Unit>();
       for (const unit of store.baseUnits()) have.set(`${unit.kind}:${unit.id}`, unit);
-      if (stored !== manifest.schema || !have.size) {
-        const snapshot = await json<{ schema: number; units: Unit[] }>(await fetch("/api/snapshot"));
-        await this.db?.replace(snapshot.schema, snapshot.units);
+      if (this.schema !== manifest.schema || !have.size) {
+        const snapshot = await json<Snapshot>(await fetch("/api/snapshot"));
+        this.unstored = false;
+        await this.db?.replace(snapshot.schema, snapshot.units).catch((e) => {
+          warnUnstored(e);
+          this.unstored = true;
+        });
+        this.schema = snapshot.schema;
         store.reset(snapshot.units, [...store.outbox]);
-        this.post({ type: "reset" });
+        this.post({ type: "reset", schema: snapshot.schema, units: this.db && !this.unstored ? null : snapshot.units });
       } else {
         const changed: UnitRef[] = [];
         for (const [kind, units] of Object.entries(manifest.units)) {
@@ -260,55 +312,74 @@ class Sync {
   private async enqueue(entry: OutboxEntry): Promise<void> {
     await this.setOutbox([...store.outbox.filter((other) => other.seq !== entry.seq), entry]);
     // A write that cannot be stored (a cover over the quota, say) is still sent: it is only lost if the tab closes first.
-    await this.db?.putOutbox(entry).catch(() => {});
+    await this.db?.putOutbox(entry).catch(warnUnstored);
     void this.pump();
   }
 
   private async removeEntry(seq: number): Promise<void> {
     await this.setOutbox(store.outbox.filter((entry) => entry.seq !== seq));
-    await this.db?.deleteOutbox(seq);
+    this.removed.push(seq);
+    const seqs = [...this.removed];
+    await this.db?.deleteOutbox(seqs).then(() => {
+      this.removed = this.removed.filter((other) => !seqs.includes(other));
+    }, warnUnstored);
   }
 
   /** Send the writes in order, one at a time. */
   private async pump(): Promise<void> {
     if (this.pumping) return;
     this.pumping = true;
-    let backoff = 500;
-    for (;;) {
-      const entry = store.outbox.find((entry) => entry.error === null);
-      if (!entry) break;
-      const { method, url, body, type } = requestOf(entry.mutation);
-      let response: Response;
-      try {
-        response = await fetch(url, { method, body, headers: { "Content-Type": type } });
-      } catch {
-        this.setStatus({ connection: "offline" });
-        await sleep(backoff);
-        backoff = Math.min(backoff * 2, MAX_BACKOFF);
-        continue;
-      }
-      if (response.ok) {
+    try {
+      let backoff = 500;
+      for (;;) {
+        const entry = store.outbox.find((entry) => entry.error === null);
+        if (!entry) break;
+        const { method, url, body, type } = requestOf(entry.mutation);
+        let response: Response;
+        try {
+          response = await fetch(url, { method, body, headers: { "Content-Type": type } });
+        } catch {
+          this.setStatus({ connection: "offline" });
+          await sleep(backoff);
+          backoff = Math.min(backoff * 2, MAX_BACKOFF);
+          continue;
+        }
+        if (response.status >= 500) {
+          // The library is busy, or the server is. The write stays first in line.
+          await sleep(backoff);
+          backoff = Math.min(backoff * 2, MAX_BACKOFF);
+          continue;
+        }
         backoff = 500;
-        const { units, deleted } = (await response.json()) as { units: Unit[]; deleted: UnitRef[] };
-        await this.enqueueWork(() => this.applyUnits(units, deleted));
+        if (!response.ok) {
+          await this.refuse(entry, (await reasonOf(response)) ?? `The server refused the change (${response.status}).`);
+          continue;
+        }
+        let changes: { units: Unit[]; deleted: UnitRef[] };
+        try {
+          changes = await changesOf(response);
+        } catch (e) {
+          // Whether the write was made is unknown, and sending it again could hold up the ones after it.
+          console.warn("Failed to read the answer to a change:", e);
+          await this.refuse(entry, "The server's answer to the change could not be read.");
+          continue;
+        }
+        await this.enqueueWork(() => this.applyUnits(changes.units, changes.deleted));
         await this.removeEntry(entry.seq);
-      } else if (response.status >= 500) {
-        // The library is busy, or the server is. The write stays first in line.
-        await sleep(backoff);
-        backoff = Math.min(backoff * 2, MAX_BACKOFF);
-      } else {
-        // The server refused the write. It is no longer shown as made, and stays in the list of
-        // changes with the reason, to be applied again or dismissed.
-        const reason = await response
-          .json()
-          .then((body: { error?: string }) => body.error)
-          .catch(() => undefined);
-        const failed = { ...entry, error: reason ?? `The server refused the change (${response.status}).` };
-        await this.setOutbox(store.outbox.map((other) => (other.seq === entry.seq ? failed : other)));
-        await this.db?.putOutbox(failed);
       }
+    } finally {
+      this.pumping = false;
     }
-    this.pumping = false;
+  }
+
+  /**
+   * Stop showing a write as made. It stays in the list of changes with the reason, to be applied
+   * again or dismissed.
+   */
+  private async refuse(entry: OutboxEntry, error: string): Promise<void> {
+    const refused = { ...entry, error };
+    await this.setOutbox(store.outbox.map((other) => (other.seq === entry.seq ? refused : other)));
+    await this.db?.putOutbox(refused).catch(warnUnstored);
   }
 }
 
