@@ -16,8 +16,8 @@ import type { Connection, Kind, Mutation, OutboxEntry, Unit, UnitRef } from "./t
 
 type Message =
   | { type: "units"; units: Unit[]; deleted: UnitRef[] }
-  /** Every unit was replaced. When IndexedDB did not store them, the tabs read them from the server. */
-  | { type: "reset"; stored: boolean }
+  /** Every unit was replaced. The units are null when the tabs can load them from IndexedDB. */
+  | { type: "reset"; schema: number; units: Unit[] | null }
   | { type: "outbox"; outbox: OutboxEntry[] }
   | { type: "status"; connection: Connection; ready: boolean }
   | { type: "leader" }
@@ -46,20 +46,19 @@ async function json<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** What the server changed for a write, from the body of its answer. */
-function changesOf(body: string): { units: Unit[]; deleted: UnitRef[] } {
-  const { units, deleted } = JSON.parse(body) as { units: Unit[]; deleted: UnitRef[] };
+/** What the server changed for a write, from its answer. */
+async function changesOf(response: Response): Promise<{ units: Unit[]; deleted: UnitRef[] }> {
+  const { units, deleted } = (await response.json()) as { units: Unit[]; deleted: UnitRef[] };
   if (!Array.isArray(units) || !Array.isArray(deleted)) throw new Error("The answer does not list the changes");
   return { units, deleted };
 }
 
-/** Why the server refused a write, from the body of its answer, when it says. */
-function reasonOf(body: string): string | undefined {
-  try {
-    return (JSON.parse(body) as { error?: string } | null)?.error;
-  } catch {
-    return undefined;
-  }
+/** Why the server refused a write, from its answer, when it says. */
+async function reasonOf(response: Response): Promise<string | undefined> {
+  return response
+    .json()
+    .then((body: { error?: string }) => body.error)
+    .catch(() => undefined);
 }
 
 /** The writes to IndexedDB can fail, over the quota for one. The tab then goes on from its memory. */
@@ -69,12 +68,19 @@ class Sync {
   private db: Database | null = null;
   /** The schema of the units in the store. Null until they come from IndexedDB or a snapshot. */
   private schema: number | null = null;
+  /** Whether IndexedDB refused some of the units, so that a tab that opens cannot load them from it. */
+  private unstored = false;
   private channel = new BroadcastChannel("music");
   private leader = false;
   /** The work of the leader that changes the units, which runs one piece at a time. */
   private work: Promise<void> = Promise.resolve();
   private hinted = new Map<string, UnitRef>();
   private pumping = false;
+  /**
+   * The writes to delete from IndexedDB. One that it failed to delete is deleted together with the
+   * next, or else a reload would send it again over the writes after it.
+   */
+  private removed: number[] = [];
   /** The writes of this tab that no leader has taken yet. */
   private unsent = new Map<number, OutboxEntry>();
   private counter = 0;
@@ -137,9 +143,8 @@ class Sync {
     if (this.leader) {
       switch (message.type) {
         case "hello":
-          // The tab did not find the units in IndexedDB.
-          if (this.schema !== null && message.schema !== this.schema) {
-            this.post({ type: "units", units: [...store.baseUnits()], deleted: [] });
+          if (this.schema !== null && (this.unstored || message.schema !== this.schema)) {
+            this.post({ type: "reset", schema: this.schema, units: [...store.baseUnits()] });
           }
           this.channel.postMessage({ type: "outbox", outbox: [...store.outbox] } satisfies Message);
           this.channel.postMessage({ type: "status", ...store.status } satisfies Message);
@@ -158,7 +163,11 @@ class Sync {
       case "units":
         return store.apply(message.units, message.deleted);
       case "reset":
-        return void (this.db && message.stored ? this.db.load() : fetch("/api/snapshot").then((r) => json<Snapshot>(r))).then(
+        if (message.units) {
+          this.schema = message.schema;
+          return store.reset(message.units, [...store.outbox]);
+        }
+        return void (this.db ? this.db.load() : fetch("/api/snapshot").then((r) => json<Snapshot>(r))).then(
           ({ schema, units }) => {
             this.schema = schema;
             store.reset(units, [...store.outbox]);
@@ -252,7 +261,10 @@ class Sync {
 
   private async applyUnits(units: Unit[], deleted: UnitRef[]): Promise<void> {
     if (!units.length && !deleted.length) return;
-    await this.db?.apply(units, deleted).catch(warnUnstored);
+    await this.db?.apply(units, deleted).catch((e) => {
+      warnUnstored(e);
+      this.unstored = true;
+    });
     store.apply(units, deleted);
     this.post({ type: "units", units, deleted });
   }
@@ -265,14 +277,14 @@ class Sync {
       for (const unit of store.baseUnits()) have.set(`${unit.kind}:${unit.id}`, unit);
       if (this.schema !== manifest.schema || !have.size) {
         const snapshot = await json<Snapshot>(await fetch("/api/snapshot"));
-        let stored = this.db !== null;
+        this.unstored = false;
         await this.db?.replace(snapshot.schema, snapshot.units).catch((e) => {
           warnUnstored(e);
-          stored = false;
+          this.unstored = true;
         });
         this.schema = snapshot.schema;
         store.reset(snapshot.units, [...store.outbox]);
-        this.post({ type: "reset", stored });
+        this.post({ type: "reset", schema: snapshot.schema, units: this.db && !this.unstored ? null : snapshot.units });
       } else {
         const changed: UnitRef[] = [];
         for (const [kind, units] of Object.entries(manifest.units)) {
@@ -306,7 +318,11 @@ class Sync {
 
   private async removeEntry(seq: number): Promise<void> {
     await this.setOutbox(store.outbox.filter((entry) => entry.seq !== seq));
-    await this.db?.deleteOutbox(seq).catch(warnUnstored);
+    this.removed.push(seq);
+    const seqs = [...this.removed];
+    await this.db?.deleteOutbox(seqs).then(() => {
+      this.removed = this.removed.filter((other) => !seqs.includes(other));
+    }, warnUnstored);
   }
 
   /** Send the writes in order, one at a time. */
@@ -320,10 +336,8 @@ class Sync {
         if (!entry) break;
         const { method, url, body, type } = requestOf(entry.mutation);
         let response: Response;
-        let answer: string;
         try {
           response = await fetch(url, { method, body, headers: { "Content-Type": type } });
-          answer = await response.text();
         } catch {
           this.setStatus({ connection: "offline" });
           await sleep(backoff);
@@ -338,12 +352,12 @@ class Sync {
         }
         backoff = 500;
         if (!response.ok) {
-          await this.refuse(entry, reasonOf(answer) ?? `The server refused the change (${response.status}).`);
+          await this.refuse(entry, (await reasonOf(response)) ?? `The server refused the change (${response.status}).`);
           continue;
         }
         let changes: { units: Unit[]; deleted: UnitRef[] };
         try {
-          changes = changesOf(answer);
+          changes = await changesOf(response);
         } catch (e) {
           // Whether the write was made is unknown, and sending it again could hold up the ones after it.
           console.warn("Failed to read the answer to a change:", e);

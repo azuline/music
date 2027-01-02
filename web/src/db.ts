@@ -75,9 +75,9 @@ export class Database {
     await done(tx);
   }
 
-  async deleteOutbox(seq: number): Promise<void> {
+  async deleteOutbox(seqs: number[]): Promise<void> {
     const tx = this.db.transaction("outbox", "readwrite");
-    tx.objectStore("outbox").delete(seq);
+    for (const seq of seqs) tx.objectStore("outbox").delete(seq);
     await done(tx);
   }
 }
