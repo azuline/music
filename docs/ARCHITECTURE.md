@@ -182,6 +182,8 @@ A write is applied to the browser's copy at once, and is appended to an outbox, 
 too. The leader sends the outbox in order, one write at a time. A write that fails to reach the
 server, or that the server cannot take the write lock for (`503`), is sent again. A write that the
 server refuses is reverted in the browser and kept with its error, to be applied again or dismissed.
+So is a write whose answer the browser cannot read, so that it does not hold up the ones after it.
+When IndexedDB refuses to store something, over the quota for one, the tab goes on from its memory.
 
 The interface settings are the `[web.ui]` table of the configuration file. The server edits the
 file with `toml_edit`, which keeps the comments and the formatting, validates the result as a
